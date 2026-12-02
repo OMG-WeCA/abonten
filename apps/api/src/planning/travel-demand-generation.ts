@@ -111,30 +111,68 @@ interface CandidatePair {
   contributions: DemandContribution[];
 }
 
+// Purpose-specific exponential distance half-lives (km):
+// work/transport sustain longer cross-city commutes; food/local errands decay more sharply.
+const DISTANCE_HALF_LIFE_KM: Record<Category, number> = {
+  business: 8.0,
+  transport: 6.5,
+  healthcare: 5.0,
+  education: 4.5,
+  shopping: 3.5,
+  leisure: 3.5,
+  tourism: 3.5,
+  religious: 3.5,
+  food_and_drink: 2.5,
+};
+
+function decayFactor(distanceKm: number, category: Category): number {
+  return Math.pow(2, -distanceKm / DISTANCE_HALF_LIFE_KM[category]);
+}
+
 export function generatePairs(zones: DemandZone[], daypart: Daypart): CandidatePair[] {
   const eligible = zones.filter((zone) => zone.roadPoint !== null);
   const pairs = new Map<string, CandidatePair>();
   for (const home of eligible) {
     if (home.residents === null || home.residents <= 0) continue;
-    for (const activity of eligible) {
-      if (
-        home.id === activity.id ||
-        coordinate(home.roadPoint!) === coordinate(activity.roadPoint!)
-      )
-        continue;
-      const distanceKm = distance(home.roadPoint!, activity.roadPoint!);
-      const distanceFactor = 1 / (1 + distanceKm / 3) ** 2;
-      for (const category of DEMAND_CATEGORIES) {
+    for (const category of DEMAND_CATEGORIES) {
+      const factors = PROFILE[category][daypart];
+      // Production-constrained destination allocation including an explicit intrazonal share
+      // so larger outer feeder zones retain realistic internal trips rather than over-injecting
+      // 100% of their residents into external bridges/arterials.
+      const selfPlaces = home.places[category] ?? 0;
+      const intrazonalAttraction =
+        selfPlaces > 0 ? Math.sqrt(selfPlaces) * decayFactor(1.8, category) : 0;
+      let totalAttraction = intrazonalAttraction;
+      const destScores: Array<{
+        activity: DemandZone;
+        mappedPlaces: number;
+        distanceKm: number;
+        score: number;
+      }> = [];
+      for (const activity of eligible) {
+        if (
+          home.id === activity.id ||
+          coordinate(home.roadPoint!) === coordinate(activity.roadPoint!)
+        )
+          continue;
         const mappedPlaces = activity.places[category];
         if (!mappedPlaces) continue;
-        const factors = PROFILE[category][daypart];
+        const distanceKm = distance(home.roadPoint!, activity.roadPoint!);
+        const score = Math.sqrt(mappedPlaces) * decayFactor(distanceKm, category);
+        totalAttraction += score;
+        destScores.push({ activity, mappedPlaces, distanceKm, score });
+      }
+      if (totalAttraction <= 0 || !destScores.length) continue;
+      // Scale production share to keep relative weight magnitudes intuitive and comparable.
+      const externalBudget = home.residents;
+      for (const { activity, mappedPlaces, distanceKm, score } of destScores) {
+        const share = score / totalAttraction;
         for (const towardHome of [false, true]) {
           const from = towardHome ? activity : home;
           const to = towardHome ? home : activity;
           const id = `zone-${from.id}-to-${to.id}`;
           const localTimeFactor = factors[towardHome ? 1 : 0];
-          const weight =
-            home.residents * Math.sqrt(mappedPlaces) * localTimeFactor * distanceFactor;
+          const weight = externalBudget * share * localTimeFactor;
           const pair = pairs.get(id) ?? {
             id,
             originZone: from.id,

@@ -11,8 +11,10 @@ import {
   NotFoundException,
   HttpException,
   OnModuleDestroy,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { ExchangeRatesService } from '../inventory/exchange-rates.service';
 import { createHash, randomUUID } from 'node:crypto';
 import type {
   PlanningStudyFace,
@@ -56,7 +58,14 @@ import {
   RoutingProviderException,
 } from './mapbox-directions.provider';
 import { daypartAt, generatePairs } from './travel-demand-generation';
-import { readDemandGeography, NATIVE_POPULATION_QUERY_TIMEOUT } from './travel-demand-geography';
+import {
+  buildStudyZoneAxes,
+  readDemandGeography,
+  studyOuterRadiusKm,
+  studyZonesCteSql,
+  NATIVE_POPULATION_QUERY_TIMEOUT,
+  type StudyZoneAxes,
+} from './travel-demand-geography';
 import {
   composeStudy,
   targetingEvidence,
@@ -109,6 +118,7 @@ interface StudySite {
   longitude: unknown;
   latitude: unknown;
   permitExpiresAt?: Date | string | null;
+  isDemo?: boolean;
   isResearchReference?: boolean;
   faces: (PlanningFace & {
     faceLabel: string;
@@ -158,6 +168,7 @@ export class PlanningStudyService implements OnModuleDestroy {
     private readonly marketplace: MarketplaceService,
     private readonly planning: PlanningService,
     private readonly mapbox: MapboxDirectionsProvider,
+    @Optional() private readonly fx?: ExchangeRatesService,
   ) {}
   onModuleDestroy() {
     for (const owner of this.ownership.values()) clearInterval(owner.timer);
@@ -591,15 +602,25 @@ export class PlanningStudyService implements OnModuleDestroy {
     this.preflights.add(scope);
     try {
       const request = normalizeStudy(body, { readinessOnly: true });
-      const bounds = this.bounds(request);
+      const bounds = await this.clippedBounds(request);
+      const zoneAxes = buildStudyZoneAxes(request.center, request.radiusKm, bounds);
       const inventory = await this.inventory(actor, request, signal);
-      const geography = await readDemandGeography(this.db, request.countryCode, bounds, signal, 5, {
-        ...request.center,
-        radiusKm: request.radiusKm,
-      });
+      const geography = await readDemandGeography(
+        this.db,
+        request.countryCode,
+        bounds,
+        signal,
+        5,
+        {
+          ...request.center,
+          radiusKm: request.radiusKm,
+        },
+        zoneAxes,
+      );
       const demographics = await this.demographics(
         request,
         bounds,
+        zoneAxes,
         signal,
         geography.populationCells,
       );
@@ -830,7 +851,10 @@ export class PlanningStudyService implements OnModuleDestroy {
     if (persist) await this.checkCompatibility(study, false, signal);
     else if (
       study.sourceSignature !==
-      (await this.sourceSignature(study.job.request.countryCode, this.bounds(study.job.request)))
+      (await this.sourceSignature(
+        study.job.request.countryCode,
+        await this.clippedBounds(study.job.request),
+      ))
     )
       throw new ConflictException(
         'Public source versions changed. Retry the current study before comparing alternatives.',
@@ -844,6 +868,7 @@ export class PlanningStudyService implements OnModuleDestroy {
       selectedFaceIds: input.faceIds,
       minimumOpportunities: input.minimumOpportunities,
       ...(input.objective ? { objective: input.objective } : {}),
+      ...(input.reachWeight !== undefined ? { reachWeight: input.reachWeight } : {}),
       ...(input.budget ? { budget: input.budget } : {}),
       ...(input.digitalAllocations !== undefined
         ? { digitalAllocations: input.digitalAllocations }
@@ -945,7 +970,7 @@ export class PlanningStudyService implements OnModuleDestroy {
     await this.save(study, study.execution!.token);
   }
   private bounds(request: PlanningStudyRequest): Bounds {
-    const radius = (request.radiusKm * 5) / 3;
+    const radius = studyOuterRadiusKm(request.radiusKm);
     const y = radius / 111.195;
     const x = y / Math.cos((request.center.latitude * Math.PI) / 180);
     const bounds: Bounds = [
@@ -957,16 +982,71 @@ export class PlanningStudyService implements OnModuleDestroy {
     const country = countryFor(request.countryCode);
     if (!country)
       throw new BadRequestException('No public reference source is registered for this market.');
+    // Center must lie inside the country; clip outer catchment to country bounds so coastal/border cities work cleanly.
     if (
-      bounds[0] < country.bounds[0] ||
-      bounds[1] < country.bounds[1] ||
-      bounds[2] > country.bounds[2] ||
-      bounds[3] > country.bounds[3]
+      request.center.longitude < country.bounds[0] ||
+      request.center.latitude < country.bounds[1] ||
+      request.center.longitude > country.bounds[2] ||
+      request.center.latitude > country.bounds[3]
     )
       throw new BadRequestException(
-        'Choose a local study and through-trip catchment inside the selected country.',
+        'Choose a study center inside the selected country.',
       );
-    return bounds;
+    const clipped: Bounds = [
+      Math.max(bounds[0], country.bounds[0]),
+      Math.max(bounds[1], country.bounds[1]),
+      Math.min(bounds[2], country.bounds[2]),
+      Math.min(bounds[3], country.bounds[3]),
+    ];
+    return clipped;
+  }
+
+  /**
+   * Clips the wider outer feeder bounds to the active production import coverage intersecting
+   * the study center, so coastal/border cities (Lagos, Accra, Abidjan, Douala, Cotonou) never
+   * fail ST_Covers just because an outer ocean/border margin extends past the metro import box.
+   */
+  private async clippedBounds(request: PlanningStudyRequest): Promise<Bounds> {
+    const raw = this.bounds(request);
+    const rows = await this.db
+      .transaction((manager) =>
+        manager.query<
+          Array<{ minX: number | null; minY: number | null; maxX: number | null; maxY: number | null }>
+        >(
+          `WITH latest AS (
+             SELECT DISTINCT ON (layer) coverage
+             FROM enrichment_imports
+             WHERE country_code = $1 AND active AND data_class = 'production'
+               AND layer IN ('roads', 'pois', 'population')
+               AND ST_Covers(coverage, ST_SetSRID(ST_MakePoint($2, $3), 4326))
+             ORDER BY layer, reference_year DESC, fetched_at DESC, id
+           )
+           SELECT max(ST_XMin(coverage)) AS "minX", max(ST_YMin(coverage)) AS "minY",
+                  min(ST_XMax(coverage)) AS "maxX", min(ST_YMax(coverage)) AS "maxY"
+           FROM latest
+           HAVING count(*) = 3`,
+          [request.countryCode, request.center.longitude, request.center.latitude],
+        ),
+      )
+      .catch(() => []);
+    const cov = rows[0];
+    if (
+      !cov ||
+      cov.minX === null ||
+      cov.minY === null ||
+      cov.maxX === null ||
+      cov.maxY === null
+    ) {
+      return raw;
+    }
+    // Inset slightly (1e-5 deg ≈ 1m) to avoid floating-point boundary precision misses in ST_Covers.
+    const eps = 1e-5;
+    const minX = Math.max(raw[0], cov.minX + eps);
+    const minY = Math.max(raw[1], cov.minY + eps);
+    const maxX = Math.min(raw[2], cov.maxX - eps);
+    const maxY = Math.min(raw[3], cov.maxY - eps);
+    if (minX >= maxX || minY >= maxY) return raw;
+    return [minX, minY, maxX, maxY];
   }
   private async sourceSignature(countryCode: string, bounds: Bounds) {
     const rows = await this.db.transaction((manager) =>
@@ -986,7 +1066,7 @@ export class PlanningStudyService implements OnModuleDestroy {
   private async checkCompatibility(study: StoredStudy, checkFaces = true, signal?: AbortSignal) {
     const current = await this.sourceSignature(
       study.job.request.countryCode,
-      this.bounds(study.job.request),
+      await this.clippedBounds(study.job.request),
     );
     signal?.throwIfAborted();
     const stale = current !== study.sourceSignature;
@@ -1024,15 +1104,24 @@ export class PlanningStudyService implements OnModuleDestroy {
       study.job.status = 'running';
       await this.progress(study, 'Reading production roads, places and population');
       const request = study.job.request;
-      const bounds = this.bounds(request);
+      const bounds = await this.clippedBounds(request);
+      const zoneAxes = buildStudyZoneAxes(request.center, request.radiusKm, bounds);
       await this.authorize(study.actor);
       const inventory = await this.inventory(study.actor, request, signal);
       study.faceSignature = inventory.faceSignature;
       study.sourceSignature = await this.sourceSignature(request.countryCode, bounds);
-      const geography = await readDemandGeography(this.db, request.countryCode, bounds, signal, 5, {
-        ...request.center,
-        radiusKm: request.radiusKm,
-      });
+      const geography = await readDemandGeography(
+        this.db,
+        request.countryCode,
+        bounds,
+        signal,
+        5,
+        {
+          ...request.center,
+          radiusKm: request.radiusKm,
+        },
+        zoneAxes,
+      );
       if (study.sourceSignature !== (await this.sourceSignature(request.countryCode, bounds)))
         throw new ConflictException(
           'Public source versions changed while reading the study. Retry with current imports.',
@@ -1080,6 +1169,7 @@ export class PlanningStudyService implements OnModuleDestroy {
       evidence.demographics = await this.demographics(
         request,
         bounds,
+        zoneAxes,
         signal,
         geography.populationCells,
       );
@@ -1101,12 +1191,20 @@ export class PlanningStudyService implements OnModuleDestroy {
       let completed = 0;
       for (const definition of weighted) {
         const byId = new Map(definition.pairs.map((pair) => [pair.id, pair]));
+        const generatedByHomePurpose: Record<string, number> = {};
+        for (const pair of definition.pairs) {
+          for (const c of pair.contributions) {
+            const key = `${c.homeZone}:${c.category}`;
+            generatedByHomePurpose[key] = (generatedByHomePurpose[key] ?? 0) + c.weight;
+          }
+        }
         const period: StudyPeriod = {
           id: definition.id,
           departureAt: definition.departureAt,
           daypart: daypartAt(new Date(definition.departureAt), request.timeZone),
           pairs: [],
           generatedWeight: definition.pairs.reduce((sum, pair) => sum + pair.demandWeight, 0),
+          generatedByHomePurpose,
         };
         for (let start = 0; start < pairIds.length;) {
           const batchSize = this.running.size > 1 ? 1 : 2;
@@ -1258,34 +1356,68 @@ export class PlanningStudyService implements OnModuleDestroy {
         const face = site.faces.find((face) => face.id === ref.faceId);
         if (!face)
           throw new NotFoundException('A requested face is not visible on this authorized site.');
-        if (
-          Math.abs(latitude - request.center.latitude) * 111.195 > (request.radiusKm * 5) / 3 ||
-          Math.abs(longitude - request.center.longitude) *
-            111.195 *
-            Math.cos((request.center.latitude * Math.PI) / 180) >
-            (request.radiusKm * 5) / 3
-        )
+        const outerKm = studyOuterRadiusKm(request.radiusKm);
+        const dLatKm = (latitude - request.center.latitude) * 111.195;
+        const dLngKm =
+          (longitude - request.center.longitude) *
+          111.195 *
+          Math.cos((request.center.latitude * Math.PI) / 180);
+        if (Math.hypot(dLatKm, dLngKm) > outerKm)
           throw new BadRequestException(
             'Choose candidate faces inside the declared study catchment.',
           );
         const availability = options.faces.find((row) => row.faceId === face.id)?.available;
         const status =
           availability === true ? 'available' : availability === false ? 'unavailable' : 'unknown';
-        const cost = estimateFaceCost(
-          {
-            ...site,
-            permitExpiresAt: iso(site.permitExpiresAt),
-            rateCards: site.rateCards.map((card) => ({
-              ...card,
-              effectiveFrom: iso(card.effectiveFrom)!,
-              effectiveTo: iso(card.effectiveTo),
-            })),
-          },
+        const normalizedSite = {
+          ...site,
+          permitExpiresAt: iso(site.permitExpiresAt),
+          rateCards: site.rateCards.map((card) => ({
+            ...card,
+            effectiveFrom: iso(card.effectiveFrom)!,
+            effectiveTo: iso(card.effectiveTo),
+          })),
+        };
+        let cost = estimateFaceCost(
+          normalizedSite,
           face,
           request.flight,
           request.budget.currency,
           { status, window: request.flight, checkedAt: options.checkedAt },
         );
+        if (cost.status === 'unavailable' && this.fx) {
+          const nativeCurrencies = [...new Set(normalizedSite.rateCards.map((c) => c.currency))].filter(
+            (c) => c !== request.budget.currency,
+          );
+          if (nativeCurrencies.length) {
+            const snap = await this.fx.getSnapshotOrFallback();
+            for (const nativeCur of nativeCurrencies) {
+              const nativeEst = estimateFaceCost(
+                normalizedSite,
+                face,
+                request.flight,
+                nativeCur,
+                { status, window: request.flight, checkedAt: options.checkedAt },
+              );
+              if (nativeEst.status === 'ready') {
+                const converted = this.fx.convert(
+                  nativeEst.amount,
+                  nativeCur,
+                  request.budget.currency,
+                  snap.rates,
+                );
+                if (converted !== null && converted > 0) {
+                  cost = {
+                    ...nativeEst,
+                    amount: converted,
+                    currency: request.budget.currency,
+                  };
+                  break;
+                }
+              }
+            }
+          }
+        }
         const allocation = request.digitalAllocations?.find(
           (allocation) => allocation.faceId === face.id,
         );
@@ -1311,6 +1443,8 @@ export class PlanningStudyService implements OnModuleDestroy {
         const approach = profile?.roadApproach
           ? await this.approach(request.countryCode, { longitude, latitude }, profile.roadApproach)
           : boardApproach;
+        const isDemo = site.isDemo === true;
+        const isResearch = site.isResearchReference === true;
         faces.push({
           siteId,
           faceId: face.id,
@@ -1319,14 +1453,18 @@ export class PlanningStudyService implements OnModuleDestroy {
           longitude,
           latitude,
           selected: request.selectedFaceIds?.includes(face.id) ?? true,
-          researchReference: site.isResearchReference === true,
-          commerciallyEligible: cost.status === 'ready' && status === 'available',
-          commercialReason:
-            cost.status === 'unavailable'
-              ? cost.reason
-              : status !== 'available'
-                ? 'Current full-flight availability is unconfirmed.'
-                : null,
+          researchReference: isResearch,
+          commerciallyEligible:
+            !isDemo && !isResearch && cost.status === 'ready' && status === 'available',
+          commercialReason: isDemo
+            ? 'Demo sample inventory is not commercially bookable.'
+            : isResearch
+              ? 'Research references are not partner-verified bookable stock.'
+              : cost.status === 'unavailable'
+                ? cost.reason
+                : status !== 'available'
+                  ? 'Current full-flight availability is unconfirmed.'
+                  : null,
           flightCost: cost.status === 'ready' ? cost.amount : null,
           currency: request.budget.currency,
           availability: status,
@@ -1401,6 +1539,7 @@ export class PlanningStudyService implements OnModuleDestroy {
   private async demographics(
     request: PlanningStudyRequest,
     bounds: Bounds,
+    zoneAxes: StudyZoneAxes,
     signal: AbortSignal,
     populationCells?: PopulationCells['cells'],
   ): Promise<StudyDemographics> {
@@ -1455,11 +1594,10 @@ export class PlanningStudyService implements OnModuleDestroy {
         await manager.query(
           `CREATE TEMP TABLE planning_demographic_base ON COMMIT DROP AS
         WITH zones AS (
-          SELECT y*5+x+1 AS id,ST_MakeEnvelope($1::float8+x*($3::float8-$1::float8)/5,$2::float8+y*($4::float8-$2::float8)/5,$1::float8+(x+1)*($3::float8-$1::float8)/5,$2::float8+(y+1)*($4::float8-$2::float8)/5,4326) AS geom
-          FROM generate_series(0,4)x CROSS JOIN generate_series(0,4)y
+          ${studyZonesCteSql('$1', '$2')}
         ),raw_cells AS MATERIALIZED (
           SELECT (value->>'value')::float8 AS residents,ST_SetSRID(ST_GeomFromGeoJSON((value->'geometry')::text),4326) AS geom
-          FROM jsonb_array_elements($5::jsonb) WHERE (value->>'value')::float8>0
+          FROM jsonb_array_elements($3::jsonb) WHERE (value->>'value')::float8>0
         ),cells AS MATERIALIZED (
           SELECT *,ST_Area(geom::geography) AS native_area FROM raw_cells
         ),fragments AS MATERIALIZED (
@@ -1470,7 +1608,7 @@ export class PlanningStudyService implements OnModuleDestroy {
           SELECT *,ST_Area(geom::geography) AS area FROM fragments
         ) SELECT id AS zone_id,residents*area/NULLIF(native_area,0) AS residents,geom,area
           FROM areas WHERE area>0`,
-          [...bounds, JSON.stringify(populationCells)],
+          [[...zoneAxes.xs], [...zoneAxes.ys], JSON.stringify(populationCells)],
         );
         await manager.query("SET LOCAL statement_timeout='5s'");
         await manager.query('CREATE INDEX ON planning_demographic_base USING GIST(geom)');
@@ -1536,17 +1674,16 @@ export class PlanningStudyService implements OnModuleDestroy {
               const known = await coverage;
               const counts = await manager.query<{ zoneId: number; residents: number }[]>(
                 `WITH zones AS (
-            SELECT y*5+x+1 AS id,ST_MakeEnvelope($1::float8+x*($3::float8-$1::float8)/5,$2::float8+y*($4::float8-$2::float8)/5,$1::float8+(x+1)*($3::float8-$1::float8)/5,$2::float8+(y+1)*($4::float8-$2::float8)/5,4326) AS geom
-            FROM generate_series(0,4)x CROSS JOIN generate_series(0,4)y
+            ${studyZonesCteSql('$1', '$2')}
           ),raw_cells AS MATERIALIZED (
             SELECT(value->>'value')::float8 AS residents,ST_SetSRID(ST_GeomFromGeoJSON((value->'geometry')::text),4326) AS geom
-            FROM jsonb_array_elements($5::jsonb) WHERE value->>'value' IS NOT NULL
+            FROM jsonb_array_elements($3::jsonb) WHERE value->>'value' IS NOT NULL
           ),cells AS MATERIALIZED (
             SELECT *,ST_Area(geom::geography) AS area FROM raw_cells
           ) SELECT z.id AS "zoneId",COALESCE(sum(c.residents*CASE WHEN ST_Covers(z.geom,c.geom) THEN 1
               ELSE ST_Area(ST_Intersection(c.geom,z.geom)::geography)/NULLIF(c.area,0) END),0) AS residents
             FROM zones z LEFT JOIN cells c ON c.geom&&z.geom GROUP BY z.id ORDER BY z.id`,
-                [...bounds, JSON.stringify(raster.cells)],
+                [[...zoneAxes.xs], [...zoneAxes.ys], JSON.stringify(raster.cells)],
               );
               signal.throwIfAborted();
               return counts.map((cell) => ({

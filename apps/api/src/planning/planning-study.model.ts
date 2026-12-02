@@ -29,6 +29,7 @@ import {
 } from './abonten-score';
 import { metricPoint } from './audience-model-geography';
 import { daypartAt, generatePairs } from './travel-demand-generation';
+import { studyOuterRadiusKm } from './travel-demand-geography';
 import type { DemandInputSource, DemandZone } from './travel-demand-inputs';
 import { ROUTING_FAILURE_GUIDANCE, type RoutedEstimate } from './mapbox-directions.provider';
 import type { TravelDemandRouteFailure } from './dto/travel-demand-shared.dto';
@@ -46,6 +47,8 @@ export interface StudyPeriod {
   daypart: ReturnType<typeof daypartAt>;
   pairs: { pair: StudyPair; routes: StudyRoute[]; unavailableReason: string | null }[];
   generatedWeight: number;
+  /** Complete generated demand per `${homeZone}:${category}` across ALL ~600 OD pairs before routing subset selection. */
+  generatedByHomePurpose?: Record<string, number>;
 }
 export interface StudyDemographics {
   sources: DemandInputSource[];
@@ -567,7 +570,14 @@ function requiredFaceInputs(face: PlanningStudyFace) {
     p.obstruction &&
     p.obstruction !== 'unknown' &&
     p.displaySchedule &&
-    (!face.digital || face.digital.advertiserSpotsPerLoop !== null),
+    (!face.digital ||
+      (face.digital.advertiserSpotsPerLoop !== null &&
+        face.digital.spotLengthSeconds !== null &&
+        face.digital.spotLengthSeconds > 0 &&
+        face.digital.loopLengthSeconds !== null &&
+        face.digital.loopLengthSeconds > 0 &&
+        face.digital.capacitySpotsPerLoop !== null &&
+        face.digital.capacitySpotsPerLoop > 0)),
   );
 }
 export function scorePeriods(
@@ -701,11 +711,13 @@ export function samplingDiagnostics(
       ].filter((count) => count > 0 && count <= referenceCount),
     ),
   ].sort((a, b) => a - b);
-  const reference = scorePeriods(faces, evidence, referenceCount, request);
+  const convergenceFaces = faces.filter((face) => requiredFaceInputs(face));
+  const assessedFaces = convergenceFaces.length ? convergenceFaces : faces;
+  const reference = scorePeriods(assessedFaces, evidence, referenceCount, request);
   const checks: PlanningStudySamplingCheck[] = [];
   for (const count of counts) {
     const sample =
-      count === referenceCount ? reference : scorePeriods(faces, evidence, count, request);
+      count === referenceCount ? reference : scorePeriods(assessedFaces, evidence, count, request);
     let difference = 0;
     let coverage = 1;
     let supported = faces.length > 0;
@@ -768,12 +780,15 @@ export function samplingDiagnostics(
 }
 interface ModeledPerson {
   weight: number;
+  local?: boolean;
   counts: Uint32Array;
 }
 interface ModelPopulation {
   id: 'lower' | 'base' | 'higher';
   people: ModeledPerson[];
   population: number;
+  localPopulation: number;
+  feederPopulation: number;
   participatingPopulation: number;
   assumptions: PlanningStudyRequest['assumptions'];
 }
@@ -1302,10 +1317,13 @@ function populationModel(
   return scenarios.map((scenario) => {
     const people: ModeledPerson[] = [];
     let population = 0;
+    let localPopulation = 0;
+    let feederPopulation = 0;
     let participatingPopulation = 0;
     for (const zone of evidence.zones) {
       const share = targetShare(zone, request, evidence, scenario.id) ?? 0;
       if (!zone.residents || share <= 0) continue;
+      const isLocalZone = insideStudyZone(zone.id);
       const purposeWeights = stablePurposeWeights(request, evidence);
       for (let cohort = 0; cohort < COHORTS_PER_ZONE; cohort++) {
         const key = `zone:${zone.id}:person:${cohort}`;
@@ -1320,15 +1338,18 @@ function populationModel(
         const retainedCounts = journeys.get(journeyKey);
         const counts = retainedCounts ?? new Uint32Array(faces.length);
         population += weight;
+        if (isLocalZone) localPopulation += weight;
+        else feederPopulation += weight;
         // A fixed cohort split represents participation exactly rather than rounding people.
         people.push({
           weight: weight * (1 - scenario.assumptions.participation),
+          local: isLocalZone,
           counts: new Uint32Array(faces.length),
         });
         participatingPopulation += weight * scenario.assumptions.participation;
-        const periodCandidates = evidence.periods.map((period) => ({
-          period,
-          pairs: period.pairs
+        const hpKey = `${zone.id}:${purpose ?? ''}`;
+        const periodCandidates = evidence.periods.map((period) => {
+          const pairs = period.pairs
             .slice(0, count)
             .map((item) => ({
               item,
@@ -1336,8 +1357,19 @@ function populationModel(
                 .filter((c) => c.homeZone === zone.id && c.category === purpose)
                 .reduce((sum, c) => sum + c.weight, 0),
             }))
-            .filter((item) => item.weight > 0),
-        }));
+            .filter((item) => item.weight > 0);
+          const routedWeight = pairs.reduce((sum, pair) => sum + pair.weight, 0);
+          const totalGeneratedWeight = Math.max(
+            routedWeight,
+            period.generatedByHomePurpose?.[hpKey] ?? routedWeight,
+          );
+          return {
+            period,
+            pairs,
+            routedWeight,
+            totalGeneratedWeight,
+          };
+        });
         if (!retainedCounts)
           for (let dayIndex = 0; dayIndex < days.length; dayIndex++) {
             const day = days[dayIndex];
@@ -1361,11 +1393,24 @@ function populationModel(
               const event = `${key}:${trip}:${phase}`;
               const candidate = choose(
                 available,
-                (item) => item.pairs.reduce((sum, pair) => sum + pair.weight, 0),
+                (item) => item.totalGeneratedWeight,
                 hash(`${event}:time`),
               );
-              if (!candidate) continue;
-              const picked = choose(candidate.pairs, (item) => item.weight, hash(`${event}:pair`));
+              if (!candidate || candidate.routedWeight <= 0) continue;
+              // Preserve omitted/unrouted OD destination mass as unexposed rather than concentrating
+              // 100% of a cohort's journeys onto the few surviving routed pairs.
+              const pairDraw = hash(`${event}:pair`);
+              if (candidate.totalGeneratedWeight > candidate.routedWeight) {
+                const drawWeight = pairDraw * candidate.totalGeneratedWeight;
+                if (drawWeight >= candidate.routedWeight) continue;
+              }
+              const picked = choose(
+                candidate.pairs,
+                (item) => item.weight,
+                candidate.totalGeneratedWeight > candidate.routedWeight
+                  ? (pairDraw * candidate.totalGeneratedWeight) / candidate.routedWeight
+                  : pairDraw,
+              );
               if (!picked) continue;
               const route = choose(
                 picked.item.routes,
@@ -1382,10 +1427,17 @@ function populationModel(
             }
           }
         journeys.set(journeyKey, counts);
-        people.push({ weight: weight * scenario.assumptions.participation, counts });
+        people.push({ weight: weight * scenario.assumptions.participation, local: isLocalZone, counts });
       }
     }
-    return { ...scenario, people, population, participatingPopulation };
+    return {
+      ...scenario,
+      people,
+      population,
+      localPopulation,
+      feederPopulation,
+      participatingPopulation,
+    };
   });
 }
 function distribution(
@@ -1394,9 +1446,21 @@ function distribution(
   threshold: number,
 ): PlanningStudyAudienceScenario {
   const bins = new Map<number, number>();
+  let localReach1Plus = 0;
+  let localReachNPlus = 0;
+  let feederReach1Plus = 0;
+  let feederReachNPlus = 0;
   for (const person of model.people) {
     const frequency = indices.reduce((sum, index) => sum + person.counts[index], 0);
     bins.set(frequency, (bins.get(frequency) ?? 0) + person.weight);
+    if (frequency >= 1) {
+      if (person.local) localReach1Plus += person.weight;
+      else feederReach1Plus += person.weight;
+    }
+    if (frequency >= threshold) {
+      if (person.local) localReachNPlus += person.weight;
+      else feederReachNPlus += person.weight;
+    }
   }
   const sorted = [...bins]
     .sort((a, b) => a[0] - b[0])
@@ -1422,25 +1486,82 @@ function distribution(
     reachNPlus,
     reach1PlusPercent: model.population > 0 ? (100 * reach1Plus) / model.population : null,
     reachNPlusPercent: model.population > 0 ? (100 * reachNPlus) / model.population : null,
+    localPopulation: model.localPopulation,
+    localReach1Plus,
+    localReach1PlusPercent:
+      model.localPopulation > 0 ? (100 * localReach1Plus) / model.localPopulation : null,
+    localReachNPlus,
+    feederPopulation: model.feederPopulation,
+    feederReach1Plus,
+    feederReachNPlus,
     averageOtsFrequency: reach1Plus > 0 ? modeledOtsImpressions / reach1Plus : null,
     distribution: sorted,
     assumptions: model.assumptions,
   };
 }
-/** Deterministic bounded beam search keeps complementary zero-marginal faces alive for N+ goals. */
-export function selectPortfolio(
+export interface PortfolioFrontierPoint {
+  cost: number;
+  indices: number[];
+  reach1Plus: number;
+  reachNPlus: number;
+  objectiveScore: number;
+}
+
+function objectiveAlpha(objective: PlanningStudyRequest['objective'], reachWeight?: number): number {
+  if (objective === 'reach') return 1;
+  if (objective === 'frequency') return 0;
+  const w = typeof reachWeight === 'number' && Number.isFinite(reachWeight) ? reachWeight : 0.5;
+  return Math.min(0.9, Math.max(0.1, w));
+}
+
+function scoreObjective(
+  objective: PlanningStudyRequest['objective'],
+  alpha: number,
+  threshold: number,
+  reach1Plus: number,
+  reachNPlus: number,
+): number {
+  if (objective === 'reach' || threshold <= 1) return reach1Plus;
+  if (objective === 'frequency') return reachNPlus;
+  return reach1Plus > 0 && reachNPlus > 0
+    ? Math.pow(reach1Plus, alpha) * Math.pow(reachNPlus, 1 - alpha)
+    : 0;
+}
+
+function scoreSurrogate(
+  objective: PlanningStudyRequest['objective'],
+  alpha: number,
+  threshold: number,
+  reach1Plus: number,
+  progressN: number,
+): number {
+  if (objective === 'reach' || threshold <= 1) return reach1Plus;
+  if (objective === 'frequency') return progressN;
+  return reach1Plus > 0 && progressN > 0
+    ? Math.pow(reach1Plus, alpha) * Math.pow(progressN, 1 - alpha)
+    : 0;
+}
+
+/** Deterministic stratified beam search supporting Reach (1+), Frequency (N+), and Both (Cobb-Douglas G_alpha), plus Pareto frontier extraction. */
+export function selectPortfolioWithFrontier(
   people: readonly ModeledPerson[],
   candidates: readonly { index: number; cost: number }[],
   budget: number,
   threshold: number,
-): number[] {
+  objective: PlanningStudyRequest['objective'] = threshold === 1 ? 'reach' : 'frequency',
+  reachWeight?: number,
+): { chosen: number[]; frontier: PortfolioFrontierPoint[] } {
   type State = {
     indices: number[];
     cost: number;
     totals: Uint32Array;
-    value: number;
+    reach1Plus: number;
+    reachNPlus: number;
     progress: number;
+    value: number;
+    surrogate: number;
   };
+  const alpha = objectiveAlpha(objective, reachWeight);
   const active = people.filter(
     (person) => person.weight > 0 && person.counts.some((value) => value > 0),
   );
@@ -1448,16 +1569,49 @@ export function selectPortfolio(
     indices: [],
     cost: 0,
     totals: new Uint32Array(active.length),
-    value: 0,
+    reach1Plus: 0,
+    reachNPlus: 0,
     progress: 0,
+    value: 0,
+    surrogate: 0,
   };
-  let beam = [empty];
-  let winner = empty;
-  const compare = (a: State, b: State) =>
+  let beam: State[] = [empty];
+  let winner: State = empty;
+  const bestByCost = new Map<number, State>([[0, empty]]);
+
+  const recordFeasible = (state: State) => {
+    if (
+      state.value > winner.value ||
+      (state.value === winner.value && state.value > 0 && state.cost < winner.cost)
+    ) {
+      winner = state;
+    }
+    const existing = bestByCost.get(state.cost);
+    if (
+      !existing ||
+      state.value > existing.value ||
+      (state.value === existing.value && state.surrogate > existing.surrogate)
+    ) {
+      bestByCost.set(state.cost, state);
+    }
+  };
+
+  const compareValue = (a: State, b: State) =>
     b.value - a.value ||
-    b.progress - a.progress ||
+    b.surrogate - a.surrogate ||
     a.cost - b.cost ||
     a.indices.join(',').localeCompare(b.indices.join(','));
+  const compareSurrogate = (a: State, b: State) =>
+    b.surrogate - a.surrogate ||
+    b.value - a.value ||
+    a.cost - b.cost ||
+    a.indices.join(',').localeCompare(b.indices.join(','));
+  const compareEfficiency = (a: State, b: State) =>
+    b.surrogate / Math.max(1, b.cost) - a.surrogate / Math.max(1, a.cost) ||
+    b.value - a.value ||
+    a.cost - b.cost ||
+    a.indices.join(',').localeCompare(b.indices.join(','));
+
   for (let depth = 0; depth < candidates.length; depth++) {
     const next: State[] = [];
     const seen = new Set<string>();
@@ -1470,34 +1624,103 @@ export function selectPortfolio(
         if (seen.has(key)) continue;
         seen.add(key);
         const totals = new Uint32Array(active.length);
-        let value = 0;
+        let reach1Plus = 0;
+        let reachNPlus = 0;
         let progress = 0;
         for (let person = 0; person < active.length; person++) {
           const count = state.totals[person] + active[person].counts[candidate.index];
           totals[person] = count;
-          if (count >= threshold) value += active[person].weight;
+          if (count >= 1) reach1Plus += active[person].weight;
+          if (count >= threshold) reachNPlus += active[person].weight;
           progress += (active[person].weight * Math.min(count, threshold)) / threshold;
         }
+        const value = scoreObjective(objective, alpha, threshold, reach1Plus, reachNPlus);
+        const surrogate = scoreSurrogate(objective, alpha, threshold, reach1Plus, progress);
         const added: State = {
           indices,
           cost: state.cost + candidate.cost,
           totals,
-          value,
+          reach1Plus,
+          reachNPlus,
           progress,
+          value,
+          surrogate,
         };
         next.push(added);
-        if (
-          added.value > winner.value ||
-          (added.value === winner.value && added.value > 0 && added.cost < winner.cost)
-        )
-          winner = added;
+        recordFeasible(added);
       }
     if (!next.length) break;
-    next.sort(compare);
-    beam = next.slice(0, 24);
+    // Stratified 24-slot beam: top 10 exact value + top 8 smooth surrogate + top 6 efficiency
+    const picked = new Map<string, State>();
+    const take = (sorted: State[], limit: number) => {
+      let count = 0;
+      for (const s of sorted) {
+        if (count >= limit || picked.size >= 24) break;
+        const k = s.indices.join(',');
+        if (!picked.has(k)) {
+          picked.set(k, s);
+          count++;
+        }
+      }
+    };
+    take([...next].sort(compareValue), 10);
+    take([...next].sort(compareSurrogate), 8);
+    take([...next].sort(compareEfficiency), 6);
+    if (picked.size < 24) take([...next].sort(compareValue), 24 - picked.size);
+    beam = [...picked.values()];
   }
-  // A face mix without any people above the objective threshold is not a recommendation.
-  return winner.value > 0 ? winner.indices : [];
+
+  // Extract monotone Pareto-undominated frontier across budgets (incumbents ensure higher budget never scores worse).
+  const sortedByCost = [...bestByCost.values()].sort((a, b) => a.cost - b.cost);
+  const frontier: PortfolioFrontierPoint[] = [];
+  let maxVal = -1;
+  let maxR1 = -1;
+  let maxRN = -1;
+  for (const s of sortedByCost) {
+    const improves =
+      s.cost === 0 ||
+      (s.value > 0 &&
+        (s.value > maxVal + 1e-6 ||
+          (objective === 'reach_and_frequency' && (s.reach1Plus > maxR1 + 1e-6 || s.reachNPlus > maxRN + 1e-6))));
+    if (!improves) continue;
+    maxVal = Math.max(maxVal, s.value);
+    maxR1 = Math.max(maxR1, s.reach1Plus);
+    maxRN = Math.max(maxRN, s.reachNPlus);
+    frontier.push({
+      cost: s.cost,
+      indices: s.indices,
+      reach1Plus: s.reach1Plus,
+      reachNPlus: s.reachNPlus,
+      objectiveScore: s.value,
+    });
+  }
+  const boundedFrontier =
+    frontier.length <= 24
+      ? frontier
+      : [
+          frontier[0],
+          ...Array.from({ length: 22 }, (_, i) =>
+            frontier[Math.round(((i + 1) * (frontier.length - 1)) / 23)],
+          ),
+          frontier[frontier.length - 1],
+        ];
+  return {
+    chosen: winner.value > 0 ? winner.indices : [],
+    frontier: boundedFrontier,
+  };
+}
+
+/** Deterministic bounded beam search keeps complementary zero-marginal faces alive for N+ goals. */
+export function selectPortfolio(
+  people: readonly ModeledPerson[],
+  candidates: readonly { index: number; cost: number }[],
+  budget: number,
+  threshold: number,
+  objective: PlanningStudyRequest['objective'] = threshold === 1 ? 'reach' : 'frequency',
+  reachWeight?: number,
+): number[] {
+  return selectPortfolioWithFrontier(people, candidates, budget, threshold, objective, reachWeight)
+    .chosen;
 }
 export function composeStudy(
   studyId: string,
@@ -1636,14 +1859,20 @@ export function composeStudy(
   const secondaryScenarios = usable
     ? secondaryModels.map((model) => distribution(model, indices, request.minimumOpportunities))
     : [];
+  const alpha = objectiveAlpha(request.objective, request.reachWeight);
   const composite: PlanningStudyResult['composite'] = {
     status: 'unavailable',
     objective: request.objective,
+    ...(request.objective === 'reach_and_frequency' ? { reachWeight: alpha } : {}),
     selectedFaceIds: [],
     totalCost: 0,
     currency: request.budget.currency,
     remainingBudget: request.budget.amount,
     objectivePeople: 0,
+    objectiveScore: 0,
+    totalReach1Plus: 0,
+    totalReachNPlus: 0,
+    frontier: [],
     rows: [],
     excluded: [],
   };
@@ -1651,7 +1880,14 @@ export function composeStudy(
   const eligible = scored.flatMap((face, index) => {
     const missing =
       !requiredFaceInputs(face) ||
-      face.periods.some((period) => period.viewabilityFit === null && period.passingWeight > 0);
+      face.periods.some((period) => {
+        const routingMissing =
+          evidence.periods
+            .find((input) => input.id === period.daypartId)
+            ?.pairs.slice(0, used)
+            .some((pair) => pair.unavailableReason) ?? true;
+        return routingMissing || (period.viewabilityFit === null && period.passingWeight > 0);
+      });
     if (!face.commerciallyEligible || face.flightCost === null || missing) {
       composite.excluded.push({
         faceId: face.faceId,
@@ -1665,42 +1901,120 @@ export function composeStudy(
   });
   if (base) {
     const threshold = request.objective === 'reach' ? 1 : request.minimumOpportunities;
-    const chosen = selectPortfolio(
+    const { chosen, frontier } = selectPortfolioWithFrontier(
       base.people,
       eligible.map((row) => ({ index: row.index, cost: row.face.flightCost! })),
       request.budget.amount,
       threshold,
+      request.objective,
+      request.reachWeight,
     );
-    let previous = 0;
+    composite.frontier = frontier.map((pt) => ({
+      cost: pt.cost,
+      faceIds: pt.indices.map((idx) => scored[idx].faceId),
+      reach1Plus: pt.reach1Plus,
+      reachNPlus: pt.reachNPlus,
+      objectiveScore: pt.objectiveScore,
+    }));
+    // Order chosen faces greedily by marginal objective score for intuitive attribution rows.
+    const remaining = [...chosen];
+    const ordered: number[] = [];
+    while (remaining.length) {
+      let bestPos = 0;
+      let bestGain = -Infinity;
+      let bestFallback = -Infinity;
+      const baseStats = distribution(base, ordered, request.minimumOpportunities);
+      const baseScore = scoreObjective(
+        request.objective,
+        alpha,
+        threshold,
+        baseStats.reach1Plus,
+        baseStats.reachNPlus,
+      );
+      for (let i = 0; i < remaining.length; i++) {
+        const idx = remaining[i];
+        const stats = distribution(base, [...ordered, idx], request.minimumOpportunities);
+        const sc = scoreObjective(
+          request.objective,
+          alpha,
+          threshold,
+          stats.reach1Plus,
+          stats.reachNPlus,
+        );
+        const gain = sc - baseScore;
+        const fallback =
+          (stats.reach1Plus - baseStats.reach1Plus + (stats.reachNPlus - baseStats.reachNPlus)) /
+          Math.max(1, scored[idx].flightCost ?? 1);
+        if (gain > bestGain || (gain === bestGain && fallback > bestFallback)) {
+          bestGain = gain;
+          bestFallback = fallback;
+          bestPos = i;
+        }
+      }
+      ordered.push(remaining.splice(bestPos, 1)[0]);
+    }
+
+    let prevScore = 0;
+    let prevR1 = 0;
+    let prevRN = 0;
     const prefix: number[] = [];
-    for (const index of chosen) {
+    for (const index of ordered) {
       const face = scored[index];
       prefix.push(index);
-      const stats = distribution(base, prefix, threshold);
-      const value = threshold === 1 ? stats.reach1Plus : stats.reachNPlus;
-      const gain = value - previous;
-      previous = value;
+      const stats = distribution(base, prefix, request.minimumOpportunities);
+      const r1 = stats.reach1Plus;
+      const rN = stats.reachNPlus;
+      const score = scoreObjective(request.objective, alpha, threshold, r1, rN);
+      const dR1 = r1 - prevR1;
+      const dRN = rN - prevRN;
+      const dScore = score - prevScore;
+      prevR1 = r1;
+      prevRN = rN;
+      prevScore = score;
       composite.selectedFaceIds.push(face.faceId);
       composite.totalCost += face.flightCost!;
+      const reason =
+        request.objective === 'reach'
+          ? `Adds ${Math.round(dR1).toLocaleString('en')} modeled people with at least one OTS after overlap.`
+          : request.objective === 'frequency'
+            ? dRN > 0
+              ? `Moves ${Math.round(dRN).toLocaleString('en')} modeled people to ${request.minimumOpportunities}+ OTS after overlap.`
+              : `Contributes repeat opportunities to the recommended mix; the combined faces move ${Math.round(distribution(base, ordered, request.minimumOpportunities).reachNPlus).toLocaleString('en')} modeled people to ${request.minimumOpportunities}+ OTS.`
+            : `Adds ${Math.round(dR1).toLocaleString('en')} 1+ people and moves ${Math.round(dRN).toLocaleString('en')} people to ${request.minimumOpportunities}+ OTS after overlap.`;
       composite.rows.push({
         faceId: face.faceId,
         order: prefix.length,
         flightCost: face.flightCost!,
-        incrementalPeople: gain,
-        totalObjectivePeople: value,
-        reason:
-          request.objective === 'reach'
-            ? `Adds ${Math.round(gain).toLocaleString('en')} modeled people with at least one OTS after overlap.`
-            : gain > 0
-              ? `Moves ${Math.round(gain).toLocaleString('en')} modeled people to ${threshold}+ OTS after overlap.`
-              : `Contributes repeat opportunities to the recommended mix; the combined faces move ${Math.round(distribution(base, chosen, threshold).reachNPlus).toLocaleString('en')} modeled people to ${threshold}+ OTS.`,
+        incrementalPeople: request.objective === 'reach' ? dR1 : request.objective === 'frequency' ? dRN : dScore,
+        totalObjectivePeople: request.objective === 'reach' ? r1 : request.objective === 'frequency' ? rN : score,
+        incrementalReach1Plus: dR1,
+        totalReach1Plus: r1,
+        incrementalReachNPlus: dRN,
+        totalReachNPlus: rN,
+        objectiveScore: score,
+        reason,
       });
     }
-    composite.objectivePeople = previous;
+    composite.objectivePeople =
+      request.objective === 'reach' ? prevR1 : request.objective === 'frequency' ? prevRN : prevScore;
+    composite.objectiveScore = prevScore;
+    composite.totalReach1Plus = prevR1;
+    composite.totalReachNPlus = prevRN;
     composite.remainingBudget = request.budget.amount - composite.totalCost;
     composite.status = composite.excluded.length ? 'partial' : 'ready';
+    if (
+      request.objective === 'reach_and_frequency' &&
+      ordered.length === 0 &&
+      eligible.some((row) => row.face.flightCost! <= request.budget.amount)
+    ) {
+      issues.push({
+        code: 'FREQUENCY_THRESHOLD_UNREACHABLE',
+        message: `No affordable mix in this corridor reaches ${request.minimumOpportunities}+ OTS.`,
+        action: `Lower the frequency threshold below ${request.minimumOpportunities}+, increase the budget, or switch to Reach (1+).`,
+      });
+    }
     for (const row of eligible)
-      if (!chosen.includes(row.index))
+      if (!ordered.includes(row.index))
         composite.excluded.push({
           faceId: row.face.faceId,
           reason:
@@ -1759,7 +2073,7 @@ export function composeStudy(
     population: {
       residents: residents || null,
       coverage: evidence.zones.length ? evidence.populationCoverage : null,
-      geographicBasis: `Public resident population in the 5 × 5 zone catchment extending ${((request.radiusKm * 5) / 3).toFixed(2)} km in each direction from the study center; inner 3 × 3 zones define local trips.`,
+      geographicBasis: `Public resident population across the ${request.radiusKm.toFixed(1)} km local study corridor (inner 3 × 3 zones) and ${studyOuterRadiusKm(request.radiusKm).toFixed(1)} km concentric commuter feeder catchment (outer ring).`,
       modeledPeople: base?.people.filter((person) => person.weight > 0).length ?? 0,
       calibration: 'uncalibrated',
     },

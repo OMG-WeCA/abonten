@@ -425,19 +425,13 @@ export class PlanningAgentTools {
     };
     const area = this.studyArea(state);
     const distance = area ? straightLineDistanceKm(area.center, coordinates) : null;
-    const { latitude, longitude } = coordinates;
     return {
       coordinates,
       distanceFromStudyCenterKm: distance,
       insideStudyArea: area && distance !== null ? distance <= area.radiusKm : null,
-      // Match the study service's expanded rectangular travel-catchment check.
       insideStudyCatchment:
-        area && latitude !== null && longitude !== null
-          ? Math.abs(latitude - area.center.latitude) * 111.195 <= (area.radiusKm * 5) / 3 &&
-            Math.abs(longitude - area.center.longitude) *
-              111.195 *
-              Math.cos((area.center.latitude * Math.PI) / 180) <=
-              (area.radiusKm * 5) / 3
+        area && distance !== null
+          ? distance <= (area.radiusKm < 2 ? (area.radiusKm * 5) / 3 : Math.min(18, Math.round(area.radiusKm * 2.5 * 10) / 10))
           : null,
     };
   }
