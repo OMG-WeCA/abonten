@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -14,10 +15,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { BrandClientOption } from '@abonten/contracts/booking-workflow';
 import type { PlanningModelControls } from '@abonten/contracts/planning-draft';
 import type { PlanningStudyResult } from '@abonten/contracts/planning-study';
 import type { AgencyDraft } from '../../lib/agency-draft';
 import { planningDays, planningLastDay } from '../../lib/agency-planning';
+import { createCampaignFromPlan, listBrandClients } from '../../lib/booking-api';
 import { displayNumber } from '../../lib/locale-format';
 import { formatMoney, parseAmount } from '../../lib/number-format';
 import { prettyFormat } from '../sites/sites-ui';
@@ -72,7 +75,35 @@ export function PlanCart({
   onSaveAlternative: () => void;
   onCompare: () => void;
 }) {
+  const router = useRouter();
   const [handoffOpen, setHandoffOpen] = useState(false);
+  const [campaignName, setCampaignName] = useState('');
+  const [clientOrgId, setClientOrgId] = useState('');
+  const [holdHours, setHoldHours] = useState<48 | 72>(48);
+  const [clients, setClients] = useState<BrandClientOption[]>([]);
+  const [launching, setLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!handoffOpen) return;
+    setLaunchError(null);
+    setCampaignName((prev) => {
+      if (prev.trim()) return prev;
+      const loc =
+        draft.targetLocations?.[0]?.name ||
+        shortlist[0]?.site?.city ||
+        'Lagos';
+      return `${loc} OOH Campaign (${draft.window.startDate})`;
+    });
+    void listBrandClients()
+      .then((list) => {
+        setClients(list);
+        if (list.length === 1) setClientOrgId((cur) => cur || list[0].id);
+      })
+      .catch(() => {
+        setClients([]);
+      });
+  }, [handoffOpen, draft.targetLocations, draft.window.startDate, shortlist]);
   const budgetAmount = parseAmount(draft.budget);
   const sameCurrencyTotal = budgetSummary.totals[draft.currency] ?? 0;
   const knownBudget = budgetAmount !== null && budgetAmount > 0;
@@ -435,15 +466,20 @@ export function PlanCart({
           onClick={() => setHandoffOpen(true)}
         >
           <Send size={15} aria-hidden="true" />
-          {t('Review & Export Schedule', 'Vérifier et exporter le calendrier')}
+          {t('Launch Campaign & Request Holds', 'Lancer la campagne et demander options')}
         </button>
       </div>
 
       {handoffOpen && (
-        <div className="buyer-modal-backdrop" role="dialog" aria-modal="true" aria-label={t('Booking schedule review', 'Vérification du calendrier')}>
+        <div
+          className="buyer-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Launch Campaign & Request Holds', 'Lancer la campagne et demander options')}
+        >
           <div className="buyer-modal">
             <header className="buyer-modal-head">
-              <h3>{t('Booking schedule review', 'Vérification du calendrier de réservation')}</h3>
+              <h3>{t('Launch Campaign & Request Holds', 'Lancer la campagne et demander options')}</h3>
               <button
                 type="button"
                 className="journey-icon"
@@ -470,11 +506,77 @@ export function PlanCart({
                 </div>
               </div>
 
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-muted">
+                    {t('Campaign name *', 'Nom de la campagne *')}
+                  </span>
+                  <input
+                    type="text"
+                    value={campaignName}
+                    onChange={(e) => setCampaignName(e.target.value)}
+                    placeholder={t('e.g. Unilever OMO Lagos Q4 Burst', 'ex. Campagne OOH Lagos Q4')}
+                    className="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-muted">
+                    {t('Brand client', 'Annonceur / client')}
+                  </span>
+                  <select
+                    value={clientOrgId}
+                    onChange={(e) => setClientOrgId(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
+                  >
+                    <option value="">{t('Unassigned / Internal', 'Non assigné / Interne')}</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                        {c.country ? ` (${c.country} · ${c.defaultCurrency})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2.5">
+                <span className="text-xs font-semibold text-muted">
+                  {t('Requested partner hold window', 'Durée d’option souhaitée')}
+                </span>
+                <div className="flex items-center gap-2">
+                  {([48, 72] as const).map((hrs) => (
+                    <button
+                      key={hrs}
+                      type="button"
+                      onClick={() => setHoldHours(hrs)}
+                      className={`rounded-lg border px-3 py-1 text-xs font-semibold transition ${
+                        holdHours === hrs
+                          ? 'border-primary bg-primary/15 text-foreground'
+                          : 'border-border bg-surface text-muted hover:text-foreground'
+                      }`}
+                    >
+                      {hrs}h {t('Hold', 'Option')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {launchError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-error/40 bg-error/10 p-3 text-xs text-error"
+                >
+                  <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+                  <span>{launchError}</span>
+                </div>
+              )}
+
               {bookableItems.length > 0 && (
                 <div className="space-y-2">
-                  <h4 className="text-xs font-bold uppercase tracking-wide text-success flex items-center gap-1.5">
+                  <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-success">
                     <CheckCircle2 size={14} />
-                    {t('Ready for booking quote', 'Prêtes pour devis')}
+                    {t('Ready for booking quote', 'Prêtes pour demande de réservation')}
                   </h4>
                   <ul className="handoff-list">
                     {bookableItems.map((item) => (
@@ -495,7 +597,7 @@ export function PlanCart({
 
               {nonBookableItems.length > 0 && (
                 <div className="space-y-2">
-                  <h4 className="text-xs font-bold uppercase tracking-wide text-warning flex items-center gap-1.5">
+                  <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-warning">
                     <AlertTriangle size={14} />
                     {t('Excluded from direct booking', 'Exclues de la réservation directe')}
                   </h4>
@@ -520,26 +622,77 @@ export function PlanCart({
 
               <p className="text-xs text-muted">
                 {t(
-                  'Indicative flight estimates and modeled forecasts do not reserve inventory. Save this plan and export the schedule to initiate partner booking confirmation.',
-                  'Les estimations et prévisions ne réservent pas l’inventaire. Enregistrez ce plan et exportez le calendrier pour confirmer auprès des partenaires.',
+                  'Atomic overlap & blackout validation runs on submit, captures live FX reference rates, and notifies each media partner in their Bookings Inbox.',
+                  'Une vérification atomique des conflits est exécutée à l’envoi avec capture du taux FX et notification au partenaire.',
                 )}
               </p>
             </div>
             <footer className="buyer-modal-foot">
               <button type="button" className="journey-button" onClick={exportCsv}>
                 <Download size={14} />
-                {t('Export schedule CSV', 'Exporter CSV')}
+                {t('Export CSV', 'Exporter CSV')}
               </button>
               <button
                 type="button"
-                className="journey-primary"
+                className="journey-button"
                 onClick={() => {
                   setHandoffOpen(false);
                   onSave();
                 }}
               >
                 <Save size={14} />
-                {t('Save Plan', 'Enregistrer le plan')}
+                {t('Save Plan', 'Enregistrer')}
+              </button>
+              <button
+                type="button"
+                className="journey-primary"
+                disabled={launching || bookableItems.length === 0 || campaignName.trim().length < 2}
+                onClick={() => {
+                  void (async () => {
+                    setLaunching(true);
+                    setLaunchError(null);
+                    try {
+                      const created = await createCampaignFromPlan({
+                        name: campaignName.trim(),
+                        clientOrgId: clientOrgId || null,
+                        objective: draft.audiencePlan?.objective ?? 'reach',
+                        targetAudience: draft.audiencePlan?.targetAudience || null,
+                        currency: draft.currency,
+                        flightStart: draft.window.startDate,
+                        flightEnd: draft.window.endDate,
+                        totalBudget: budgetAmount && budgetAmount > 0 ? budgetAmount : null,
+                        holdRequestedHours: holdHours,
+                        items: bookableItems.map((item) => ({
+                          faceId: item.ref.faceId,
+                          spotsPerLoop:
+                            item.site?.format === 'digital_led'
+                              ? (modelControls.digitalAllocations?.find(
+                                  (a) => a.faceId === item.ref.faceId,
+                                )?.advertiserSpotsPerLoop ?? 1)
+                              : 1,
+                        })),
+                      });
+                      setHandoffOpen(false);
+                      router.push(`/campaigns?id=${encodeURIComponent(created.id)}`);
+                    } catch (err) {
+                      setLaunchError(
+                        err instanceof Error
+                          ? err.message
+                          : t(
+                              'Could not create campaign booking requests.',
+                              'Impossible de créer la demande de campagne.',
+                            ),
+                      );
+                    } finally {
+                      setLaunching(false);
+                    }
+                  })();
+                }}
+              >
+                <Send size={14} />
+                {launching
+                  ? t('Submitting Requests…', 'Envoi en cours…')
+                  : t('Create Campaign & Request Holds', 'Créer la campagne et demander options')}
               </button>
             </footer>
           </div>

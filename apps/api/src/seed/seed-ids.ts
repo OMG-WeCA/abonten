@@ -74,4 +74,26 @@ export const IDS = {
     ikejaFront: '99999999-0000-4000-8000-000000000008',
     liberationFront: '99999999-0000-4000-8000-000000000009',
   },
+  campaign: {
+    unileverLagosQ4: 'bbbbbbbb-0000-4000-8000-000000000001',
+  },
+  campaignItem: {
+    unileverIkorodu: 'cccccccc-0000-4000-8000-000000000001',
+    unileverLekki: 'cccccccc-0000-4000-8000-000000000002',
+    unileverIkeja: 'cccccccc-0000-4000-8000-000000000003',
+  },
+  booking: {
+    unileverIkorodu: 'dddddddd-0000-4000-8000-000000000001',
+    unileverLekki: 'dddddddd-0000-4000-8000-000000000002',
+    unileverIkeja: 'dddddddd-0000-4000-8000-000000000003',
+  },
+  quote: {
+    unileverIkorodu: 'eeeeeeee-0000-4000-8000-000000000001',
+    unileverLekki: 'eeeeeeee-0000-4000-8000-000000000002',
+    unileverIkeja: 'eeeeeeee-0000-4000-8000-000000000003',
+  },
+  creative: {
+    unileverIkoroduPrint: 'ffffffff-0000-4000-8000-000000000001',
+    unileverLekkiLed: 'ffffffff-0000-4000-8000-000000000002',
+  },
 } as const;

@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   ArrowRight,
+  CalendarCheck2,
   Plus,
   MapPin,
   Building2,
@@ -139,15 +140,26 @@ export function PartnerDashboard() {
         <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
           {t('Your outdoor portfolio.', 'Votre portefeuille outdoor.')}
         </h1>
-        {canEdit && (
-          <Link
-            href="/sites/new"
-            className={`${linkStyle} bg-primary text-white hover:bg-primary-hover`}
-          >
-            <Plus size={17} />
-            {t('Register a site', 'Ajouter un site')}
-          </Link>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {(capabilities.includes('BOOKING_VIEW') || capabilities.includes('BOOKING_APPROVE')) && (
+            <Link
+              href="/bookings"
+              className={`${linkStyle} border border-border bg-surface text-foreground hover:bg-surface-2`}
+            >
+              <CalendarCheck2 size={17} />
+              {t('Bookings Inbox', 'Réservations')}
+            </Link>
+          )}
+          {canEdit && (
+            <Link
+              href="/sites/new"
+              className={`${linkStyle} bg-primary text-white hover:bg-primary-hover`}
+            >
+              <Plus size={17} />
+              {t('Register a site', 'Ajouter un site')}
+            </Link>
+          )}
+        </div>
       </div>
 
       {!canView ? (

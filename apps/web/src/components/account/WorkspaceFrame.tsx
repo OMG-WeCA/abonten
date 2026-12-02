@@ -3,7 +3,9 @@
 import { displayUiText } from '../../lib/display-ui-text';
 
 import {
+  Briefcase,
   Building2,
+  CalendarCheck2,
   ChevronDown,
   CircleUserRound,
   Landmark as LandmarkIcon,
@@ -30,7 +32,7 @@ export function WorkspaceFrame({
   current,
 }: {
   children: ReactNode;
-  current: 'dashboard' | 'settings' | 'sites' | 'review';
+  current: 'dashboard' | 'settings' | 'sites' | 'review' | 'campaigns' | 'bookings';
 }) {
   const router = useRouter();
   const {
@@ -100,12 +102,20 @@ export function WorkspaceFrame({
     }
   };
 
-  const agencyDashboard = activeOrganization.type === 'agency' && current === 'dashboard';
+  const agencyDashboard =
+    activeOrganization.type === 'agency' && (current === 'dashboard' || current === 'campaigns');
+  const canSeePartnerBookings =
+    activeOrganization.type === 'media_partner' &&
+    (capabilities.includes('BOOKING_VIEW') || capabilities.includes('BOOKING_APPROVE'));
 
   return (
     <div className="min-h-screen bg-background text-foreground">
       {agencyDashboard ? (
-        <AgencyWorkspaceHeader switching={switching} onSwitch={switchTo} />
+        <AgencyWorkspaceHeader
+          switching={switching}
+          onSwitch={switchTo}
+          current={current === 'campaigns' ? 'campaigns' : 'dashboard'}
+        />
       ) : (
         <header className="sticky top-0 z-40 border-b border-border bg-background/90 backdrop-blur-xl">
           <div className="mx-auto flex min-h-16 max-w-7xl flex-wrap items-center gap-3 px-4 py-2 sm:px-6">
@@ -185,6 +195,27 @@ export function WorkspaceFrame({
                     </span>
                   </button>
                 )}
+              {activeOrganization.type === 'agency' &&
+                capabilities.includes('CAMPAIGN_VIEW') &&
+                capabilities.includes('BOOKING_VIEW') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirmUnsavedNavigation()) router.push('/campaigns');
+                    }}
+                    aria-label={locale === 'fr' ? 'Campagnes' : 'Campaigns'}
+                    className={`flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-semibold transition sm:px-3 ${
+                      current === 'campaigns'
+                        ? 'bg-primary/10 text-primary'
+                        : 'text-muted hover:bg-surface hover:text-foreground'
+                    }`}
+                  >
+                    <Briefcase className="h-4 w-4" />
+                    <span className="hidden sm:inline">
+                      {locale === 'fr' ? 'Campagnes' : 'Campaigns'}
+                    </span>
+                  </button>
+                )}
               {canSeeSites && (
                 <button
                   type="button"
@@ -200,6 +231,25 @@ export function WorkspaceFrame({
                 >
                   <LandmarkIcon className="h-4 w-4" />
                   <span className="hidden sm:inline">{sitesCopy.nav.sites}</span>
+                </button>
+              )}
+              {canSeePartnerBookings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmUnsavedNavigation()) router.push('/bookings');
+                  }}
+                  aria-label={locale === 'fr' ? 'Réservations' : 'Bookings'}
+                  className={`flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-semibold transition sm:px-3 ${
+                    current === 'bookings'
+                      ? 'bg-primary/10 text-primary'
+                      : 'text-muted hover:bg-surface hover:text-foreground'
+                  }`}
+                >
+                  <CalendarCheck2 className="h-4 w-4" />
+                  <span className="hidden sm:inline">
+                    {locale === 'fr' ? 'Réservations' : 'Bookings'}
+                  </span>
                 </button>
               )}
               {canReview && (

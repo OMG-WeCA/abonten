@@ -1002,6 +1002,14 @@ function Workspace({
         >
           <Home size={17} />
         </Link>
+        <Link
+          href="/campaigns"
+          className="journey-button"
+          aria-label={t('Campaigns & Bookings', 'Campagnes et réservations')}
+        >
+          <ClipboardList size={15} aria-hidden="true" />
+          <span>{t('Campaigns', 'Campagnes')}</span>
+        </Link>
         <label className="journey-organization">
           <span className="sr-only">{t('Active workspace', 'Espace actif')}</span>
           <select

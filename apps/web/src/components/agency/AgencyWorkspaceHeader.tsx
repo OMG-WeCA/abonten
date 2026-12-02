@@ -3,6 +3,7 @@
 import { useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  Briefcase,
   ChevronDown,
   CircleUserRound,
   Home,
@@ -22,9 +23,11 @@ import './agency-home.css';
 export function AgencyWorkspaceHeader({
   switching,
   onSwitch,
+  current = 'dashboard',
 }: {
   switching: boolean;
   onSwitch: (id: string) => Promise<void>;
+  current?: 'dashboard' | 'campaigns';
 }) {
   const router = useRouter();
   const { activeOrganization: org, organizations, capabilities, signOut } = useAuth();
@@ -57,8 +60,8 @@ export function AgencyWorkspaceHeader({
         >
           <button
             type="button"
-            className="is-current"
-            aria-current="page"
+            className={current === 'dashboard' ? 'is-current' : undefined}
+            aria-current={current === 'dashboard' ? 'page' : undefined}
             onClick={() => navigate('/dashboard')}
           >
             <Home size={17} aria-hidden />
@@ -68,6 +71,17 @@ export function AgencyWorkspaceHeader({
             <button type="button" onClick={() => navigate('/planner?view=inventory')}>
               <Map size={17} aria-hidden />
               {t('Marketplace', 'Marché')}
+            </button>
+          )}
+          {capabilities.includes('CAMPAIGN_VIEW') && capabilities.includes('BOOKING_VIEW') && (
+            <button
+              type="button"
+              className={current === 'campaigns' ? 'is-current' : undefined}
+              aria-current={current === 'campaigns' ? 'page' : undefined}
+              onClick={() => navigate('/campaigns')}
+            >
+              <Briefcase size={17} aria-hidden />
+              {t('Campaigns', 'Campagnes')}
             </button>
           )}
         </nav>
@@ -138,6 +152,16 @@ export function AgencyWorkspaceHeader({
                 >
                   <Map size={17} aria-hidden />
                   {t('Marketplace', 'Marché')}
+                </button>
+              )}
+              {capabilities.includes('CAMPAIGN_VIEW') && capabilities.includes('BOOKING_VIEW') && (
+                <button
+                  type="button"
+                  className="agency-workspace-mobile-nav"
+                  onClick={() => navigate('/campaigns')}
+                >
+                  <Briefcase size={17} aria-hidden />
+                  {t('Campaigns', 'Campagnes')}
                 </button>
               )}
               <button type="button" onClick={() => navigate('/settings')}>

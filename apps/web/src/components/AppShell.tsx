@@ -20,6 +20,8 @@ function isApplicationRoute(pathname: string): boolean {
     '/invitations',
     '/dashboard',
     '/planner',
+    '/campaigns',
+    '/bookings',
     '/settings',
     '/auth/',
     '/sites',
