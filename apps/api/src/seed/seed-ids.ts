@@ -111,4 +111,13 @@ export const IDS = {
     funkeFlag: '15151515-0000-4000-8000-000000000001',
     amaDispatch: '15151515-0000-4000-8000-000000000002',
   },
+  reportDefinition: {
+    agencyWeeklyDelivery: '16161616-0000-4000-8000-000000000001',
+    partnerMonthlyUtilization: '16161616-0000-4000-8000-000000000002',
+    clientWeeklyDelivery: '16161616-0000-4000-8000-000000000003',
+  },
+  reportRun: {
+    agencySamplePdf: '17171717-0000-4000-8000-000000000001',
+    partnerSampleCsv: '17171717-0000-4000-8000-000000000002',
+  },
 } as const;

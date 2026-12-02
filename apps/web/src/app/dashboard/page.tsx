@@ -2,6 +2,7 @@
 
 import {
   ArrowRight,
+  BarChart3,
   Camera,
   CircleCheck,
   Landmark,
@@ -75,6 +76,20 @@ export default function DashboardPage() {
                   <CircleCheck className="h-4 w-4" />
                   {locale === 'fr' ? 'Ouvrir le suivi live' : 'Open Live Monitoring'}
                   <ArrowRight className="h-4 w-4" />
+                </button>
+              )}
+            {(type === 'brand' || isPlatformAdmin) &&
+              (capabilities.includes('REPORT_VIEW') ||
+                capabilities.includes('REPORT_MANAGE') ||
+                capabilities.includes('PLATFORM_ADMIN') ||
+                capabilities.includes('CAMPAIGN_VIEW')) && (
+                <button
+                  type="button"
+                  onClick={() => router.push('/reports')}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-surface px-4 text-sm font-bold text-foreground transition hover:bg-surface-2"
+                >
+                  <BarChart3 className="h-4 w-4 text-primary" />
+                  {locale === 'fr' ? 'Rapports exécutifs' : 'Executive Reports'}
                 </button>
               )}
             {isPlatformAdmin && (

@@ -10,3 +10,4 @@ export * from './booking';
 export * from './proof-of-performance';
 export * from './issue';
 export type * from './enrichment';
+export type * from './reporting';

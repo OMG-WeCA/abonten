@@ -4,6 +4,7 @@ import { useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Activity,
+  BarChart3,
   Briefcase,
   ChevronDown,
   CircleUserRound,
@@ -28,7 +29,7 @@ export function AgencyWorkspaceHeader({
 }: {
   switching: boolean;
   onSwitch: (id: string) => Promise<void>;
-  current?: 'dashboard' | 'campaigns' | 'monitoring';
+  current?: 'dashboard' | 'campaigns' | 'monitoring' | 'reports';
 }) {
   const router = useRouter();
   const { activeOrganization: org, organizations, capabilities, signOut } = useAuth();
@@ -94,6 +95,19 @@ export function AgencyWorkspaceHeader({
             >
               <Activity size={17} aria-hidden />
               {t('Monitoring', 'Suivi live')}
+            </button>
+          )}
+          {(capabilities.includes('REPORT_VIEW') ||
+            capabilities.includes('REPORT_EXPORT') ||
+            capabilities.includes('CAMPAIGN_VIEW')) && (
+            <button
+              type="button"
+              className={current === 'reports' ? 'is-current' : undefined}
+              aria-current={current === 'reports' ? 'page' : undefined}
+              onClick={() => navigate('/reports')}
+            >
+              <BarChart3 size={17} aria-hidden />
+              {t('Reports', 'Rapports')}
             </button>
           )}
         </nav>

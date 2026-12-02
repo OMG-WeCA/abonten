@@ -160,6 +160,15 @@ export function PartnerDashboard() {
               {t('Field POP', 'POP terrain')}
             </Link>
           )}
+          {(capabilities.includes('REPORT_VIEW') || capabilities.includes('INVENTORY_VIEW')) && (
+            <Link
+              href="/reports"
+              className={`${linkStyle} border border-border bg-surface text-foreground hover:bg-surface-2`}
+            >
+              <ChartNoAxesCombined size={17} />
+              {t('Utilization Reports', 'Rapports')}
+            </Link>
+          )}
           {canEdit && (
             <Link
               href="/sites/new"

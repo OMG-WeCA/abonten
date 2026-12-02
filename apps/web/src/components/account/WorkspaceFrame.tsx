@@ -4,6 +4,7 @@ import { displayUiText } from '../../lib/display-ui-text';
 
 import {
   Activity,
+  BarChart3,
   Briefcase,
   Building2,
   CalendarCheck2,
@@ -34,7 +35,16 @@ export function WorkspaceFrame({
   current,
 }: {
   children: ReactNode;
-  current: 'dashboard' | 'settings' | 'sites' | 'review' | 'campaigns' | 'bookings' | 'pop' | 'monitoring';
+  current:
+    | 'dashboard'
+    | 'settings'
+    | 'sites'
+    | 'review'
+    | 'campaigns'
+    | 'bookings'
+    | 'pop'
+    | 'monitoring'
+    | 'reports';
 }) {
   const router = useRouter();
   const {
@@ -106,7 +116,17 @@ export function WorkspaceFrame({
 
   const agencyDashboard =
     activeOrganization.type === 'agency' &&
-    (current === 'dashboard' || current === 'campaigns' || current === 'monitoring');
+    (current === 'dashboard' ||
+      current === 'campaigns' ||
+      current === 'monitoring' ||
+      current === 'reports');
+  const canSeeReports =
+    capabilities.includes('REPORT_VIEW') ||
+    capabilities.includes('REPORT_EXPORT') ||
+    capabilities.includes('REPORT_MANAGE') ||
+    capabilities.includes('PLATFORM_ADMIN') ||
+    (activeOrganization.type === 'brand' && capabilities.includes('CAMPAIGN_VIEW')) ||
+    (activeOrganization.type === 'media_partner' && capabilities.includes('INVENTORY_VIEW'));
   const canSeePartnerBookings =
     activeOrganization.type === 'media_partner' &&
     (capabilities.includes('BOOKING_VIEW') || capabilities.includes('BOOKING_APPROVE'));
@@ -134,7 +154,9 @@ export function WorkspaceFrame({
               ? 'campaigns'
               : current === 'monitoring'
                 ? 'monitoring'
-                : 'dashboard'
+                : current === 'reports'
+                  ? 'reports'
+                  : 'dashboard'
           }
         />
       ) : (
@@ -308,6 +330,25 @@ export function WorkspaceFrame({
                   <Activity className="h-4 w-4" />
                   <span className="hidden sm:inline">
                     {locale === 'fr' ? 'Suivi live' : 'Monitoring'}
+                  </span>
+                </button>
+              )}
+              {canSeeReports && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmUnsavedNavigation()) router.push('/reports');
+                  }}
+                  aria-label={locale === 'fr' ? 'Rapports' : 'Reports'}
+                  className={`flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-semibold transition sm:px-3 ${
+                    current === 'reports'
+                      ? 'bg-primary/10 text-primary'
+                      : 'text-muted hover:bg-surface hover:text-foreground'
+                  }`}
+                >
+                  <BarChart3 className="h-4 w-4" />
+                  <span className="hidden sm:inline">
+                    {locale === 'fr' ? 'Rapports' : 'Reports'}
                   </span>
                 </button>
               )}
