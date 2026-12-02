@@ -9,6 +9,7 @@ import { seedOrganizations } from './organizations.seed';
 import { seedRateCards } from './rate-cards.seed';
 import { seedSiteAssets } from './site-assets.seed';
 import { seedSiteFaces } from './site-faces.seed';
+import { seedLagosNetwork } from './lagos-network.seed';
 import { seedFaceBlackouts } from './face-blackouts.seed';
 import { seedSiteMetadata } from './site-metadata.seed';
 import { seedUsers } from './users.seed';
@@ -51,6 +52,7 @@ async function main(): Promise<void> {
     await seedSiteMetadata(AppDataSource);
     await seedRateCards(AppDataSource);
     await seedSiteAssets(AppDataSource);
+    await seedLagosNetwork(AppDataSource);
     await seedEnrichment(AppDataSource);
     console.log('Seed complete.');
   } catch (err) {

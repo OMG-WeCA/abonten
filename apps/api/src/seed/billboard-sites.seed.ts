@@ -301,8 +301,8 @@ export async function seedBillboardSites(ds: DataSource): Promise<void> {
     ];
     await repo.query(
       `INSERT INTO billboard_sites
-        (id, organization_id, code, name, type, format, sub_format, latitude, longitude, address, city, region, country, width, height, area, units, illumination_type, illumination_hours, description, status, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now(),now())
+        (id, organization_id, code, name, type, format, sub_format, latitude, longitude, address, city, region, country, width, height, area, units, illumination_type, illumination_hours, description, status, media_requirements_version, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,1,now(),now())
        ON CONFLICT (id) DO UPDATE SET
          name=EXCLUDED.name, type=EXCLUDED.type, format=EXCLUDED.format, sub_format=EXCLUDED.sub_format,
          latitude=EXCLUDED.latitude, longitude=EXCLUDED.longitude, address=EXCLUDED.address, city=EXCLUDED.city, region=EXCLUDED.region,

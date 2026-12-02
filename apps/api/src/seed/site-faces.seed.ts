@@ -1,9 +1,32 @@
 import { DataSource } from 'typeorm';
+import type { FacePlanningProfile } from '@abonten/contracts/planning-profile';
 import { SiteFaceEntity } from '../common/entities/site-face.entity';
 import { IDS } from './seed-ids';
 
 const F = '66666666-0000-4000-8000-';
+
+function sampleProfile(
+  facingDeg: number,
+  sightline: { latitude: number; longitude: number },
+  viewingDistanceMetres = 160,
+): FacePlanningProfile {
+  return {
+    facingDeg,
+    sightline,
+    viewingDistanceMetres,
+    viewingAngleDeg: 120,
+    minimumViewSeconds: 2,
+    obstruction: 'clear',
+    displaySchedule: { startHour: 0, endHour: 24 },
+    source: 'Abonten sample seed (synthetic partner declaration)',
+    method: 'OSM-aligned sample viewing geometry for local preview',
+    collectedAt: '2026-11-15T09:00:00Z',
+  };
+}
+
 // 1-3 faces per site; bookable mirrors the site's listed status.
+// Ikorodu Face C and Liberation Road Gantry intentionally omit planningProfile
+// so partial-coverage and missing-viewing-input states stay testable.
 const FACES = [
   {
     id: F + '000000000001',
@@ -14,6 +37,7 @@ const FACES = [
     area: 24,
     units: 'm',
     bookable: true,
+    planningProfile: sampleProfile(130, { latitude: 6.605023, longitude: 3.355462 }),
   },
   {
     id: F + '000000000002',
@@ -24,6 +48,7 @@ const FACES = [
     area: 24,
     units: 'm',
     bookable: true,
+    planningProfile: sampleProfile(310, { latitude: 6.606642, longitude: 3.35352 }),
   },
   {
     id: F + '000000000003',
@@ -34,6 +59,13 @@ const FACES = [
     area: 48,
     units: 'm',
     bookable: true,
+    pixelWidth: 1280,
+    pixelHeight: 426,
+    spotLengthSeconds: 10,
+    loopLengthSeconds: 60,
+    spotsPerLoop: 6,
+    proofOfPlay: true,
+    planningProfile: sampleProfile(241, { latitude: 6.446954, longitude: 3.554329 }),
   },
   {
     id: F + '000000000004',
@@ -64,6 +96,7 @@ const FACES = [
     area: 18,
     units: 'm',
     bookable: true,
+    planningProfile: sampleProfile(332, { latitude: 6.603072, longitude: 3.35122 }),
   },
   {
     id: F + '000000000007',
@@ -87,6 +120,7 @@ const FACES = [
     area: 24,
     units: 'm',
     bookable: true,
+    planningProfile: sampleProfile(286, { latitude: 5.56, longitude: -0.219129 }),
   },
   {
     id: F + '000000000009',
@@ -97,6 +131,13 @@ const FACES = [
     area: 40,
     units: 'm',
     bookable: true,
+    pixelWidth: 1280,
+    pixelHeight: 512,
+    spotLengthSeconds: 10,
+    loopLengthSeconds: 60,
+    spotsPerLoop: 6,
+    proofOfPlay: true,
+    planningProfile: sampleProfile(349, { latitude: 5.641542, longitude: -0.084427 }),
   },
   {
     id: F + '00000000000a',
@@ -117,6 +158,7 @@ const FACES = [
     area: 24,
     units: 'm',
     bookable: true,
+    planningProfile: sampleProfile(115, { latitude: 4.050754, longitude: 9.769063 }),
   },
   {
     id: F + '00000000000c',
@@ -127,6 +169,7 @@ const FACES = [
     area: 24,
     units: 'm',
     bookable: true,
+    planningProfile: sampleProfile(295, { latitude: 4.051818, longitude: 9.766775 }),
   },
   {
     id: F + '00000000000d',
@@ -147,6 +190,7 @@ const FACES = [
     area: 18,
     units: 'm',
     bookable: true,
+    planningProfile: sampleProfile(152, { latitude: 6.600849, longitude: 3.35241 }),
   },
   {
     id: F + '00000000000f',
@@ -157,6 +201,13 @@ const FACES = [
     area: 40,
     units: 'm',
     bookable: true,
+    pixelWidth: 1280,
+    pixelHeight: 512,
+    spotLengthSeconds: 10,
+    loopLengthSeconds: 60,
+    spotsPerLoop: 6,
+    proofOfPlay: true,
+    planningProfile: sampleProfile(169, { latitude: 5.63907, longitude: -0.083944 }),
   },
   {
     id: F + '000000000010',
@@ -177,6 +228,7 @@ const FACES = [
     area: 24,
     units: 'm',
     bookable: true,
+    planningProfile: sampleProfile(106, { latitude: 5.559306, longitude: -0.216697 }),
   },
   {
     id: F + '000000000012',

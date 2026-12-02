@@ -12,6 +12,8 @@ const ASSETS = [
   { id: IDS.asset.spintexFront, siteId: IDS.site.spintex, kind: 'front', ref: 'https://picsum.photos/seed/spintex-front/800/600', capturedAt: new Date('2025-03-21T11:00:00Z') },
   { id: IDS.asset.bliberteFront, siteId: IDS.site.bliberte, kind: 'front', ref: 'https://picsum.photos/seed/bliberte-front/800/600', capturedAt: new Date('2025-05-05T15:00:00Z') },
   { id: IDS.asset.bliberteNight, siteId: IDS.site.bliberte, kind: 'night', ref: 'https://picsum.photos/seed/bliberte-night/800/600', capturedAt: new Date('2025-05-05T20:00:00Z') },
+  { id: IDS.asset.ikejaFront, siteId: IDS.site.ikeja, kind: 'front', ref: 'https://picsum.photos/seed/ikeja-front/800/600', capturedAt: new Date('2025-04-03T09:00:00Z') },
+  { id: IDS.asset.liberationFront, siteId: IDS.site.liberation, kind: 'front', ref: 'https://picsum.photos/seed/liberation-front/800/600', capturedAt: new Date('2025-04-04T09:00:00Z') },
 ];
 
 export async function seedSiteAssets(ds: DataSource): Promise<void> {
