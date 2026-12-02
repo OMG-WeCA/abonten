@@ -3,6 +3,7 @@
 import { useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  Activity,
   Briefcase,
   ChevronDown,
   CircleUserRound,
@@ -27,7 +28,7 @@ export function AgencyWorkspaceHeader({
 }: {
   switching: boolean;
   onSwitch: (id: string) => Promise<void>;
-  current?: 'dashboard' | 'campaigns';
+  current?: 'dashboard' | 'campaigns' | 'monitoring';
 }) {
   const router = useRouter();
   const { activeOrganization: org, organizations, capabilities, signOut } = useAuth();
@@ -82,6 +83,17 @@ export function AgencyWorkspaceHeader({
             >
               <Briefcase size={17} aria-hidden />
               {t('Campaigns', 'Campagnes')}
+            </button>
+          )}
+          {(capabilities.includes('MONITORING_VIEW') || capabilities.includes('CAMPAIGN_VIEW')) && (
+            <button
+              type="button"
+              className={current === 'monitoring' ? 'is-current' : undefined}
+              aria-current={current === 'monitoring' ? 'page' : undefined}
+              onClick={() => navigate('/monitoring')}
+            >
+              <Activity size={17} aria-hidden />
+              {t('Monitoring', 'Suivi live')}
             </button>
           )}
         </nav>
@@ -162,6 +174,16 @@ export function AgencyWorkspaceHeader({
                 >
                   <Briefcase size={17} aria-hidden />
                   {t('Campaigns', 'Campagnes')}
+                </button>
+              )}
+              {(capabilities.includes('MONITORING_VIEW') || capabilities.includes('CAMPAIGN_VIEW')) && (
+                <button
+                  type="button"
+                  className="agency-workspace-mobile-nav"
+                  onClick={() => navigate('/monitoring')}
+                >
+                  <Activity size={17} aria-hidden />
+                  {t('Monitoring', 'Suivi live')}
                 </button>
               )}
               <button type="button" onClick={() => navigate('/settings')}>

@@ -64,6 +64,19 @@ export default function DashboardPage() {
           </h1>
           <p className="mt-4 max-w-2xl text-base leading-7 text-muted">{details.detail}</p>
           <div className="mt-7 flex flex-wrap gap-3">
+            {type === 'brand' &&
+              (capabilities.includes('MONITORING_VIEW') ||
+                capabilities.includes('CAMPAIGN_VIEW')) && (
+                <button
+                  type="button"
+                  onClick={() => router.push('/monitoring')}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-white transition hover:bg-primary-hover"
+                >
+                  <CircleCheck className="h-4 w-4" />
+                  {locale === 'fr' ? 'Ouvrir le suivi live' : 'Open Live Monitoring'}
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              )}
             {isPlatformAdmin && (
               <button
                 type="button"

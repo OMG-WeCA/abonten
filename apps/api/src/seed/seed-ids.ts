@@ -96,4 +96,19 @@ export const IDS = {
     unileverIkoroduPrint: 'ffffffff-0000-4000-8000-000000000001',
     unileverLekkiLed: 'ffffffff-0000-4000-8000-000000000002',
   },
+  pop: {
+    unileverIkoroduIntact: '12121212-0000-4000-8000-000000000001',
+    unileverLekkiLighting: '12121212-0000-4000-8000-000000000002',
+  },
+  popPhoto: {
+    unileverIkoroduFront: '13131313-0000-4000-8000-000000000001',
+    unileverLekkiNight: '13131313-0000-4000-8000-000000000002',
+  },
+  issue: {
+    unileverLekkiLighting: '14141414-0000-4000-8000-000000000001',
+  },
+  issueComment: {
+    funkeFlag: '15151515-0000-4000-8000-000000000001',
+    amaDispatch: '15151515-0000-4000-8000-000000000002',
+  },
 } as const;

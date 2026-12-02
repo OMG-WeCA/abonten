@@ -3,9 +3,11 @@
 import { displayUiText } from '../../lib/display-ui-text';
 
 import {
+  Activity,
   Briefcase,
   Building2,
   CalendarCheck2,
+  Camera,
   ChevronDown,
   CircleUserRound,
   Landmark as LandmarkIcon,
@@ -32,7 +34,7 @@ export function WorkspaceFrame({
   current,
 }: {
   children: ReactNode;
-  current: 'dashboard' | 'settings' | 'sites' | 'review' | 'campaigns' | 'bookings';
+  current: 'dashboard' | 'settings' | 'sites' | 'review' | 'campaigns' | 'bookings' | 'pop' | 'monitoring';
 }) {
   const router = useRouter();
   const {
@@ -103,10 +105,23 @@ export function WorkspaceFrame({
   };
 
   const agencyDashboard =
-    activeOrganization.type === 'agency' && (current === 'dashboard' || current === 'campaigns');
+    activeOrganization.type === 'agency' &&
+    (current === 'dashboard' || current === 'campaigns' || current === 'monitoring');
   const canSeePartnerBookings =
     activeOrganization.type === 'media_partner' &&
     (capabilities.includes('BOOKING_VIEW') || capabilities.includes('BOOKING_APPROVE'));
+  const canSeePartnerPop =
+    activeOrganization.type === 'media_partner' &&
+    (capabilities.includes('POP_CAPTURE') || capabilities.includes('POP_VIEW'));
+  const canSeeMonitoring =
+    (activeOrganization.type === 'brand' &&
+      (capabilities.includes('MONITORING_VIEW') || capabilities.includes('CAMPAIGN_VIEW'))) ||
+    (activeOrganization.type === 'media_partner' &&
+      (capabilities.includes('POP_VIEW') ||
+        capabilities.includes('POP_CAPTURE') ||
+        capabilities.includes('BOOKING_VIEW'))) ||
+    (activeOrganization.type === 'agency' &&
+      (capabilities.includes('MONITORING_VIEW') || capabilities.includes('CAMPAIGN_VIEW')));
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -114,7 +129,13 @@ export function WorkspaceFrame({
         <AgencyWorkspaceHeader
           switching={switching}
           onSwitch={switchTo}
-          current={current === 'campaigns' ? 'campaigns' : 'dashboard'}
+          current={
+            current === 'campaigns'
+              ? 'campaigns'
+              : current === 'monitoring'
+                ? 'monitoring'
+                : 'dashboard'
+          }
         />
       ) : (
         <header className="sticky top-0 z-40 border-b border-border bg-background/90 backdrop-blur-xl">
@@ -249,6 +270,44 @@ export function WorkspaceFrame({
                   <CalendarCheck2 className="h-4 w-4" />
                   <span className="hidden sm:inline">
                     {locale === 'fr' ? 'Réservations' : 'Bookings'}
+                  </span>
+                </button>
+              )}
+              {canSeePartnerPop && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmUnsavedNavigation()) router.push('/pop');
+                  }}
+                  aria-label={locale === 'fr' ? 'POP terrain' : 'Field POP'}
+                  className={`flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-semibold transition sm:px-3 ${
+                    current === 'pop'
+                      ? 'bg-primary/10 text-primary'
+                      : 'text-muted hover:bg-surface hover:text-foreground'
+                  }`}
+                >
+                  <Camera className="h-4 w-4" />
+                  <span className="hidden sm:inline">
+                    {locale === 'fr' ? 'POP terrain' : 'Field POP'}
+                  </span>
+                </button>
+              )}
+              {canSeeMonitoring && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmUnsavedNavigation()) router.push('/monitoring');
+                  }}
+                  aria-label={locale === 'fr' ? 'Suivi live' : 'Monitoring'}
+                  className={`flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-semibold transition sm:px-3 ${
+                    current === 'monitoring'
+                      ? 'bg-primary/10 text-primary'
+                      : 'text-muted hover:bg-surface hover:text-foreground'
+                  }`}
+                >
+                  <Activity className="h-4 w-4" />
+                  <span className="hidden sm:inline">
+                    {locale === 'fr' ? 'Suivi live' : 'Monitoring'}
                   </span>
                 </button>
               )}

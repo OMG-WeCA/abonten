@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   ArrowRight,
   CalendarCheck2,
+  Camera,
   Plus,
   MapPin,
   Building2,
@@ -148,6 +149,15 @@ export function PartnerDashboard() {
             >
               <CalendarCheck2 size={17} />
               {t('Bookings Inbox', 'Réservations')}
+            </Link>
+          )}
+          {(capabilities.includes('POP_CAPTURE') || capabilities.includes('POP_VIEW')) && (
+            <Link
+              href="/pop"
+              className={`${linkStyle} border border-border bg-surface text-foreground hover:bg-surface-2`}
+            >
+              <Camera size={17} />
+              {t('Field POP', 'POP terrain')}
             </Link>
           )}
           {canEdit && (
