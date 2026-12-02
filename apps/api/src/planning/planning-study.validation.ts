@@ -110,6 +110,7 @@ export function normalizeStudy(
       : {}),
     ...(strategy?.dayparts ? { dayparts: strategy.dayparts } : {}),
     ...(strategy?.objective ? { objective: strategy.objective } : {}),
+    ...(strategy?.reachWeight !== undefined ? { reachWeight: strategy.reachWeight } : {}),
     ...(strategy?.minimumOpportunities !== undefined
       ? { minimumOpportunities: strategy.minimumOpportunities }
       : {}),
@@ -128,8 +129,14 @@ export function normalizeStudy(
     throw new BadRequestException(
       'Choose a valid flight of 1–366 local calendar days, with an exclusive end date.',
     );
-  if (row.objective !== 'reach' && row.objective !== 'frequency')
-    throw new BadRequestException('Choose a reach or frequency objective.');
+  if (
+    row.objective !== 'reach' &&
+    row.objective !== 'frequency' &&
+    row.objective !== 'reach_and_frequency'
+  )
+    throw new BadRequestException('Choose a reach, frequency, or reach_and_frequency objective.');
+  const reachWeight =
+    row.reachWeight === undefined ? undefined : number(row.reachWeight, 0.1, 0.9, 'reach weight');
   if (!options.readinessOnly && row.confirmPublicRoadTransfer !== true)
     throw new BadRequestException(
       'Confirm transfer of public road points and departure times to Mapbox.',
@@ -232,6 +239,7 @@ export function normalizeStudy(
     flight: { startDate: flight.startDate, endDate: flight.endDate },
     budget: budget(row.budget),
     objective: row.objective,
+    ...(reachWeight !== undefined ? { reachWeight } : {}),
     minimumOpportunities: number(
       row.minimumOpportunities,
       1,
@@ -253,8 +261,15 @@ export function normalizeStudy(
 }
 export function normalizeStudyEvaluation(value: unknown): PlanningStudyEvaluateRequest {
   const row = object(value);
-  if (row.objective !== undefined && row.objective !== 'reach' && row.objective !== 'frequency')
-    throw new BadRequestException('Choose a reach or frequency objective.');
+  if (
+    row.objective !== undefined &&
+    row.objective !== 'reach' &&
+    row.objective !== 'frequency' &&
+    row.objective !== 'reach_and_frequency'
+  )
+    throw new BadRequestException('Choose a reach, frequency, or reach_and_frequency objective.');
+  const reachWeight =
+    row.reachWeight === undefined ? undefined : number(row.reachWeight, 0.1, 0.9, 'reach weight');
   return {
     faceIds: ids(row.faceIds, 'selected face IDs'),
     ...(row.digitalAllocations !== undefined
@@ -268,7 +283,10 @@ export function normalizeStudyEvaluation(value: unknown): PlanningStudyEvaluateR
       true,
     ),
     ...(row.faces !== undefined ? { faces: faces(row.faces) } : {}),
-    ...(row.objective ? { objective: row.objective as 'reach' | 'frequency' } : {}),
+    ...(row.objective
+      ? { objective: row.objective as 'reach' | 'frequency' | 'reach_and_frequency' }
+      : {}),
+    ...(reachWeight !== undefined ? { reachWeight } : {}),
     ...(row.budget ? { budget: budget(row.budget) } : {}),
   };
 }

@@ -1003,20 +1003,75 @@ Local document extraction remains available regardless of provider availability.
 The workspace reports OTS only when the [measurement requirements](#planning-measurement)
 are met.
 
-**Map-led planner.** Use the Planning journey page in the OMG Penpot project as the
-design reference for the map workspace, board browser, face and daypart analysis,
-shortlist and comparison. Keep the map in view while planners open these panels.
+**Map-led planner.** Keep the map continuously visible while planners discover
+inventory, compare faces, run models, and assemble a buyable plan. The agency
+buying workspace (2026-12-01 UX refinement) replaces overlapping floating modals
+with: (a) a compact top **Campaign Brief Strip** displaying Market, inclusive
+Flight dates, Media Budget/Currency, Objective/N+ goal, Primary/Secondary TG
+pills, optional brief import, and an on-demand **Edit brief** drawer (keeping
+niche audience qualifiers optional rather than always expanded); (b) one docked
+**Left Buyer Rail** with three task tabs — **Inventory** (catalog-filtered
+partner listings with thumbnails, face summaries, rates, Abonten Score pills, and
+explicit per-face add controls, plus an in-rail **Board & Face Inspector** with
+1..N opposite-face comparison), **Models** (unified ADTM/AS/AAM/ACS workflow
+with explicit corridor scope, AAM KPI cards carrying lower–higher sensitivity
+ranges, uncalibrated/partial status, inline N+ stepper, visual frequency
+distribution, ACS recommended mix with preview/undo, and collapsible
+methodology/sources), and **Plan** (budget utilization bar showing indeterminate
+status when fit is unknown, selected faces schedule with digital plays-per-loop
+scenario controls marked quote-required where rates are not slot-bound,
+formula-safe CSV export with inclusive last days, side-by-side saved-plan
+comparison, and a commercial handoff summary separating bookable partner supply
+from Demo/Research); (c) a full-bleed map displaying ADTM directional demand
+flows, the active study catchment boundary, and a floating **Daypart Switcher**
+that updates displayed routes and face scores locally without re-routing; and
+(d) an on-demand **Assistant** drawer that preserves selection on return. On
+mobile, the workspace uses a clean list/map switch and full-width drawer.
+
 The shortlist records explicit face choices and stays visible as the planner moves
-between panels. A planner can compare a board's faces by local weekday or weekend
-daypart and review routing coverage before using the scores. The route layer uses
-ADTM's relative demand. Display face scores only when their inputs support them.
-In plan review, show the selected faces, comparable flight costs and budget fit.
-Let planners run AAM on the selected viewable approaches and change the reach
-threshold using the resulting frequency distribution. Report the sample basis and
-missing inputs next to the estimate. The agency draft can save the objective,
-target audience and reach threshold as planner-entered controls. Recheck evidence
-and require the planner to start each new routing study deliberately; provider
-transfer authorization is carried by that action, without another checkbox.
+between tabs. Candidate faces for ACS are resolved from authorized in-catchment
+inventory independently of which boards were previously clicked; shortlisted faces
+outside the active corridor remain in the plan and are disclosed as unassessed
+rather than failing the study. Demo and research faces remain excluded from
+commercially eligible ACS recommendations and confirmed budget totals. Display
+face scores only when their inputs support them. Modeled OTS CPM is shown only
+when full-flight spend and modeled OTS cover the exact same commercially eligible
+faces, dates, and currency. Let planners run AAM on the selected viewable
+approaches and change the reach threshold or digital plays-per-loop using
+`/evaluate` without re-routing. Recheck evidence and require the planner to start
+each new routing study deliberately; provider transfer authorization is carried by
+that action, without another checkbox.
+
+**Multi-location control plane & balanced objective (2026-12-02 amendment).**
+Campaign briefs support three optimization objectives: **Reach (`1+`)**,
+**Frequency (`N+`)**, and **Both (`Reach & Frequency`)** with an optional
+`reachWeight` balance $\alpha \in [0.1, 0.9]$ (default `0.5`, exposed via concise
+Reach-led / Balanced / Frequency-led strategy presets). In `reach_and_frequency`
+mode, ACS maximizes the scale-invariant geometric mean
+$G_\alpha(S) = R_{1+}(S)^\alpha \cdot R_{N+}(S)^{1-\alpha}$ over AAM modeled
+cohorts (guided by a smooth progress surrogate inside a stratified beam), returns
+explicit `1+` and `N+` reach deltas per recommended face rather than labeling the
+composite score as raw headcount, and withholds a mix when no feasible portfolio
+reaches $N+$.
+
+Campaign geography moves from a single country dropdown to a **multi-select
+hierarchical location picker** (`Country → State/Region ADM1 → LGA/District ADM2`,
+plus commercial `markets`), backed by active production `geoBoundaries` polygons
+matched to listed inventory via PostGIS containment (with a bounded coastal
+proximity fallback). Locations without current partner inventory remain selectable
+and explicitly disclose `0 listed` boards so onboarding new sites activates them
+automatically. Multi-location campaigns share one campaign budget (with cross-border
+local rate cards converted through a dated indicative FX snapshot when native
+currency cards are absent) plus optional per-location splits (`%` or amount,
+lockable). **Recommend split for me** provides two truthful stages: (a) **pre-study**,
+bounded proportional water-filling over eligible full-flight media capacity and
+resident demand, assigning `0` to zero-inventory locations with explicit reasons
+and surfacing unallocated reserve; and (b) **post-study**, cross-location
+optimization over each disjoint study cluster's Pareto frontier under the shared
+budget and active location caps. Multi-location forecasts sum reach and exposure
+histograms **only across spatially disjoint study catchments**; overlapping
+catchments in the same metro are either evaluated jointly in one cohort space or
+explicitly disclosed as overlapping rather than naively double-counted.
 
 **Agency work continuity (2026-10-06 amendment).** The agency dashboard is a
 workspace home with a primary start-plan action, direct marketplace access,

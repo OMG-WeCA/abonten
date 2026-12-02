@@ -157,6 +157,7 @@ export function normalizePlanningJourney(value: unknown): PlanningJourneyContext
     'geography',
     'dayparts',
     'objective',
+    'reachWeight',
     'minimumOpportunities',
   ]);
   const number = (value: unknown, low: number, high: number) => {
@@ -205,9 +206,11 @@ export function normalizePlanningJourney(value: unknown): PlanningJourneyContext
   }
   if (
     strategy.objective !== undefined &&
-    !['reach', 'frequency'].includes(String(strategy.objective))
+    !['reach', 'frequency', 'reach_and_frequency'].includes(String(strategy.objective))
   )
     throw new Error('Choose a strategy objective.');
+  const reachWeight =
+    strategy.reachWeight === undefined ? undefined : number(strategy.reachWeight, 0.1, 0.9);
   const minimumOpportunities =
     strategy.minimumOpportunities === undefined
       ? undefined
@@ -246,7 +249,10 @@ export function normalizePlanningJourney(value: unknown): PlanningJourneyContext
       rationale: text(strategy.rationale, 2000),
       ...(geography ? { geography } : {}),
       ...(dayparts ? { dayparts } : {}),
-      ...(strategy.objective ? { objective: strategy.objective as 'reach' | 'frequency' } : {}),
+      ...(strategy.objective
+        ? { objective: strategy.objective as 'reach' | 'frequency' | 'reach_and_frequency' }
+        : {}),
+      ...(reachWeight !== undefined ? { reachWeight } : {}),
       ...(minimumOpportunities !== undefined ? { minimumOpportunities } : {}),
     },
     origin: row.origin as 'manual' | 'ai',

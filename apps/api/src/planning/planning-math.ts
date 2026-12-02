@@ -682,7 +682,6 @@ type StudyBasisInput = Pick<
   | 'sampling'
   | 'target'
   | 'secondaryTarget'
-  | 'digitalAllocations'
 >;
 const targetBasis = (target: PlanningStudyTarget) => [
   [...(target.locations ?? [])].sort((a, b) => a - b),
@@ -719,8 +718,5 @@ export function planningStudyBasis(input: StudyBasisInput): string {
     referencePairs,
     targetBasis(input.target),
     input.secondaryTarget ? targetBasis(input.secondaryTarget) : null,
-    [...(input.digitalAllocations ?? [])]
-      .sort((a, b) => a.faceId.localeCompare(b.faceId))
-      .map((row) => [row.faceId, row.advertiserSpotsPerLoop]),
   ]);
 }

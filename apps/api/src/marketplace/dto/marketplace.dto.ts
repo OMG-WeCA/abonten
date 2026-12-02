@@ -13,8 +13,16 @@ export class MarketplaceQueryDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
-  @Transform(({ value }: { value: unknown }) => canonicalCountry(value))
+  @Transform(({ value }: { value: unknown }) => {
+    if (typeof value !== 'string') return canonicalCountry(value);
+    if (value.includes(',')) return value;
+    return canonicalCountry(value);
+  })
   country?: string;
+  @ApiPropertyOptional({ description: 'Comma-separated location IDs (country:NG, adm1:..., adm2:..., market:...)' })
+  @IsOptional()
+  @IsString()
+  locations?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() city?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() market?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() format?: string;
@@ -29,4 +37,8 @@ export class MarketplaceQueryDto {
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Type(() => Number) lat?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Type(() => Number) lng?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Type(() => Number) radius?: number; // km
+  @ApiPropertyOptional({ enum: ['all', 'partner', 'demo', 'research'] })
+  @IsOptional()
+  @IsString()
+  catalog?: string;
 }

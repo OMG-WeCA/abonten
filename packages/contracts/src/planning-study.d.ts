@@ -10,6 +10,23 @@ export interface PlanningStudyDaypart {
   dayType?: 'weekday' | 'weekend' | 'all';
 }
 export type PlanningSecGroup = 'A' | 'B' | 'C1' | 'C2' | 'D' | 'E';
+export type PlanningObjective = 'reach' | 'frequency' | 'reach_and_frequency';
+export type PlanningLocationKind = 'country' | 'adm1' | 'adm2' | 'market';
+export interface PlanningLocationRef {
+  id: string;
+  kind: PlanningLocationKind;
+  countryCode: string;
+  name: string;
+  parentName?: string;
+  center: { latitude: number; longitude: number };
+  bbox?: [number, number, number, number];
+}
+export interface PlanningLocationAllocation {
+  locationId: string;
+  mode: 'auto' | 'percent' | 'amount';
+  value?: number;
+  locked?: boolean;
+}
 export interface PlanningStudyTarget {
   /** Empty controls mean all modeled residents/travel purposes. Zone IDs come from study zones. */
   locations?: number[];
@@ -48,7 +65,8 @@ export interface PlanningJourneyContext {
     rationale: string;
     geography?: { center: PlanningStudyPoint; radiusKm: number };
     dayparts?: PlanningStudyDaypart[];
-    objective?: 'reach' | 'frequency';
+    objective?: PlanningObjective;
+    reachWeight?: number;
     minimumOpportunities?: number;
   };
   origin: 'manual' | 'ai';
@@ -72,7 +90,8 @@ export interface PlanningCampaignFieldPatch {
   description?: string;
   primaryTargetGroup?: PlanningCampaignTargetPatch;
   secondaryTargetGroup?: PlanningCampaignTargetPatch | null;
-  objective?: 'reach' | 'frequency';
+  objective?: PlanningObjective;
+  reachWeight?: number;
   minimumOpportunities?: number;
   budget?: { amount?: number; currency?: string };
   flight?: { startDate?: string; endDate?: string };
@@ -105,7 +124,9 @@ export interface PlanningStudyRequest {
   timeZone: string;
   flight: { startDate: string; endDate: string };
   budget: { amount: number; currency: string };
-  objective: 'reach' | 'frequency';
+  objective: PlanningObjective;
+  /** Reach priority weight in [0.1, 0.9] when objective is 'reach_and_frequency' (default 0.5). */
+  reachWeight?: number;
   minimumOpportunities: number;
   faces: { siteId: string; faceId: string }[];
   selectedFaceIds?: string[];
@@ -191,6 +212,13 @@ export interface PlanningStudyAudienceScenario {
   reachNPlus: number;
   reach1PlusPercent: number | null;
   reachNPlusPercent: number | null;
+  localPopulation?: number;
+  localReach1Plus?: number;
+  localReach1PlusPercent?: number | null;
+  localReachNPlus?: number;
+  feederPopulation?: number;
+  feederReach1Plus?: number;
+  feederReachNPlus?: number;
   averageOtsFrequency: number | null;
   distribution: PlanningStudyDistributionBin[];
   assumptions: PlanningStudyAssumptions;
@@ -210,7 +238,9 @@ export interface PlanningStudyResult {
   countryCode: string;
   flight: { startDate: string; endDate: string };
   timeZone: string;
-  objective: 'reach' | 'frequency';
+  objective: PlanningObjective;
+  /** Reach priority weight in [0.1, 0.9] when objective is 'reach_and_frequency' (default 0.5). */
+  reachWeight?: number;
   minimumOpportunities: number;
   target: PlanningStudyTarget;
   planning?: PlanningJourneyContext;
@@ -348,18 +378,35 @@ export interface PlanningStudyResult {
   };
   composite: {
     status: 'ready' | 'partial' | 'unavailable';
-    objective: 'reach' | 'frequency';
+    objective: PlanningObjective;
+    reachWeight?: number;
     selectedFaceIds: string[];
     totalCost: number;
     currency: string;
     remainingBudget: number;
     objectivePeople: number;
+    objectiveScore?: number;
+    totalReach1Plus?: number;
+    totalReachNPlus?: number;
+    /** Optional Pareto frontier across feasible budgets for cross-location campaign optimization. */
+    frontier?: {
+      cost: number;
+      faceIds: string[];
+      reach1Plus: number;
+      reachNPlus: number;
+      objectiveScore: number;
+    }[];
     rows: {
       faceId: string;
       order: number;
       flightCost: number;
       incrementalPeople: number;
       totalObjectivePeople: number;
+      incrementalReach1Plus?: number;
+      totalReach1Plus?: number;
+      incrementalReachNPlus?: number;
+      totalReachNPlus?: number;
+      objectiveScore?: number;
       reason: string;
     }[];
     excluded: { faceId: string; reason: string }[];
@@ -396,7 +443,8 @@ export interface PlanningStudyEvaluateRequest {
   digitalAllocations?: { faceId: string; advertiserSpotsPerLoop: number }[];
   faceIds: string[];
   minimumOpportunities: number;
-  objective?: 'reach' | 'frequency';
+  objective?: PlanningObjective;
+  reachWeight?: number;
   budget?: { amount: number; currency: string };
   faces?: { siteId: string; faceId: string }[];
 }
@@ -408,3 +456,70 @@ export type PlanningStudyCompareRequest = PlanningStudyEvaluateRequest;
 export type PlanningStudyEvaluation = Omit<PlanningStudyResult, 'routes'> & {
   routeFaceMatches: { id: string; faceIds: string[] }[];
 };
+
+export interface PlanningLocationNode extends PlanningLocationRef {
+  parentId?: string;
+  listedPartnerSites: number;
+  listedPartnerFaces: number;
+  totalListedSites: number;
+}
+
+export interface PlanningLocationSearchResponse {
+  countries: PlanningLocationNode[];
+  markets: PlanningLocationNode[];
+  admin1: PlanningLocationNode[];
+  admin2: PlanningLocationNode[];
+}
+
+export interface BudgetSplitRecommendationRequest {
+  locations: PlanningLocationRef[];
+  flight: { startDate: string; endDate: string };
+  budget: { amount: number; currency: string };
+  objective: PlanningObjective;
+  reachWeight?: number;
+  minimumOpportunities?: number;
+  lockedAllocations?: { locationId: string; mode: 'percent' | 'amount'; value: number }[];
+  /** Optional completed study frontiers per location cluster for post-study cross-location optimization. */
+  clusterFrontiers?: {
+    locationIds: string[];
+    frontier: {
+      cost: number;
+      faceIds: string[];
+      reach1Plus: number;
+      reachNPlus: number;
+      objectiveScore: number;
+    }[];
+  }[];
+}
+
+export interface BudgetSplitLocationRecommendation {
+  locationId: string;
+  name: string;
+  countryCode: string;
+  recommendedAmount: number;
+  recommendedPercent: number;
+  eligibleFaces: number;
+  cheapestFaceCost: number | null;
+  availableCapacity: number;
+  selectedFaceIds?: string[];
+  locked: boolean;
+  status: 'allocated' | 'no_listed_inventory' | 'no_available_inventory' | 'below_min_cost' | 'capped';
+  reason: string;
+}
+
+export interface BudgetSplitRecommendationResult {
+  stage: 'pre_study' | 'post_study';
+  currency: string;
+  totalBudget: number;
+  allocatedTotal: number;
+  unallocatedReserve: number;
+  fxSnapshot?: {
+    source: string;
+    asOf: string;
+    indicative: boolean;
+    rates: Record<string, number>;
+  };
+  locations: BudgetSplitLocationRecommendation[];
+  recommendedFaceIds?: string[];
+  notes: string[];
+}

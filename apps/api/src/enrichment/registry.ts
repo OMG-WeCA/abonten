@@ -165,6 +165,7 @@ export function configuredSource(
       unit: 'administrative_areas',
       allowedUrlPrefixes: [
         `https://www.geoboundaries.org/api/current/gbOpen/${country.iso3}/${adm}/`,
+        'https://www.geoboundaries.org/data/',
         'https://raw.githubusercontent.com/wmgeolab/geoBoundaries/',
         'https://github.com/wmgeolab/geoBoundaries/raw/',
         'https://media.githubusercontent.com/media/wmgeolab/geoBoundaries/',

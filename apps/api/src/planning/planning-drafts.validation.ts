@@ -8,6 +8,10 @@ import type {
   PlanningFitPreferences,
   PlanningModelControls,
 } from '@abonten/contracts/planning-draft';
+import type {
+  PlanningLocationAllocation,
+  PlanningLocationRef,
+} from '@abonten/contracts/planning-study';
 import { PLANNING_CURRENCIES, planningDays } from './planning-math';
 
 const invalid = () => new BadRequestException('Invalid personal planning draft.');
@@ -67,19 +71,112 @@ export function normalizeFitPreferences(value: unknown): PlanningFitPreferences 
   return result;
 }
 function normalizeAudiencePlan(value: unknown): AudiencePlanPreferences {
-  const input = object(value, ['objective', 'targetAudience', 'minimumOpportunities']);
+  const input = object(value, [
+    'objective',
+    'reachWeight',
+    'targetAudience',
+    'minimumOpportunities',
+  ]);
   const { objective } = input;
   const minimumOpportunities = text(input.minimumOpportunities, 1000).trim();
   if (
-    (objective !== 'reach' && objective !== 'frequency') ||
+    (objective !== 'reach' &&
+      objective !== 'frequency' &&
+      objective !== 'reach_and_frequency') ||
     !/^[1-9]\d*$/.test(minimumOpportunities)
   )
     throw invalid();
+  let reachWeight: number | undefined;
+  if (input.reachWeight !== undefined) {
+    if (
+      typeof input.reachWeight !== 'number' ||
+      !Number.isFinite(input.reachWeight) ||
+      input.reachWeight < 0.1 ||
+      input.reachWeight > 0.9
+    )
+      throw invalid();
+    reachWeight = input.reachWeight;
+  }
   return {
     objective,
+    ...(reachWeight !== undefined ? { reachWeight } : {}),
     targetAudience: text(input.targetAudience, 160).trim(),
     minimumOpportunities,
   };
+}
+function normalizeTargetLocations(value: unknown): PlanningLocationRef[] {
+  if (!Array.isArray(value) || value.length > 16) throw invalid();
+  const seen = new Set<string>();
+  return value.map((item) => {
+    const row = object(item, ['id', 'kind', 'countryCode', 'name', 'parentName', 'center', 'bbox']);
+    const id = text(row.id, 120).trim();
+    if (!id || seen.has(id)) throw invalid();
+    seen.add(id);
+    const kind = row.kind;
+    if (kind !== 'country' && kind !== 'adm1' && kind !== 'adm2' && kind !== 'market')
+      throw invalid();
+    const countryCode = text(row.countryCode, 8).trim().toUpperCase();
+    const name = text(row.name, 140).trim();
+    if (!countryCode || !name) throw invalid();
+    const c = object(row.center, ['latitude', 'longitude']);
+    if (
+      typeof c.latitude !== 'number' ||
+      !Number.isFinite(c.latitude) ||
+      c.latitude < -85 ||
+      c.latitude > 85 ||
+      typeof c.longitude !== 'number' ||
+      !Number.isFinite(c.longitude) ||
+      c.longitude < -180 ||
+      c.longitude > 180
+    )
+      throw invalid();
+    let bbox: [number, number, number, number] | undefined;
+    if (row.bbox !== undefined) {
+      if (
+        !Array.isArray(row.bbox) ||
+        row.bbox.length !== 4 ||
+        row.bbox.some((v) => typeof v !== 'number' || !Number.isFinite(v))
+      )
+        throw invalid();
+      bbox = row.bbox as [number, number, number, number];
+    }
+    return {
+      id,
+      kind,
+      countryCode,
+      name,
+      ...(row.parentName !== undefined ? { parentName: text(row.parentName, 140).trim() } : {}),
+      center: { latitude: c.latitude, longitude: c.longitude },
+      ...(bbox ? { bbox } : {}),
+    };
+  });
+}
+function normalizeBudgetSplits(value: unknown): PlanningLocationAllocation[] {
+  if (!Array.isArray(value) || value.length > 16) throw invalid();
+  const seen = new Set<string>();
+  return value.map((item) => {
+    const row = object(item, ['locationId', 'mode', 'value', 'locked']);
+    const locationId = text(row.locationId, 120).trim();
+    if (!locationId || seen.has(locationId)) throw invalid();
+    seen.add(locationId);
+    const mode = row.mode;
+    if (mode !== 'auto' && mode !== 'percent' && mode !== 'amount') throw invalid();
+    let numVal: number | undefined;
+    if (row.value !== undefined) {
+      if (typeof row.value !== 'number' || !Number.isFinite(row.value) || row.value < 0)
+        throw invalid();
+      if (mode === 'percent' && row.value > 100) throw invalid();
+      if (mode === 'amount' && row.value > 1e12) throw invalid();
+      numVal = row.value;
+    }
+    if (row.locked !== undefined && typeof row.locked !== 'boolean') throw invalid();
+    return {
+      locationId,
+      mode,
+      ...(numVal !== undefined ? { value: numVal } : {}),
+      ...(row.locked !== undefined ? { locked: row.locked } : {}),
+    };
+  });
 }
 function normalizeModelControls(value: unknown): PlanningModelControls {
   try {
@@ -106,6 +203,8 @@ export function normalizePlanningDraft(value: unknown): AgencyPlanningDraftV1 {
     'scoringVersion',
     'window',
     'country',
+    'targetLocations',
+    'budgetSplits',
     'query',
     'format',
     'budget',
@@ -157,6 +256,12 @@ export function normalizePlanningDraft(value: unknown): AgencyPlanningDraftV1 {
       : { scoringVersion: text(input.scoringVersion, 64) }),
     window,
     country: text(input.country, 80),
+    ...(input.targetLocations === undefined
+      ? {}
+      : { targetLocations: normalizeTargetLocations(input.targetLocations) }),
+    ...(input.budgetSplits === undefined
+      ? {}
+      : { budgetSplits: normalizeBudgetSplits(input.budgetSplits) }),
     query: text(input.query, 200),
     format: text(input.format, 40),
     budget: text(input.budget, 40),

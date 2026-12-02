@@ -19,6 +19,8 @@ import {
   type PlanningAvailability,
   type PlanningMetadata,
 } from './planning-math';
+import { selectPortfolioWithFrontier } from './planning-study.model';
+import { parseLocationIds } from '../marketplace/marketplace-locations.service';
 
 const window: PlanningWindow = { startDate: '2026-10-01', endDate: '2026-10-08' };
 const available: PlanningAvailability = {
@@ -413,4 +415,70 @@ test('canonical distances distinguish operator-published research points from re
   assert.equal(normal.eligibleExactScoring, undefined);
   assert.equal(normal.provenance, 'Registered site coordinates (WGS84).');
   assert.equal(selectionDistances([{ ...from, latitude: null }, to])[0]!.value, null);
+});
+
+
+test('selectPortfolioWithFrontier balances 1+ reach and N+ depth under Cobb-Douglas reach_and_frequency', () => {
+  // 3 equal-cost faces (cost 100 each, budget 200 -> choose 2 faces):
+  // Face 0: reaches group A (1000 people) 2x
+  // Face 1: reaches group A (1000 people) 2x (pairs with Face 0 to hit 4+ for 1000 people!)
+  // Face 2: reaches group B (1800 people) 1x (broad 1+ reach only, never hits 4+)
+  // Face 3: reaches group C (700 people) 4x (hits 4+ alone!)
+  const people = [
+    { weight: 1000, counts: Uint32Array.from([2, 2, 0, 0]) },
+    { weight: 1800, counts: Uint32Array.from([0, 0, 1, 0]) },
+    { weight: 700, counts: Uint32Array.from([0, 0, 0, 4]) },
+  ];
+  const candidates = [
+    { index: 0, cost: 100 },
+    { index: 1, cost: 100 },
+    { index: 2, cost: 100 },
+    { index: 3, cost: 100 },
+  ];
+
+  // Pure Reach (1+) picks Face 0 + Face 2 (1000 + 1800 = 2800 1+ reach, 0 at 4+)
+  const reach = selectPortfolioWithFrontier(people, candidates, 200, 1, 'reach');
+  assert.deepEqual(reach.chosen, [0, 2]);
+
+  // Pure Frequency (4+) picks Face 0 + Face 1 + wait budget 200: [0,1] gives 1000 at 4+, [0,3] gives 700 at 4+
+  const freq = selectPortfolioWithFrontier(people, candidates, 200, 4, 'frequency');
+  assert.deepEqual(freq.chosen, [0, 1]);
+
+  // Both (Reach & Frequency 50/50) picks [2, 3]: 1+ = 2500, 4+ = 700 -> sqrt(2500*700) = 1322.9 > sqrt(1000*1000) = 1000!
+  const balanced = selectPortfolioWithFrontier(people, candidates, 200, 4, 'reach_and_frequency', 0.5);
+  assert.deepEqual(balanced.chosen, [2, 3]);
+  assert.ok(balanced.frontier.length >= 2);
+  // Frontier costs are strictly increasing
+  for (let i = 1; i < balanced.frontier.length; i++) {
+    assert.ok(balanced.frontier[i].cost > balanced.frontier[i - 1].cost);
+  }
+
+  // If no affordable mix can reach N+, reach_and_frequency refuses to return a 1+-only plan
+  const unreachable = selectPortfolioWithFrontier(
+    [{ weight: 1000, counts: Uint32Array.from([1, 1]) }],
+    [
+      { index: 0, cost: 100 },
+      { index: 1, cost: 100 },
+    ],
+    200,
+    5,
+    'reach_and_frequency',
+    0.5,
+  );
+  assert.deepEqual(unreachable.chosen, []);
+});
+
+test('parseLocationIds separates countries, ADM1, ADM2, and commercial market IDs safely', () => {
+  const parsed = parseLocationIds([
+    'country:NG',
+    'adm1:NG:27671186B123',
+    'adm2:GH:99999B456',
+    'market:55555555-0000-4000-8000-000000000001',
+    'market:not-a-uuid',
+    'invalid:foo',
+  ]);
+  assert.deepEqual(parsed.countries, ['Nigeria']);
+  assert.deepEqual(parsed.admin1ShapeIds, [{ countryCode: 'NG', shapeId: '27671186B123' }]);
+  assert.deepEqual(parsed.admin2ShapeIds, [{ countryCode: 'GH', shapeId: '99999B456' }]);
+  assert.deepEqual(parsed.marketIds, ['55555555-0000-4000-8000-000000000001']);
 });

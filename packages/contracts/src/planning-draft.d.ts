@@ -1,4 +1,10 @@
-import type { PlanningJourneyContext, PlanningStudyTarget } from './planning-study';
+import type {
+  PlanningJourneyContext,
+  PlanningLocationAllocation,
+  PlanningLocationRef,
+  PlanningObjective,
+  PlanningStudyTarget,
+} from './planning-study';
 
 /** Confirmed planning preferences, never evidence or scores. */
 export interface PlanningFitPreferences {
@@ -12,7 +18,8 @@ export interface PlanningFitPreferences {
 }
 
 export interface AudiencePlanPreferences {
-  objective: 'reach' | 'frequency';
+  objective: PlanningObjective;
+  reachWeight?: number;
   targetAudience: string;
   minimumOpportunities: string;
 }
@@ -43,6 +50,10 @@ export interface AgencyPlanningDraftV1 {
   scoringVersion?: string;
   window: { startDate: string; endDate: string };
   country: string;
+  /** Granular multi-location targets (Country / State-Region ADM1 / LGA-District ADM2 / Commercial Market). */
+  targetLocations?: PlanningLocationRef[];
+  /** Optional per-location budget split controls (auto, %, or fixed currency amount). */
+  budgetSplits?: PlanningLocationAllocation[];
   query: string;
   format: string;
   budget: string;

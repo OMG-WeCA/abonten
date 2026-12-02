@@ -8,11 +8,13 @@ import {
   Delete,
   Get,
   HttpCode,
+  Optional,
   Param,
   ParseUUIDPipe,
   Post,
   Req,
   Res,
+  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
@@ -23,6 +25,7 @@ import { CapabilitiesGuard } from '../capabilities/capabilities.guard';
 import { Capability } from '../capabilities/capability.enum';
 import { RequireCapabilities } from '../capabilities/require-capabilities.decorator';
 import { PlanningStudyService } from './planning-study.service';
+import { PlanningBudgetSplitService } from './planning-budget-split.service';
 import {
   planningStudyRequestSchema,
   planningStudyPreflightRequestSchema,
@@ -180,7 +183,29 @@ export class PlanningStudyController {
 @RequireCapabilities(Capability.CAMPAIGN_CREATE, Capability.MARKETPLACE_VIEW)
 @Controller('planning/v1')
 export class PlanningCampaignController {
-  constructor(private readonly studies: PlanningStudyService) {}
+  constructor(
+    private readonly studies: PlanningStudyService,
+    @Optional() private readonly budgetSplit?: PlanningBudgetSplitService,
+  ) {}
+
+  @Post('budget-split/recommend')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Recommend an intelligent budget split across target locations (pre-study capacity or post-study ACS optimization)',
+  })
+  async recommendBudgetSplit(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body() body: unknown,
+  ) {
+    if (!this.budgetSplit) {
+      throw new ServiceUnavailableException('Budget split recommender unavailable.');
+    }
+    const orgId =
+      typeof req.headers['x-org-id'] === 'string'
+        ? req.headers['x-org-id']
+        : (req.user.activeOrgId ?? '');
+    return this.budgetSplit.recommend(orgId, body);
+  }
   @Post('extract-brief')
   @HttpCode(200)
   @ApiOperation({

@@ -17,6 +17,7 @@ import { projectMediaAssetEvidence } from '../inventory/inventory-media-projecti
 import type { MarketplaceQueryDto } from './dto/marketplace.dto';
 import { demoVisibilitySql, demoDisclosure } from '../common/demo-inventory';
 import { researchDisclosure } from '../common/research-inventory';
+import { parseLocationIds } from './marketplace-locations.service';
 
 const SITE_COLUMNS =
   'media_requirements_version AS "mediaRequirementsVersion", id, (demo_agency_id IS NOT NULL) AS "isDemo", (research_agency_id IS NOT NULL) AS "isResearchReference", research_provenance AS "researchProvenance", code, name, type, format, sub_format AS "subFormat", address, city, region, country, ' +
@@ -55,7 +56,7 @@ export class MarketplaceService {
       throw new BadRequestException('Choose both a start and end date.');
     }
     const page = Math.max(1, q.page ?? 1);
-    const limit = Math.min(100, Math.max(1, q.limit ?? 20));
+    const limit = Math.min(250, Math.max(1, q.limit ?? 20));
     const repo = await this.db.repo(BillboardSiteEntity);
     checkDetailCancelled(signal);
 
@@ -131,7 +132,69 @@ export class MarketplaceService {
     params.push(orgId ?? null);
     where.push(demoVisibilitySql('s', `$${params.length}`));
 
-    if (q.country) push('s.country = ?', findMarket(q.country)?.name ?? q.country);
+    if (q.catalog === 'partner') {
+      where.push('s.demo_agency_id IS NULL AND s.research_agency_id IS NULL');
+    } else if (q.catalog === 'demo') {
+      where.push('s.demo_agency_id IS NOT NULL');
+    } else if (q.catalog === 'research') {
+      where.push('s.research_agency_id IS NOT NULL');
+    }
+
+    if (q.locations) {
+      const parsed = parseLocationIds(q.locations.split(','));
+      const locOrs: string[] = [];
+      if (parsed.countries.length) {
+        const placeholders = parsed.countries.map((c) => {
+          params.push(c);
+          return `$${params.length}`;
+        });
+        locOrs.push(`s.country IN (${placeholders.join(', ')})`);
+      }
+      if (parsed.marketIds.length) {
+        const placeholders = parsed.marketIds.map((m) => {
+          params.push(m);
+          return `$${params.length}`;
+        });
+        locOrs.push(`s.market_id IN (${placeholders.join(', ')})`);
+      }
+      if (parsed.admin1ShapeIds.length && (await this.hasPostgis(signal))) {
+        for (const a of parsed.admin1ShapeIds) {
+          params.push(a.countryCode, a.shapeId);
+          locOrs.push(
+            `EXISTS (SELECT 1 FROM enrichment_features ef JOIN enrichment_imports ei ON ei.id = ef.import_id
+                     WHERE ei.active = true AND ei.data_class = 'production' AND ei.layer = 'admin1'
+                       AND ei.country_code = $${params.length - 1} AND ef.external_id = $${params.length}
+                       AND ST_DWithin(ef.geom, ST_SetSRID(ST_MakePoint(s.longitude, s.latitude), 4326), 0.002))`,
+          );
+        }
+      }
+      if (parsed.admin2ShapeIds.length && (await this.hasPostgis(signal))) {
+        for (const a of parsed.admin2ShapeIds) {
+          params.push(a.countryCode, a.shapeId);
+          locOrs.push(
+            `EXISTS (SELECT 1 FROM enrichment_features ef JOIN enrichment_imports ei ON ei.id = ef.import_id
+                     WHERE ei.active = true AND ei.data_class = 'production' AND ei.layer = 'admin2'
+                       AND ei.country_code = $${params.length - 1} AND ef.external_id = $${params.length}
+                       AND ST_DWithin(ef.geom, ST_SetSRID(ST_MakePoint(s.longitude, s.latitude), 4326), 0.002))`,
+          );
+        }
+      }
+      if (locOrs.length) where.push(`(${locOrs.join(' OR ')})`);
+    } else if (q.country) {
+      const countryNames = q.country
+        .split(',')
+        .map((c) => findMarket(c.trim())?.name ?? c.trim())
+        .filter(Boolean);
+      if (countryNames.length === 1) {
+        push('s.country = ?', countryNames[0]);
+      } else if (countryNames.length > 1) {
+        const placeholders = countryNames.map((c) => {
+          params.push(c);
+          return `$${params.length}`;
+        });
+        where.push(`s.country IN (${placeholders.join(', ')})`);
+      }
+    }
     if (q.city) push('s.city ILIKE ?', `%${q.city}%`);
     if (q.market) push('s.market_id = ?', q.market);
     if (q.format) push('s.format = ?', q.format);
@@ -184,16 +247,69 @@ export class MarketplaceService {
     // planner's key-metadata map: the predicate lives inside the subselect so
     // the aggregate physically cannot include one.
     checkDetailCancelled(signal);
+    const hasGeo = await this.hasPostgis(signal);
     const rows = await repo.query(
       `SELECT s.id, (s.demo_agency_id IS NOT NULL) AS "isDemo", (s.research_agency_id IS NOT NULL) AS "isResearchReference", s.research_provenance AS "researchProvenance", s.code, s.name, s.format, s.city, s.country, s.illumination_type AS "illuminationType",
-        s.width, s.height, s.area, s.latitude, s.longitude,
+        s.width, s.height, s.area, s.units, s.latitude, s.longitude,
+        (SELECT m.name FROM markets m WHERE m.id::text = s.market_id LIMIT 1) AS "marketName",
         (SELECT count(*) FROM site_faces WHERE site_id = s.id::text) AS "faceCount",
+        (SELECT COALESCE(json_agg(json_build_object(
+          'id', f.id,
+          'faceLabel', f.face_label,
+          'bookable', f.bookable,
+          'width', f.width,
+          'height', f.height,
+          'units', f.units,
+          'pixelWidth', f.pixel_width,
+          'pixelHeight', f.pixel_height,
+          'spotLengthSeconds', f.spot_length_seconds,
+          'loopLengthSeconds', f.loop_length_seconds,
+          'spotsPerLoop', f.spots_per_loop,
+          'hasPlanningProfile', (f.planning_profile IS NOT NULL)
+        ) ORDER BY f.face_label ASC), '[]'::json) FROM site_faces f WHERE f.site_id = s.id::text) AS "faces",
         ${priceSql} AS "startingPrice",
-        (SELECT storage_ref FROM site_assets WHERE site_id = s.id::text AND kind = 'front' ORDER BY created_at DESC LIMIT 1) AS "thumbnail",
+        (SELECT json_build_object(
+          'currency', r.currency,
+          'perDay', (r.rates->>'perDay')::numeric,
+          'perWeek', (r.rates->>'perWeek')::numeric,
+          'perMonth', (r.rates->>'perMonth')::numeric
+        ) FROM site_faces f JOIN rate_cards r ON r.site_id = s.id::text
+          WHERE f.site_id = s.id::text AND ${bookableFace} ${faceAvailable} AND ${rateForFace}
+          ORDER BY COALESCE((r.rates->>'perDay')::numeric, (r.rates->>'perWeek')::numeric / 7, (r.rates->>'perMonth')::numeric / 30) ASC NULLS LAST
+          LIMIT 1) AS "startingRate",
+        (SELECT id FROM site_assets WHERE site_id = s.id::text AND kind IN ('close_up', 'wide', 'front') ORDER BY CASE kind WHEN 'close_up' THEN 1 WHEN 'wide' THEN 2 ELSE 3 END, created_at DESC LIMIT 1) AS "frontAssetId",
+        (SELECT storage_ref FROM site_assets WHERE site_id = s.id::text AND kind IN ('close_up', 'wide', 'front') ORDER BY CASE kind WHEN 'close_up' THEN 1 WHEN 'wide' THEN 2 ELSE 3 END, created_at DESC LIMIT 1) AS "frontAssetRef",
+        (SELECT storage_ref FROM site_assets WHERE site_id = s.id::text AND kind IN ('close_up', 'wide', 'front') ORDER BY CASE kind WHEN 'close_up' THEN 1 WHEN 'wide' THEN 2 ELSE 3 END, created_at DESC LIMIT 1) AS "thumbnail",
         (SELECT jsonb_object_agg(dimension, payload) FROM site_metadata WHERE site_id = s.id::text AND ${PRODUCTION_METADATA_WHERE}) AS "keyMetadata"
-       FROM billboard_sites s WHERE ${whereSql} ORDER BY s.created_at DESC LIMIT ${limit} OFFSET ${offset}`,
+       FROM billboard_sites s WHERE ${whereSql} ORDER BY (s.demo_agency_id IS NOT NULL OR s.research_agency_id IS NOT NULL) ASC, s.created_at DESC LIMIT ${limit} OFFSET ${offset}`,
       params,
     );
+    checkDetailCancelled(signal);
+    const adminBySite = new Map<string, { admin1Name?: string; admin2Name?: string }>();
+    if (hasGeo && rows.length > 0) {
+      const siteIds = rows.map((r: Record<string, unknown>) => String(r.id));
+      const adminRows: Array<{ id: string; layer: string; name: string }> = await repo
+        .query(
+          `SELECT DISTINCT ON (s.id, ei.layer) s.id::text AS id, ei.layer, ef.properties->>'name' AS name
+           FROM billboard_sites s
+           JOIN enrichment_imports ei
+             ON ei.active = true AND ei.data_class = 'production' AND ei.layer IN ('admin1', 'admin2')
+           JOIN enrichment_features ef
+             ON ef.import_id = ei.id
+             AND ef.geom && ST_Expand(ST_SetSRID(ST_MakePoint(s.longitude, s.latitude), 4326), 0.002)
+             AND ST_DWithin(ef.geom, ST_SetSRID(ST_MakePoint(s.longitude, s.latitude), 4326), 0.002)
+           WHERE s.id = ANY($1::uuid[])
+           ORDER BY s.id, ei.layer, ST_Covers(ef.geom, ST_SetSRID(ST_MakePoint(s.longitude, s.latitude), 4326)) DESC`,
+          [siteIds],
+        )
+        .catch(() => []);
+      for (const ar of adminRows) {
+        const entry = adminBySite.get(ar.id) ?? {};
+        if (ar.layer === 'admin1') entry.admin1Name = ar.name;
+        else if (ar.layer === 'admin2') entry.admin2Name = ar.name;
+        adminBySite.set(ar.id, entry);
+      }
+    }
     checkDetailCancelled(signal);
     const totalRows = await repo.query(
       `SELECT count(*)::int AS c FROM billboard_sites s WHERE ${whereSql}`,
@@ -201,11 +317,16 @@ export class MarketplaceService {
     );
     checkDetailCancelled(signal);
     return {
-      items: rows.map((row: Record<string, unknown>) => ({
-        ...row,
-        ...demoDisclosure(row.isDemo === true),
-        ...researchDisclosure(row.isResearchReference === true, row.researchProvenance),
-      })),
+      items: rows.map((row: Record<string, unknown>) => {
+        const admin = adminBySite.get(String(row.id));
+        return {
+          ...row,
+          ...(admin?.admin1Name ? { admin1Name: admin.admin1Name } : {}),
+          ...(admin?.admin2Name ? { admin2Name: admin.admin2Name } : {}),
+          ...demoDisclosure(row.isDemo === true),
+          ...researchDisclosure(row.isResearchReference === true, row.researchProvenance),
+        };
+      }),
       total: totalRows[0]?.c ?? 0,
       page,
       limit,
