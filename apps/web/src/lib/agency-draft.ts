@@ -1,7 +1,11 @@
 import { normalizePlanningModelControls } from '../../../api/src/planning/planning-model-controls';
 import { normalizePlanningJourney } from '../../../api/src/planning/planning-journey';
 export { PARENT_EXCLUSION_REQUIREMENT } from '../../../api/src/planning/planning-journey';
-import type { PlanningJourneyContext } from '@abonten/contracts/planning-study';
+import type {
+  PlanningJourneyContext,
+  PlanningLocationAllocation,
+  PlanningLocationRef,
+} from '@abonten/contracts/planning-study';
 import type {
   AudiencePlanPreferences,
   PlanningFitPreferences,
@@ -74,6 +78,8 @@ export interface AgencyDraft {
   scoringVersion?: string;
   window: PlanningWindow;
   country: string;
+  targetLocations?: PlanningLocationRef[];
+  budgetSplits?: PlanningLocationAllocation[];
   query: string;
   format: string;
   budget: string;
@@ -100,20 +106,99 @@ export function readModelControls(value: unknown): PlanningModelControls | null 
 }
 function readAudiencePlan(value: unknown): AudiencePlanPreferences | null {
   if (!value || typeof value !== 'object') return null;
-  const { objective, targetAudience, minimumOpportunities } = value as Record<string, unknown>;
+  const { objective, reachWeight, targetAudience, minimumOpportunities } = value as Record<
+    string,
+    unknown
+  >;
   if (
-    (objective !== 'reach' && objective !== 'frequency') ||
+    (objective !== 'reach' &&
+      objective !== 'frequency' &&
+      objective !== 'reach_and_frequency') ||
     !bounded(targetAudience, 160) ||
     targetAudience.includes('\u0000') ||
     !bounded(minimumOpportunities, 1000) ||
     !/^[1-9]\d*$/.test(minimumOpportunities.trim())
   )
     return null;
+  if (
+    reachWeight !== undefined &&
+    (typeof reachWeight !== 'number' ||
+      !Number.isFinite(reachWeight) ||
+      reachWeight < 0.1 ||
+      reachWeight > 0.9)
+  )
+    return null;
   return {
     objective,
+    ...(reachWeight !== undefined ? { reachWeight } : {}),
     targetAudience: targetAudience.trim(),
     minimumOpportunities: minimumOpportunities.trim(),
   };
+}
+function readTargetLocations(value: unknown): PlanningLocationRef[] | null {
+  if (!Array.isArray(value) || value.length > 16) return null;
+  const seen = new Set<string>();
+  const out: PlanningLocationRef[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') return null;
+    const r = item as Record<string, unknown>;
+    if (
+      !bounded(r.id, 120) ||
+      !r.id.trim() ||
+      seen.has(r.id) ||
+      (r.kind !== 'country' && r.kind !== 'adm1' && r.kind !== 'adm2' && r.kind !== 'market') ||
+      !bounded(r.countryCode, 8) ||
+      !bounded(r.name, 140) ||
+      !r.center ||
+      typeof r.center !== 'object'
+    )
+      return null;
+    const c = r.center as Record<string, unknown>;
+    if (typeof c.latitude !== 'number' || typeof c.longitude !== 'number') return null;
+    seen.add(r.id);
+    out.push({
+      id: r.id,
+      kind: r.kind,
+      countryCode: r.countryCode,
+      name: r.name,
+      ...(typeof r.parentName === 'string' && bounded(r.parentName, 140)
+        ? { parentName: r.parentName }
+        : {}),
+      center: { latitude: c.latitude, longitude: c.longitude },
+      ...(Array.isArray(r.bbox) &&
+      r.bbox.length === 4 &&
+      r.bbox.every((v) => typeof v === 'number' && Number.isFinite(v))
+        ? { bbox: r.bbox as [number, number, number, number] }
+        : {}),
+    });
+  }
+  return out;
+}
+function readBudgetSplits(value: unknown): PlanningLocationAllocation[] | null {
+  if (!Array.isArray(value) || value.length > 16) return null;
+  const seen = new Set<string>();
+  const out: PlanningLocationAllocation[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') return null;
+    const r = item as Record<string, unknown>;
+    if (
+      !bounded(r.locationId, 120) ||
+      !r.locationId.trim() ||
+      seen.has(r.locationId) ||
+      (r.mode !== 'auto' && r.mode !== 'percent' && r.mode !== 'amount')
+    )
+      return null;
+    if (r.value !== undefined && (typeof r.value !== 'number' || !Number.isFinite(r.value) || r.value < 0))
+      return null;
+    seen.add(r.locationId);
+    out.push({
+      locationId: r.locationId,
+      mode: r.mode,
+      ...(typeof r.value === 'number' ? { value: r.value } : {}),
+      ...(typeof r.locked === 'boolean' ? { locked: r.locked } : {}),
+    });
+  }
+  return out;
 }
 function key(userId: string, orgId: string): string | null {
   return id(userId) && id(orgId) ? `${PREFIX}${userId}.${orgId}` : null;
@@ -149,10 +234,16 @@ export function parseAgencyDraft(raw: string | null): AgencyDraft | null {
       row.audiencePlan === undefined ? undefined : readAudiencePlan(row.audiencePlan);
     const modelControls =
       row.modelControls === undefined ? undefined : readModelControls(row.modelControls);
+    const targetLocations =
+      row.targetLocations === undefined ? undefined : readTargetLocations(row.targetLocations);
+    const budgetSplits =
+      row.budgetSplits === undefined ? undefined : readBudgetSplits(row.budgetSplits);
     if (
       fitPreferences === null ||
       audiencePlan === null ||
       modelControls === null ||
+      targetLocations === null ||
+      budgetSplits === null ||
       (row.scoringVersion !== undefined && !bounded(row.scoringVersion, 64))
     )
       return null;
@@ -179,6 +270,8 @@ export function parseAgencyDraft(raw: string | null): AgencyDraft | null {
       version: 1,
       window: { startDate: dates.startDate, endDate: dates.endDate },
       country: row.country,
+      ...(targetLocations ? { targetLocations } : {}),
+      ...(budgetSplits ? { budgetSplits } : {}),
       query: row.query,
       format: row.format,
       budget: row.budget,

@@ -11,7 +11,7 @@ import type {
 import type { AgencyDraft } from '../../lib/agency-draft';
 import { apiFetch, apiJson, ApiError } from '../../lib/api';
 import { planningInputSignature } from '../../lib/planning-work-session';
-import { formatMoney } from '../../lib/number-format';
+import { formatMoney, parseAmount } from '../../lib/number-format';
 
 type Turn = {
   request: PlanningAgentTurnRequest;
@@ -266,7 +266,12 @@ export function JourneyAssistant({
           </span>
           {draft.budget && (
             <span>
-              {draft.currency} {draft.budget}
+              {(() => {
+                const parsed = parseAmount(draft.budget);
+                return parsed !== null
+                  ? formatMoney(parsed, draft.currency, locale)
+                  : `${draft.currency} ${draft.budget}`;
+              })()}
             </span>
           )}
           <button type="button" onClick={onEditCampaign}>

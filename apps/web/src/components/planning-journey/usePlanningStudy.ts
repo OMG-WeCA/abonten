@@ -18,10 +18,15 @@ import { planningStudyBasis, STUDY_DAYPARTS } from './planningStudyBasis';
 
 export const DEFAULT_MODEL_CONTROLS: PlanningModelControls = {
   version: 1,
-  radiusKm: 2,
+  radiusKm: 6,
   sampling: { mode: 'recommended', referencePairs: 72 },
   target: {},
 };
+export const DEFAULT_STUDY_DAYPARTS = STUDY_DAYPARTS.filter((part) =>
+  ['weekday_morning', 'weekday_afternoon', 'weekday_evening', 'weekend_afternoon'].includes(
+    part.id,
+  ),
+);
 const path = '/api/planning/v1/studies';
 const headers = (orgId: string) => ({ 'X-Org-Id': orgId, 'Content-Type': 'application/json' });
 const thresholdNumber = (value: string) =>
@@ -32,21 +37,38 @@ export function usePlanningStudy({
   orgId,
   draft,
   candidates,
+  defaultCenter,
+  countryCodeOverride,
+  budgetOverride,
   onStudyId,
   minimumOpportunities,
 }: {
   orgId: string;
   draft: AgencyDraft;
   candidates: { siteId: string; faceId: string }[];
+  defaultCenter?: { latitude: number; longitude: number } | null;
+  countryCodeOverride?: string | null;
+  budgetOverride?: number | null;
   onStudyId: (id: string) => void;
   minimumOpportunities: string;
 }) {
   const controls = draft.modelControls ?? DEFAULT_MODEL_CONTROLS;
-  const market = findMarket(draft.country);
+  const market = findMarket(countryCodeOverride || draft.country);
+  const candidateIds = new Set(candidates.map((face) => face.faceId));
+  const inStudySelectedIds = draft.faces
+    .map((face) => face.faceId)
+    .filter((id) => candidateIds.has(id));
   const digitalAllocations = (controls.digitalAllocations ?? []).filter((allocation) =>
-    candidates.some((face) => face.faceId === allocation.faceId),
+    candidateIds.has(allocation.faceId),
   );
-  const amount = parseAmount(draft.budget);
+  const parsedAmount = parseAmount(draft.budget);
+  const amount =
+    budgetOverride !== undefined && budgetOverride !== null && budgetOverride > 0
+      ? budgetOverride
+      : parsedAmount;
+  const objective = draft.audiencePlan?.objective ?? 'reach';
+  const reachWeight =
+    objective === 'reach_and_frequency' ? (draft.audiencePlan?.reachWeight ?? 0.5) : undefined;
   const threshold = thresholdNumber(minimumOpportunities);
   const audiences = [draft.planning?.targetGroup.criteria ?? controls.target];
   const completeAudiences = audiences.every((target) => {
@@ -60,8 +82,13 @@ export function usePlanningStudy({
         Number(parent.childAgeMin) <= Number(parent.childAgeMax))
     );
   });
+  const effectiveCenter =
+    controls.center ??
+    defaultCenter ??
+    (market ? { latitude: market.center[1], longitude: market.center[0] } : null);
   const request: PlanningStudyInput | null =
     market &&
+    effectiveCenter &&
     amount !== null &&
     amount > 0 &&
     amount <= 1e12 &&
@@ -72,16 +99,17 @@ export function usePlanningStudy({
       ? {
           countryCode: market.code,
           ...(draft.planning ? { planning: draft.planning } : {}),
-          center: controls.center ?? { latitude: market.center[1], longitude: market.center[0] },
+          center: effectiveCenter,
           radiusKm: controls.radiusKm,
           timeZone: market.timezone,
           flight: draft.window,
           budget: { amount, currency: draft.currency },
-          objective: draft.audiencePlan?.objective ?? 'reach',
+          objective,
+          ...(reachWeight !== undefined ? { reachWeight } : {}),
           minimumOpportunities: threshold,
           faces: candidates,
-          selectedFaceIds: draft.faces.map((face) => face.faceId),
-          dayparts: draft.planning?.strategy.dayparts ?? STUDY_DAYPARTS,
+          selectedFaceIds: inStudySelectedIds,
+          dayparts: draft.planning?.strategy.dayparts ?? DEFAULT_STUDY_DAYPARTS,
           sampling: {
             mode: controls.sampling.mode,
             directedPairs:
@@ -162,9 +190,10 @@ export function usePlanningStudy({
   const pending = busy || job?.status === 'running' || job?.status === 'queued';
   const candidateKey = JSON.stringify(candidates);
   const selectionKey = JSON.stringify([
-    draft.faces.map((face) => face.faceId),
+    inStudySelectedIds,
     threshold,
-    draft.audiencePlan?.objective ?? 'reach',
+    objective,
+    reachWeight ?? null,
     amount,
     draft.currency,
     candidateKey,
@@ -247,10 +276,11 @@ export function usePlanningStudy({
         headers: headers(orgId),
         signal: controller.signal,
         body: JSON.stringify({
-          faceIds: draft.faces.map((face) => face.faceId),
+          faceIds: inStudySelectedIds,
           minimumOpportunities: request.minimumOpportunities,
           ...(candidates.length ? { faces: candidates } : {}),
           objective: request.objective,
+          ...(request.reachWeight !== undefined ? { reachWeight: request.reachWeight } : {}),
           budget: request.budget,
           digitalAllocations,
         }),

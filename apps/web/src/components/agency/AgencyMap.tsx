@@ -11,6 +11,7 @@ import {
   SITE_MAP_TILES_URL,
   SITE_MAP_TILE_OPTIONS,
 } from '../sites/mapbox-tiles';
+import { aggregateDirectionalFlows, type FlowPoint } from './traffic-flow-aggregation';
 import './agency-map.css';
 
 export interface AgencyMapSite {
@@ -26,6 +27,8 @@ export interface AgencyMapProps {
   sites: AgencyMapSite[];
   selectedId: string | null;
   shortlistIds: string[];
+  recommendedIds?: string[];
+  studyArea?: { center: { latitude: number; longitude: number }; radiusKm: number } | null;
   onSelect: (id: string) => void;
   locale: 'en' | 'fr';
   focusVersion?: number;
@@ -42,6 +45,35 @@ interface AgencyMapRoute {
 }
 
 const DEFAULT_CENTER: [number, number] = [6.46, 3.42];
+
+function studyOuterRadiusKm(radiusKm: number): number {
+  if (!Number.isFinite(radiusKm) || radiusKm <= 0) return 0;
+  if (radiusKm < 2) return (radiusKm * 5) / 3;
+  return Math.min(18, Math.round(radiusKm * 2.5 * 10) / 10);
+}
+
+function offsetLanePoints(
+  map: LeafletMap,
+  points: FlowPoint[],
+  pxOffset: number,
+): [number, number][] {
+  if (pxOffset === 0 || points.length < 2) {
+    return points.map(({ latitude, longitude }) => [latitude, longitude]);
+  }
+  const projected = points.map((p) => map.latLngToLayerPoint([p.latitude, p.longitude]));
+  return projected.map((pt, i) => {
+    const prev = projected[Math.max(0, i - 1)];
+    const next = projected[Math.min(projected.length - 1, i + 1)];
+    const dx = next.x - prev.x;
+    const dy = next.y - prev.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) return [points[i].latitude, points[i].longitude];
+    // Right-hand side of travel in screen space (+y down): (-dy, dx) / len
+    const shifted = pt.add([-dy * (pxOffset / len), dx * (pxOffset / len)]);
+    const ll = map.layerPointToLatLng(shifted);
+    return [ll.lat, ll.lng];
+  });
+}
 
 function validPoint(site: Pick<AgencyMapSite, 'latitude' | 'longitude'>): boolean {
   return (
@@ -76,26 +108,30 @@ function mapPadding(map: LeafletMap, hasSelection: boolean) {
     return null;
   };
   const card =
-    visible('[data-map-panel="left"]') ?? (hasSelection ? visible('.agency-board') : null);
-  const planner = visible('[data-map-panel="right"]') ?? visible('.agency-planner');
+    visible('[data-map-panel="rail"]') ??
+    visible('[data-map-panel="left"]') ??
+    (hasSelection ? visible('.agency-board') : null);
+  const planner =
+    visible('[data-map-panel="assistant"]') ??
+    visible('[data-map-panel="right"]') ??
+    visible('.agency-planner');
   const analysis = visible('[data-map-panel="analysis"]');
   const review = visible('[data-map-panel="review"]');
   const controls = visible('.agency-map-controls');
   // Include the full 44px pin, its stem and a gap, rather than only its anchor.
   const right = planner ? Math.max(36, rectangle.right - planner.left + 32) : 36;
   // In a study or review the zoom controls occupy only the left edge.
-  const bottom =
-    controls && !analysis && !review ? Math.max(135, rectangle.bottom - controls.top + 14) : 135;
+  const bottom = controls && !analysis && !review ? 64 : 64;
   const leftPanel = review && rectangle.right - review.right > 185 ? review : card;
   const left = leftPanel
-    ? Math.min(Math.max(70, leftPanel.right - rectangle.left + 32), rectangle.width - right - 100)
-    : 70;
+    ? Math.min(Math.max(36, leftPanel.right - rectangle.left + 32), rectangle.width - right - 100)
+    : 36;
   const topPanel = analysis ?? (review && leftPanel !== review ? review : null);
   const top = topPanel
     ? Math.min(topPanel.bottom - rectangle.top + 58, rectangle.height - bottom - 100)
-    : 70;
+    : 72;
   return {
-    paddingTopLeft: [Math.max(36, left), Math.max(70, top)] as [number, number],
+    paddingTopLeft: [Math.max(36, left), Math.max(64, top)] as [number, number],
     paddingBottomRight: [right, bottom] as [number, number],
   };
 }
@@ -104,6 +140,8 @@ export function AgencyMap({
   sites,
   selectedId,
   shortlistIds,
+  recommendedIds = [],
+  studyArea = null,
   onSelect,
   locale,
   focusVersion = 0,
@@ -134,7 +172,8 @@ export function AgencyMap({
     .join('|');
   const labels = {
     registered: fr ? 'Panneaux' : 'Boards',
-    shortlisted: fr ? 'Présélection' : 'Shortlisted',
+    recommended: fr ? 'Recommandé' : 'Recommended',
+    shortlisted: fr ? 'Dans le plan' : 'In plan',
     selected: fr ? 'Sélectionné' : 'Selected',
     straightLine: fr ? 'à vol d’oiseau' : 'straight-line',
   };
@@ -268,39 +307,58 @@ export function AgencyMap({
         markersRef.current.delete(id);
       }
     }
+    const denseNetwork = visibleSites.length > 35;
     for (const site of visibleSites) {
       const shortlistIndex = shortlistIds.indexOf(site.id);
       const selected = selectedId === site.id;
-      const state = `${selected ? 'selected' : shortlistIndex >= 0 ? 'shortlisted' : 'registered'}:${shortlistIndex}`;
-      const label = `${site.name} · ${selected ? labels.selected : shortlistIndex >= 0 ? `${labels.shortlisted} ${displayNumber(shortlistIndex + 1, locale, { maximumFractionDigits: 0 })}` : labels.registered}`;
+      const recommended = recommendedIds.includes(site.id);
+      const secondary = site.isDemo || site.isResearchReference;
+      const dense = denseNetwork && !selected && shortlistIndex < 0 && !recommended;
+      const state = `${selected ? 'selected' : shortlistIndex >= 0 ? 'shortlisted' : recommended ? 'recommended' : secondary ? 'secondary' : 'registered'}:${shortlistIndex}:${recommended}:${dense ? 'd' : 'f'}`;
+      const label = `${site.name} · ${selected ? labels.selected : shortlistIndex >= 0 ? `${labels.shortlisted} ${displayNumber(shortlistIndex + 1, locale, { maximumFractionDigits: 0 })}` : recommended ? labels.recommended : labels.registered}`;
       let entry = markersRef.current.get(site.id);
       if (!entry || entry.state !== state) {
         const pin = document.createElement('span');
-        pin.className = `agency-map-pin ${selected ? 'is-selected' : shortlistIndex >= 0 ? 'is-shortlisted' : ''}`;
         pin.setAttribute('aria-hidden', 'true');
-        const board = document.createElement('span');
-        board.className = 'agency-map-pin-board';
-        if (shortlistIndex >= 0)
-          board.textContent = displayNumber(shortlistIndex + 1, locale, {
-            maximumFractionDigits: 0,
+        let icon;
+        if (dense) {
+          pin.className = `agency-map-pin is-dense${secondary ? ' is-secondary' : ''}`;
+          const dot = document.createElement('span');
+          dot.className = 'agency-map-pin-dot';
+          pin.appendChild(dot);
+          icon = L.divIcon({
+            html: pin,
+            className: 'agency-map-marker is-dense-marker',
+            iconSize: [16, 16],
+            iconAnchor: [8, 8],
+            tooltipAnchor: [0, -10],
           });
-        else {
-          const slots = document.createElement('span');
-          slots.className = 'agency-map-pin-slots';
-          board.appendChild(slots);
+        } else {
+          pin.className = `agency-map-pin ${selected ? 'is-selected' : shortlistIndex >= 0 ? 'is-shortlisted' : recommended ? 'is-recommended' : ''}${secondary ? ' is-secondary' : ''}`;
+          const board = document.createElement('span');
+          board.className = 'agency-map-pin-board';
+          if (shortlistIndex >= 0)
+            board.textContent = displayNumber(shortlistIndex + 1, locale, {
+              maximumFractionDigits: 0,
+            });
+          else {
+            const slots = document.createElement('span');
+            slots.className = 'agency-map-pin-slots';
+            board.appendChild(slots);
+          }
+          const stem = document.createElement('span');
+          stem.className = 'agency-map-pin-stem';
+          const foot = document.createElement('span');
+          foot.className = 'agency-map-pin-foot';
+          pin.append(board, stem, foot);
+          icon = L.divIcon({
+            html: pin,
+            className: 'agency-map-marker',
+            iconSize: [44, 52],
+            iconAnchor: [22, 46],
+            tooltipAnchor: [0, -42],
+          });
         }
-        const stem = document.createElement('span');
-        stem.className = 'agency-map-pin-stem';
-        const foot = document.createElement('span');
-        foot.className = 'agency-map-pin-foot';
-        pin.append(board, stem, foot);
-        const icon = L.divIcon({
-          html: pin,
-          className: 'agency-map-marker',
-          iconSize: [44, 52],
-          iconAnchor: [22, 46],
-          tooltipAnchor: [0, -42],
-        });
         if (entry) {
           entry.marker.setIcon(icon);
           entry.state = state;
@@ -318,7 +376,9 @@ export function AgencyMap({
         }
       }
       entry.marker.setLatLng([site.latitude, site.longitude]);
-      entry.marker.setZIndexOffset(selected ? 1000 : shortlistIndex >= 0 ? 500 : 0);
+      entry.marker.setZIndexOffset(
+        selected ? 1000 : shortlistIndex >= 0 ? 600 : recommended ? 400 : 0,
+      );
       const element = entry.marker.getElement();
       if (element) {
         element.setAttribute('role', 'button');
@@ -345,7 +405,36 @@ export function AgencyMap({
           className: 'agency-map-name-tooltip',
         });
     }
-  }, [ready, mapVersion, sites, selectedId, shortlistIds, locale]);
+  }, [ready, mapVersion, sites, selectedId, shortlistIds, recommendedIds, locale]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const L = leafletRef.current;
+    if (!ready || !map || !L || !studyArea) return;
+    const { center: c, radiusKm } = studyArea;
+    if (!Number.isFinite(c.latitude) || !Number.isFinite(c.longitude) || radiusKm <= 0) return;
+    const group = L.layerGroup().addTo(map);
+    const outerKm = studyOuterRadiusKm(radiusKm);
+    L.circle([c.latitude, c.longitude], {
+      radius: outerKm * 1000,
+      interactive: false,
+      weight: 1,
+      dashArray: '4 6',
+      fillOpacity: 0.02,
+      className: 'agency-map-study-catchment',
+    }).addTo(group);
+    L.circle([c.latitude, c.longitude], {
+      radius: radiusKm * 1000,
+      interactive: false,
+      weight: 1.5,
+      dashArray: '6 5',
+      fillOpacity: 0.05,
+      className: 'agency-map-study-local',
+    }).addTo(group);
+    return () => {
+      group.remove();
+    };
+  }, [ready, mapVersion, studyArea?.center.latitude, studyArea?.center.longitude, studyArea?.radiusKm]);
 
   useEffect(() => {
     if (ready) fitInventory();
@@ -463,48 +552,138 @@ export function AgencyMap({
     const map = mapRef.current;
     const L = leafletRef.current;
     if (!ready || !map || !L || !routes?.length) return;
+    const chains = aggregateDirectionalFlows(routes, validPoint);
+    if (!chains.length) return;
+
     const group = L.layerGroup().addTo(map);
-    for (const route of routes) {
-      const points = route.points.filter(validPoint);
-      if (points.length < 2) continue;
-      L.polyline(
-        points.map(({ latitude, longitude }) => [latitude, longitude]),
-        {
-          weight: 2 + 8 * Math.sqrt(Math.max(0, route.weightShare ?? 0)),
-          opacity: 0.78,
+
+    const drawFlows = () => {
+      group.clearLayers();
+      const placedChevrons: Array<{ x: number; y: number }> = [];
+      const minChevronDistPx = 68;
+      const renderedChains: Array<{
+        chain: (typeof chains)[number];
+        latLngs: [number, number][];
+      }> = [];
+
+      for (const chain of chains) {
+        const laneOffsetPx = chain.hasOpposite ? 3.2 : 0;
+        const latLngs = offsetLanePoints(map, chain.points, laneOffsetPx);
+        renderedChains.push({ chain, latLngs });
+
+        const coreWeight = 1.8 + 3.4 * Math.sqrt(chain.intensity);
+        const coreOpacity =
+          chain.tier === 'high' ? 0.92 : chain.tier === 'mid' ? 0.7 : 0.36;
+
+        // Soft ambient glow underlay for primary & medium arterials.
+        if (chain.tier !== 'low') {
+          L.polyline(latLngs, {
+            weight: coreWeight + 5,
+            opacity: chain.tier === 'high' ? 0.18 : 0.1,
+            lineCap: 'round',
+            lineJoin: 'round',
+            interactive: false,
+            className: `agency-map-demand-glow is-tier-${chain.tier}`,
+          }).addTo(group);
+        }
+
+        // Crisp aggregated directional corridor ribbon.
+        L.polyline(latLngs, {
+          weight: coreWeight,
+          opacity: coreOpacity,
+          lineCap: 'round',
+          lineJoin: 'round',
           interactive: false,
-          className: 'agency-map-demand-route',
-        },
-      ).addTo(group);
-      const middle = Math.floor((points.length - 1) / 2);
-      const from = points[middle];
-      const to = points[middle + 1];
-      const start = map.project([from.latitude, from.longitude]);
-      const end = map.project([to.latitude, to.longitude]);
-      if (start.equals(end)) continue;
-      const bearing = (Math.atan2(end.x - start.x, start.y - end.y) * 180) / Math.PI;
-      const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      arrow.setAttribute('viewBox', '0 0 18 18');
-      arrow.setAttribute('aria-hidden', 'true');
-      arrow.style.transform = `rotate(${bearing}deg) translateX(6px)`;
-      const tip = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      tip.setAttribute('d', 'M9 1 16 14 9 11 2 14Z');
-      tip.setAttribute('fill', 'currentColor');
-      arrow.append(tip);
-      const markerBody = document.createElement('span');
-      markerBody.append(arrow);
-      L.marker(map.unproject(start.add(end).divideBy(2)), {
-        interactive: false,
-        keyboard: false,
-        pane: 'overlayPane',
-        icon: L.divIcon({
-          html: markerBody,
-          className: 'agency-map-demand-arrow',
-          iconSize: [18, 18],
-        }),
-      }).addTo(group);
-    }
+          className: `agency-map-demand-route is-tier-${chain.tier}`,
+        }).addTo(group);
+
+        // Subtle animated flow dash marching in direction of travel on primary/medium arterials.
+        if (chain.tier !== 'low') {
+          L.polyline(latLngs, {
+            weight: Math.max(1.5, coreWeight * 0.45),
+            opacity: chain.tier === 'high' ? 0.72 : 0.44,
+            dashArray: chain.tier === 'high' ? '6 18' : '4 20',
+            lineCap: 'round',
+            interactive: false,
+            className: `agency-map-demand-pulse is-tier-${chain.tier}`,
+          }).addTo(group);
+        }
+      }
+
+      // Place sleek, collision-spaced directional chevrons prioritizing the heaviest arterials first.
+      const byPriority = [...renderedChains].sort((a, b) => b.chain.intensity - a.chain.intensity);
+      for (const { chain, latLngs } of byPriority) {
+        if (chain.tier === 'low' && placedChevrons.length >= 16) continue;
+        if (placedChevrons.length >= 28) break;
+        const screenPts = latLngs.map((ll) => map.latLngToContainerPoint(ll));
+        let totalPx = 0;
+        const cumPx = [0];
+        for (let i = 1; i < screenPts.length; i++) {
+          totalPx += screenPts[i].distanceTo(screenPts[i - 1]);
+          cumPx.push(totalPx);
+        }
+        if (totalPx < 28) continue;
+
+        const targetCount = Math.min(3, Math.max(1, Math.floor(totalPx / 95)));
+        for (let k = 0; k < targetCount; k++) {
+          const targetDist = ((k + 0.5) / targetCount) * totalPx;
+          let segIdx = 0;
+          while (segIdx < cumPx.length - 2 && cumPx[segIdx + 1] < targetDist) segIdx++;
+          const segLen = Math.max(1e-4, cumPx[segIdx + 1] - cumPx[segIdx]);
+          const frac = Math.max(0, Math.min(1, (targetDist - cumPx[segIdx]) / segLen));
+          const p0 = screenPts[segIdx];
+          const p1 = screenPts[segIdx + 1];
+          const cx = p0.x + (p1.x - p0.x) * frac;
+          const cy = p0.y + (p1.y - p0.y) * frac;
+
+          if (placedChevrons.some((c) => Math.hypot(c.x - cx, c.y - cy) < minChevronDistPx)) {
+            continue;
+          }
+
+          // Smooth tangent using neighboring vertices so chevrons align smoothly with road curves.
+          const tanStart = screenPts[Math.max(0, segIdx - 1)];
+          const tanEnd = screenPts[Math.min(screenPts.length - 1, segIdx + 2)];
+          const dx = tanEnd.x - tanStart.x;
+          const dy = tanEnd.y - tanStart.y;
+          if (Math.hypot(dx, dy) < 2) continue;
+          const bearing = (Math.atan2(dx, -dy) * 180) / Math.PI;
+
+          placedChevrons.push({ x: cx, y: cy });
+          const chevronSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          chevronSvg.setAttribute('viewBox', '0 0 14 14');
+          chevronSvg.setAttribute('aria-hidden', 'true');
+          chevronSvg.style.transform = `rotate(${bearing.toFixed(1)}deg)`;
+          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          path.setAttribute('d', 'M3 9.5 L7 4 L11 9.5');
+          path.setAttribute('fill', 'none');
+          path.setAttribute('stroke', 'currentColor');
+          path.setAttribute('stroke-width', '2.3');
+          path.setAttribute('stroke-linecap', 'round');
+          path.setAttribute('stroke-linejoin', 'round');
+          chevronSvg.append(path);
+          const wrap = document.createElement('span');
+          wrap.className = `agency-map-chevron-wrap is-tier-${chain.tier}`;
+          wrap.append(chevronSvg);
+
+          L.marker(map.containerPointToLatLng([cx, cy]), {
+            interactive: false,
+            keyboard: false,
+            pane: 'overlayPane',
+            icon: L.divIcon({
+              html: wrap,
+              className: 'agency-map-demand-chevron',
+              iconSize: [14, 14],
+              iconAnchor: [7, 7],
+            }),
+          }).addTo(group);
+        }
+      }
+    };
+
+    drawFlows();
+    map.on('zoomend', drawFlows);
     return () => {
+      map.off('zoomend', drawFlows);
       group.remove();
     };
   }, [ready, mapVersion, routes]);
@@ -599,6 +778,12 @@ export function AgencyMap({
               <i className="agency-map-legend-symbol" aria-hidden="true" />
               {labels.registered}
             </span>
+            {recommendedIds.length > 0 && (
+              <span>
+                <i className="agency-map-legend-symbol is-recommended" aria-hidden="true" />
+                {labels.recommended}
+              </span>
+            )}
             <span>
               <i className="agency-map-legend-symbol is-shortlisted" aria-hidden="true">
                 #
@@ -609,6 +794,20 @@ export function AgencyMap({
               <i className="agency-map-legend-symbol is-selected" aria-hidden="true" />
               {labels.selected}
             </span>
+            {routes && routes.length > 0 && (
+              <span>
+                <i className="agency-map-legend-flow" aria-hidden="true" />
+                {fr ? 'Flux modélisé relatif' : 'Relative modeled flow'}
+              </span>
+            )}
+            {studyArea && (
+              <span>
+                <i className="agency-map-legend-rings" aria-hidden="true" />
+                {fr
+                  ? `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km bassin`
+                  : `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km feeder`}
+              </span>
+            )}
           </div>
         </>
       )}

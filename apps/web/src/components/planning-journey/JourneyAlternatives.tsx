@@ -12,10 +12,10 @@ import { displayNumber } from '../../lib/locale-format';
 import { planningLastDay } from '../../lib/agency-planning';
 import { formatMoney, parseAmount } from '../../lib/number-format';
 import { listPlanningDrafts } from '../../lib/planning-drafts-api';
-import { planningStudyBasis, STUDY_DAYPARTS } from './planningStudyBasis';
+import { planningStudyBasis } from './planningStudyBasis';
 import { audienceLabels } from './audienceLabels';
 import { findMarket } from '../../lib/markets';
-import { DEFAULT_MODEL_CONTROLS, type JourneyStudy } from './usePlanningStudy';
+import { DEFAULT_MODEL_CONTROLS, DEFAULT_STUDY_DAYPARTS, type JourneyStudy } from './usePlanningStudy';
 
 type Locale = 'en' | 'fr';
 function basis(draft: AgencyDraft) {
@@ -30,7 +30,7 @@ function basis(draft: AgencyDraft) {
     radiusKm: controls.radiusKm,
     timeZone: market?.timezone ?? '',
     flight: draft.window,
-    dayparts: draft.planning?.strategy.dayparts ?? STUDY_DAYPARTS,
+    dayparts: draft.planning?.strategy.dayparts ?? DEFAULT_STUDY_DAYPARTS,
     sampling: controls.sampling,
     target: draft.planning?.targetGroup.criteria ?? controls.target,
     secondaryTarget: draft.planning?.secondaryTargetGroup?.criteria,
@@ -81,6 +81,7 @@ export function JourneyAlternatives({
   orgId,
   locale,
   draft,
+  currentDraftId,
   currentName,
   study,
   savedVersion,
@@ -89,6 +90,7 @@ export function JourneyAlternatives({
   orgId: string;
   locale: Locale;
   draft: AgencyDraft;
+  currentDraftId?: string;
   currentName: string;
   study: JourneyStudy;
   savedVersion?: number;
@@ -133,7 +135,7 @@ export function JourneyAlternatives({
     void listPlanningDrafts(orgId, controller.signal).then(
       (result) => {
         if (!controller.signal.aborted) {
-          setItems(result.items);
+          setItems(result.items.filter((item) => item.id !== currentDraftId));
           setStatus('ready');
         }
       },

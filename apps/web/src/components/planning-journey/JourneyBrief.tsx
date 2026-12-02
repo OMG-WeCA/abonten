@@ -3,10 +3,12 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { Check, Upload, X } from 'lucide-react';
 import type {
+  BudgetSplitRecommendationRequest,
   PlanningBriefFieldsResult,
   PlanningCampaignFieldPatch,
   PlanningCampaignTargetPatch,
   PlanningJourneyContext,
+  PlanningObjective,
   PlanningSecGroup,
   PlanningTargetGroup,
 } from '@abonten/contracts/planning-study';
@@ -19,10 +21,11 @@ import {
   planningExclusiveEnd,
 } from '../../lib/agency-planning';
 import { planningInputSignature } from '../../lib/planning-work-session';
-import { findMarket, SUPPORTED_MARKETS } from '../../lib/markets';
+import { findMarket } from '../../lib/markets';
 import { AGE_BANDS, ageLabel } from './audienceLabels';
 import { STUDY_DAYPARTS } from './planningStudyBasis';
-import { DEFAULT_MODEL_CONTROLS } from './usePlanningStudy';
+import { DEFAULT_MODEL_CONTROLS, DEFAULT_STUDY_DAYPARTS } from './usePlanningStudy';
+import { LocationControl } from './LocationControl';
 
 const SEC: PlanningSecGroup[] = ['A', 'B', 'C1', 'C2', 'D', 'E'];
 const emptyTarget = (): PlanningTargetGroup => ({ description: '', rationale: '', criteria: {} });
@@ -48,6 +51,9 @@ function withPlanning(draft: AgencyDraft, planning: PlanningJourneyContext): Age
       minimumOpportunities: '4',
       ...draft.audiencePlan,
       ...(planning.strategy.objective ? { objective: planning.strategy.objective } : {}),
+      ...(planning.strategy.reachWeight !== undefined
+        ? { reachWeight: planning.strategy.reachWeight }
+        : {}),
       ...(planning.strategy.minimumOpportunities
         ? { minimumOpportunities: String(planning.strategy.minimumOpportunities) }
         : {}),
@@ -200,6 +206,7 @@ export function JourneyBrief({
   onMarket,
   minimumOpportunities,
   onMinimumOpportunities,
+  clusterFrontiers,
 }: {
   orgId: string;
   locale: 'en' | 'fr';
@@ -208,6 +215,7 @@ export function JourneyBrief({
   onMarket: (country: string) => void;
   minimumOpportunities: string;
   onMinimumOpportunities: (value: string) => void;
+  clusterFrontiers?: BudgetSplitRecommendationRequest['clusterFrontiers'];
 }) {
   const t = (en: string, fr: string) => (locale === 'fr' ? fr : en);
   const planning = context(draft);
@@ -369,7 +377,10 @@ export function JourneyBrief({
           <input
             value={group.description}
             maxLength={1000}
-            placeholder={t('Describe this audience', 'Décrivez cette cible')}
+            placeholder={t(
+              'Describe who you want to reach (e.g. urban commuters, young families…)',
+              'Décrivez votre cible (ex. navetteurs urbains, jeunes familles…)',
+            )}
             onChange={(e) => updateGroup(role, { ...group, description: e.target.value })}
           />
         </label>
@@ -458,169 +469,71 @@ export function JourneyBrief({
             ))}
           </div>
         </fieldset>
-        <details
-          className="journey-disclosure"
-          open={Boolean(
-            parent || target.unsupportedCriteria?.length || target.household?.economicDescription,
-          )}
-        >
-          <summary>{t('More criteria', 'Autres critères')}</summary>
-          <label className="journey-check">
-            <input
-              type="checkbox"
-              checked={Boolean(parent)}
-              onChange={(e) =>
-                set({
-                  household: {
-                    ...target.household,
-                    parentsOfSchoolChildren: e.target.checked ? {} : undefined,
-                  },
-                })
-              }
-            />
-            {t('Parents with schoolchildren', 'Parents d’enfants scolarisés')}
-          </label>
-          {parent && (
-            <div className="journey-parent-fields">
-              <div className="journey-audience-demographics">
-                {(['childAgeMin', 'childAgeMax'] as const).map((key, i) => (
-                  <label className="journey-field" key={key}>
-                    <span>{i === 0 ? t('Child age from', 'Âge minimum') : t('To', 'Maximum')}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={24}
-                      value={parent[key] ?? ''}
-                      aria-label={`${title} ${i === 0 ? t('child age from', 'âge minimum enfant') : t('child age to', 'âge maximum enfant')}`}
-                      onChange={(e) =>
-                        set({
-                          household: {
-                            ...target.household,
-                            parentsOfSchoolChildren: {
-                              ...parent,
-                              [key]: e.target.value === '' ? undefined : Number(e.target.value),
-                            },
-                          },
-                        })
-                      }
-                    />
-                  </label>
-                ))}
-              </div>
-              {(parent.childAgeMin === undefined ||
-                parent.childAgeMax === undefined ||
-                parent.childAgeMin < 0 ||
-                parent.childAgeMax > 24 ||
-                parent.childAgeMin > parent.childAgeMax) && (
-                <p className="text-error text-xs">
-                  {t('Choose a child age range from 0 to 24.', 'Choisissez un âge de 0 à 24 ans.')}
-                </p>
-              )}
-              <label className="journey-check">
-                <input
-                  type="checkbox"
-                  checked={Boolean(parent.schoolLocation)}
-                  onChange={(e) =>
-                    set({
-                      household: {
-                        ...target.household,
-                        parentsOfSchoolChildren: {
-                          ...parent,
-                          schoolLocation: e.target.checked ? { scope: 'study_area' } : undefined,
-                        },
-                      },
-                    })
-                  }
-                />
-                {t('Schools in target area', 'Écoles dans la zone ciblée')}
-              </label>
-            </div>
-          )}
-          <details
-            className="journey-disclosure"
-            open={Boolean(
-              target.unsupportedCriteria?.length || target.household?.economicDescription,
-            )}
-          >
-            <summary>{t('Additional requirements', 'Critères supplémentaires')}</summary>
-            <fieldset>
-              <legend className="journey-field-label">
-                {t('Travel purposes', 'Motifs de déplacement')}
-              </legend>
-              <div className="journey-tags">
-                {Object.entries({
-                  business: ['Work', 'Travail'],
-                  education: ['Education', 'Études'],
-                  shopping: ['Shopping', 'Achats'],
-                  food_and_drink: ['Food', 'Restauration'],
-                  healthcare: ['Healthcare', 'Santé'],
-                  transport: ['Transport', 'Transport'],
-                  leisure: ['Leisure', 'Loisirs'],
-                  tourism: ['Tourism', 'Tourisme'],
-                  religious: ['Worship', 'Culte'],
-                }).map(([value, labels]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={target.travelPurposes?.includes(value) ?? false}
-                    onClick={() =>
-                      set({
-                        travelPurposes: target.travelPurposes?.includes(value)
-                          ? target.travelPurposes.filter((v) => v !== value)
-                          : [...(target.travelPurposes ?? []), value],
-                      })
-                    }
-                  >
-                    {target.travelPurposes?.includes(value) && (
-                      <Check size={13} aria-hidden="true" />
-                    )}
-                    {labels[locale === 'fr' ? 1 : 0]}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
+        <fieldset>
+          <legend className="journey-field-label">
+            {t('Travel context', 'Motifs de déplacement')}
+          </legend>
+          <div className="journey-tags">
+            {Object.entries({
+              business: ['Work', 'Travail'],
+              shopping: ['Shopping', 'Achats'],
+              education: ['Education', 'Études'],
+              transport: ['Transport', 'Transport'],
+              food_and_drink: ['Dining', 'Restauration'],
+              healthcare: ['Healthcare', 'Santé'],
+              leisure: ['Leisure', 'Loisirs'],
+              tourism: ['Tourism', 'Tourisme'],
+              religious: ['Worship', 'Culte'],
+            }).map(([value, labels]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={target.travelPurposes?.includes(value) ?? false}
+                onClick={() =>
+                  set({
+                    travelPurposes: target.travelPurposes?.includes(value)
+                      ? target.travelPurposes.filter((v) => v !== value)
+                      : [...(target.travelPurposes ?? []), value],
+                  })
+                }
+              >
+                {target.travelPurposes?.includes(value) && (
+                  <Check size={13} aria-hidden="true" />
+                )}
+                {labels[locale === 'fr' ? 1 : 0]}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        {(target.locations?.length || parent || target.unsupportedCriteria?.length) ? (
+          <div className="journey-tags">
             {target.locations?.length ? (
-              <div className="journey-tags">
-                <span>
-                  {t('Resident zones', 'Zones de résidence')} {target.locations.join(', ')}
-                </span>
-                <button type="button" onClick={() => set({ locations: [] })}>
-                  {t('Use whole target area', 'Utiliser toute la zone')}
-                </button>
-              </div>
+              <button type="button" onClick={() => set({ locations: [] })}>
+                <X size={12} aria-hidden="true" />
+                {t('Resident zones:', 'Zones :')} {target.locations.join(', ')}
+              </button>
             ) : null}
-            <label className="journey-field">
-              <span>{t('Other requirements', 'Autres critères')}</span>
-              <textarea
-                rows={2}
-                maxLength={240}
-                value={(target.unsupportedCriteria ?? []).join('\n')}
-                onChange={(e) =>
-                  set({ unsupportedCriteria: e.target.value.trim() ? [e.target.value] : [] })
+            {parent ? (
+              <button
+                type="button"
+                onClick={() =>
+                  set({
+                    household: { ...target.household, parentsOfSchoolChildren: undefined },
+                  })
                 }
-              />
-            </label>
-            <label className="journey-field">
-              <span>{t('Purchasing profile', 'Profil d’achat')}</span>
-              <input
-                maxLength={500}
-                value={target.household?.economicDescription ?? ''}
-                onChange={(e) =>
-                  set({ household: { ...target.household, economicDescription: e.target.value } })
-                }
-              />
-            </label>
-            <label className="journey-field">
-              <span>{t('Planning reason', 'Raison du choix')}</span>
-              <textarea
-                rows={2}
-                value={group.rationale}
-                maxLength={2000}
-                onChange={(e) => updateGroup(role, { ...group, rationale: e.target.value })}
-              />
-            </label>
-          </details>
-        </details>
+              >
+                <X size={12} aria-hidden="true" />
+                {t('Legacy household filter', 'Filtre foyer hérité')}
+              </button>
+            ) : null}
+            {target.unsupportedCriteria?.length ? (
+              <button type="button" onClick={() => set({ unsupportedCriteria: [] })}>
+                <X size={12} aria-hidden="true" />
+                {target.unsupportedCriteria.join(' · ')}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </fieldset>
     );
   }
@@ -630,10 +543,14 @@ export function JourneyBrief({
       aria-label={t('Campaign setup', 'Configuration de campagne')}
     >
       <label className="journey-field journey-full">
-        <span>{t('Campaign description', 'Description de campagne')}</span>
+        <span>{t('Campaign brief & context', 'Brief et contexte de campagne')}</span>
         <textarea
           rows={2}
           maxLength={8002}
+          placeholder={t(
+            'Campaign goal, offer, key corridors, or audience context to guide planning and the assistant…',
+            'Objectif, offre, axes clés ou contexte de cible pour guider la planification et l’assistant…',
+          )}
           value={description}
           onChange={(e) => update({ brief: { summary: e.target.value } })}
         />
@@ -758,25 +675,84 @@ export function JourneyBrief({
           ))}
         </details>
       ) : null}
+      <div className="journey-field journey-full">
+        <span>{t('Campaign objective', 'Objectif de campagne')}</span>
+        <div className="objective-segmented" role="group" aria-label={t('Campaign objective', 'Objectif')}>
+          {(
+            [
+              ['reach', t('Reach (1+)', 'Portée (1+)'), t('Broadest unique audience', 'Audience unique max.')],
+              [
+                'reach_and_frequency',
+                t('Both (Reach & Freq)', 'Portée & Répétition'),
+                t('Balance 1+ breadth & N+ depth', 'Équilibre portée 1+ et N+'),
+              ],
+              [
+                'frequency',
+                t(`Frequency (${minimumOpportunities || 4}+)`, `Répétition (${minimumOpportunities || 4}+)`),
+                t('Concentrate repeat impact', 'Maximiser la répétition'),
+              ],
+            ] as const
+          ).map(([val, label, sub]) => {
+            const activeObj = draft.audiencePlan?.objective ?? 'reach';
+            const selected = activeObj === val;
+            return (
+              <button
+                key={val}
+                type="button"
+                aria-pressed={selected}
+                onClick={() =>
+                  update({
+                    strategy: {
+                      ...planning.strategy,
+                      objective: val as PlanningObjective,
+                      ...(val === 'reach_and_frequency'
+                        ? { reachWeight: draft.audiencePlan?.reachWeight ?? 0.5 }
+                        : {}),
+                    },
+                  })
+                }
+              >
+                <strong>{label}</strong>
+                <small>{sub}</small>
+              </button>
+            );
+          })}
+        </div>
+        {(draft.audiencePlan?.objective ?? 'reach') === 'reach_and_frequency' && (
+          <div className="balance-preset-row" role="group" aria-label={t('Reach vs frequency balance', 'Équilibre portée / répétition')}>
+            <span className="balance-preset-label">{t('Priority balance:', 'Priorité :')}</span>
+            {(
+              [
+                [0.7, t('Reach-led (70/30)', 'Portée (70/30)')],
+                [0.5, t('Balanced (50/50)', 'Équilibré (50/50)')],
+                [0.3, t('Frequency-led (30/70)', 'Répétition (30/70)')],
+              ] as const
+            ).map(([weight, label]) => {
+              const curWeight = draft.audiencePlan?.reachWeight ?? 0.5;
+              return (
+                <button
+                  key={weight}
+                  type="button"
+                  aria-pressed={Math.abs(curWeight - weight) < 0.05}
+                  onClick={() =>
+                    update({
+                      strategy: {
+                        ...planning.strategy,
+                        objective: 'reach_and_frequency',
+                        reachWeight: weight,
+                      },
+                    })
+                  }
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
       <label className="journey-field">
-        <span>{t('Objective', 'Objectif')}</span>
-        <select
-          value={draft.audiencePlan?.objective ?? 'reach'}
-          onChange={(e) =>
-            update({
-              strategy: {
-                ...planning.strategy,
-                objective: e.target.value === 'frequency' ? 'frequency' : 'reach',
-              },
-            })
-          }
-        >
-          <option value="reach">{t('Reach', 'Couverture')}</option>
-          <option value="frequency">{t('Frequency', 'Répétition')}</option>
-        </select>
-      </label>
-      <label className="journey-field">
-        <span>{t('Frequency goal', 'Objectif de répétition')}</span>
+        <span>{t('Frequency goal (N+)', 'Objectif de répétition (N+)')}</span>
         <input
           inputMode="numeric"
           value={minimumOpportunities}
@@ -785,7 +761,45 @@ export function JourneyBrief({
         />
       </label>
       <label className="journey-field">
-        <span>{t('Media budget', 'Budget média')}</span>
+        <span>{t('Study corridor radius', 'Rayon du corridor')}</span>
+        <select
+          value={draft.modelControls?.radiusKm ?? 6}
+          onChange={(e) => {
+            const radiusKm = Number(e.target.value);
+            const center =
+              draft.modelControls?.center ??
+              (findMarket(draft.country)
+                ? {
+                    longitude: findMarket(draft.country)!.center[0],
+                    latitude: findMarket(draft.country)!.center[1],
+                  }
+                : undefined);
+            onChange((v) =>
+              withPlanning(
+                {
+                  ...v,
+                  modelControls: { ...DEFAULT_MODEL_CONTROLS, ...v.modelControls, radiusKm },
+                },
+                {
+                  ...context(v),
+                  strategy: {
+                    ...context(v).strategy,
+                    geography: center ? { center, radiusKm } : undefined,
+                  },
+                },
+              ),
+            );
+          }}
+        >
+          {[2, 4, 6, 8, 10].map((n) => (
+            <option key={n} value={n}>
+              {n} km
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="journey-field">
+        <span>{t('Total media budget', 'Budget média total')}</span>
         <input
           inputMode="decimal"
           maxLength={40}
@@ -824,55 +838,38 @@ export function JourneyBrief({
           />
         </label>
       ))}
-      <label className="journey-field">
-        <span>{t('Market', 'Marché')}</span>
-        <select value={draft.country} onChange={(e) => onMarket(e.target.value)}>
-          <option value="">{t('Choose market', 'Choisir un marché')}</option>
-          {SUPPORTED_MARKETS.map((m) => (
-            <option key={m.code} value={m.code}>
-              {m.labels[locale]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="journey-field">
-        <span>{t('Target radius', 'Rayon ciblé')}</span>
-        <select
-          value={draft.modelControls?.radiusKm ?? 2}
-          onChange={(e) => {
-            const radiusKm = Number(e.target.value);
-            const center =
-              draft.modelControls?.center ??
-              (findMarket(draft.country)
-                ? {
-                    longitude: findMarket(draft.country)!.center[0],
-                    latitude: findMarket(draft.country)!.center[1],
-                  }
-                : undefined);
-            onChange((v) =>
-              withPlanning(
-                {
-                  ...v,
-                  modelControls: { ...DEFAULT_MODEL_CONTROLS, ...v.modelControls, radiusKm },
-                },
-                {
-                  ...context(v),
-                  strategy: {
-                    ...context(v).strategy,
-                    geography: center ? { center, radiusKm } : undefined,
-                  },
-                },
-              ),
-            );
-          }}
-        >
-          {[0.5, 1, 2, 3, 4, 5, 10].map((n) => (
-            <option key={n} value={n}>
-              {n} km
-            </option>
-          ))}
-        </select>
-      </label>
+      <LocationControl
+        orgId={orgId}
+        locale={locale}
+        locations={draft.targetLocations ?? []}
+        budget={draft.budget}
+        currency={draft.currency}
+        flight={draft.window}
+        objective={draft.audiencePlan?.objective ?? 'reach'}
+        reachWeight={draft.audiencePlan?.reachWeight}
+        minimumOpportunities={Math.max(1, Number(minimumOpportunities) || 4)}
+        budgetSplits={draft.budgetSplits ?? []}
+        clusterFrontiers={clusterFrontiers}
+        onChangeLocations={(nextLocations) => {
+          const primaryCountry = nextLocations[0]?.countryCode;
+          if (primaryCountry && primaryCountry !== draft.country) {
+            onMarket(primaryCountry);
+          }
+          onChange((current) => ({
+            ...current,
+            ...(primaryCountry ? { country: primaryCountry } : {}),
+            targetLocations: nextLocations,
+            modelControls: {
+              ...(current.modelControls ?? DEFAULT_MODEL_CONTROLS),
+              center: undefined,
+              studyId: undefined,
+            },
+          }));
+        }}
+        onChangeSplits={(nextSplits) => {
+          onChange((current) => ({ ...current, budgetSplits: nextSplits }));
+        }}
+      />
       <div className="journey-full journey-audience-grid" data-campaign-audiences>
         {audience('primary', planning.targetGroup)}
         {planning.secondaryTargetGroup ? (
@@ -887,11 +884,11 @@ export function JourneyBrief({
           </button>
         )}
       </div>
-      <details className="journey-full journey-disclosure">
-        <summary>{t('Campaign periods & strategy', 'Périodes et stratégie')}</summary>
+      <div className="journey-full space-y-2">
+        <span className="journey-field-label">{t('Active dayparts', 'Périodes actives')}</span>
         <div className="journey-tags">
           {STUDY_DAYPARTS.map((period) => {
-            const chosen = planning.strategy.dayparts ?? STUDY_DAYPARTS;
+            const chosen = planning.strategy.dayparts ?? DEFAULT_STUDY_DAYPARTS;
             const selected = chosen.some((p) => p.id === period.id);
             return (
               <button
@@ -913,34 +910,12 @@ export function JourneyBrief({
                 {selected && <Check size={13} />}
                 {locale === 'fr'
                   ? `${period.dayType === 'weekday' ? 'Semaine' : 'Week-end'} · ${period.localHour === 8 ? 'Matin' : period.localHour === 14 ? 'Après-midi' : period.localHour === 18 ? 'Soir' : 'Nuit'}`
-                  : period.label}
+                  : `${period.dayType === 'weekday' ? 'Weekday' : 'Weekend'} · ${period.localHour === 8 ? 'Morning' : period.localHour === 14 ? 'Afternoon' : period.localHour === 18 ? 'Evening' : 'Night'}`}
               </button>
             );
           })}
         </div>
-        <label className="journey-field">
-          <span>{t('Strategy', 'Stratégie')}</span>
-          <textarea
-            rows={2}
-            maxLength={2000}
-            value={planning.strategy.summary}
-            onChange={(e) =>
-              update({ strategy: { ...planning.strategy, summary: e.target.value } })
-            }
-          />
-        </label>
-        <label className="journey-field">
-          <span>{t('Reason', 'Raison')}</span>
-          <textarea
-            rows={2}
-            maxLength={2000}
-            value={planning.strategy.rationale}
-            onChange={(e) =>
-              update({ strategy: { ...planning.strategy, rationale: e.target.value } })
-            }
-          />
-        </label>
-      </details>
+      </div>
     </section>
   );
 }

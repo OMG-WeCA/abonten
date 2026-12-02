@@ -4,22 +4,23 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  ArrowLeftRight,
   Check,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
+  Compass,
   Home,
   Layers,
-  LogOut,
   Map as MapIcon,
-  MapPin,
+  MessageSquare,
+  Monitor,
   Moon,
+  Plus,
   Save,
   Search,
-  Settings2,
-  SlidersHorizontal,
   Sparkles,
-  MessageSquare,
   Sun,
+  X,
 } from 'lucide-react';
 import { AccountLoading, AccountRecovery } from '../account/WorkspaceFrame';
 import { useAuth, type OrganizationSummary } from '../auth/AuthProvider';
@@ -31,7 +32,6 @@ import { PlanningReplacementDialog } from '../agency/PlanningReplacementDialog';
 import { workspaceAccessState } from '../../lib/account-session-recovery';
 import { hasRecoverableTabWork } from '../../lib/agency-home';
 import {
-  draftFaceEligibility,
   MAX_DRAFT_FACES,
   summarizeDraftBudget,
   type AgencyDraftFace,
@@ -41,38 +41,37 @@ import {
   estimateFaceCost,
   planningCoordinate,
   planningDays,
-  planningLastDay,
-  planningExclusiveEnd,
 } from '../../lib/agency-planning';
-import { displayNumber } from '../../lib/locale-format';
-import { displayUiText } from '../../lib/display-ui-text';
-import { findMarket, marketLabel, SUPPORTED_MARKETS } from '../../lib/markets';
+import { findMarket, marketLabel } from '../../lib/markets';
 import { formatMoney, parseAmount } from '../../lib/number-format';
 import { confirmUnsavedNavigation, useUnsavedNavigation } from '../../lib/unsaved-navigation';
 import type { PlanningModelControls } from '@abonten/contracts/planning-draft';
-import type { SiteDetail, SiteFace } from '../../lib/sites-api';
+import type {
+  BudgetSplitRecommendationRequest,
+  PlanningLocationRef,
+  PlanningObjective,
+  PlanningStudyResult,
+} from '@abonten/contracts/planning-study';
+import type { AgencyMarketplaceFaceSummary, AgencyMarketplaceSite } from '../../lib/agency-api';
+import { siteThumbUrl, type SiteDetail, type SiteFace } from '../../lib/sites-api';
 import { prettyFormat } from '../sites/sites-ui';
+import type { JourneyFaceFacts, JourneyLocale } from './JourneyPanels';
 import {
-  BoardInventory,
-  JourneyPanel,
-  RateFacts,
-  SelectedBoard,
-  ShortlistFaces,
-  type JourneyFaceFacts,
-  type JourneyLocale,
-} from './JourneyPanels';
-import {
-  JourneyFaceEvidence,
-  JourneyModel,
   JourneyDayparts,
+  JourneyModel,
+  type CampaignRollupSummary,
   type JourneyDaypart,
+  type JourneyPoint,
   type JourneyRoute,
 } from './JourneyModel';
-import { DEFAULT_MODEL_CONTROLS, usePlanningStudy } from './usePlanningStudy';
+import { DEFAULT_MODEL_CONTROLS, DEFAULT_STUDY_DAYPARTS, usePlanningStudy } from './usePlanningStudy';
 import { STUDY_DAYPARTS } from './planningStudyBasis';
 import { JourneyAlternatives } from './JourneyAlternatives';
 import { JourneyBrief } from './JourneyBrief';
 import { JourneyAssistant } from './JourneyAssistant';
+import { CampaignBriefBar } from './CampaignBriefBar';
+import { BoardInspector } from './BoardInspector';
+import { PlanCart } from './PlanCart';
 import { useJourneyDraft } from './useJourneyDraft';
 import { useJourneyBoardFacts, useJourneyInventory } from './useJourneyInventory';
 import './planning-journey.css';
@@ -84,26 +83,115 @@ interface JourneyIntent {
   focus: string | null;
 }
 
-type View = 'map' | 'boards' | 'face' | 'compare' | 'review';
-const FORMATS = [
-  'static',
-  'digital_led',
-  '3d',
-  'tri_vision',
-  'mural',
-  'transit',
-  'street_furniture',
-];
-const DEFAULT_AUDIENCE = {
-  objective: 'reach' as const,
+type RailTab = 'inventory' | 'models' | 'plan';
+type CatalogFilter = 'partner' | 'all' | 'demo' | 'research';
+
+const DEFAULT_AUDIENCE: {
+  objective: PlanningObjective;
+  reachWeight?: number;
+  targetAudience: string;
+  minimumOpportunities: string;
+} = {
+  objective: 'reach',
   targetAudience: '',
   minimumOpportunities: '4',
 };
 
-function coordinates(site?: { latitude: unknown; longitude: unknown } | null) {
+function coordinates(site?: { latitude: unknown; longitude: unknown } | null): JourneyPoint | null {
   const latitude = planningCoordinate(site?.latitude, 'latitude');
   const longitude = planningCoordinate(site?.longitude, 'longitude');
   return latitude !== null && longitude !== null ? { latitude, longitude } : null;
+}
+
+function studyOuterRadiusKm(radiusKm: number): number {
+  if (!Number.isFinite(radiusKm) || radiusKm <= 0) return 0;
+  if (radiusKm < 2) return (radiusKm * 5) / 3;
+  return Math.min(18, Math.round(radiusKm * 2.5 * 10) / 10);
+}
+
+function insideLocalCorridor(point: JourneyPoint, center: JourneyPoint, radiusKm: number): boolean {
+  return distanceKm(point, center) <= radiusKm;
+}
+
+function insideCatchment(point: JourneyPoint, center: JourneyPoint, radiusKm: number): boolean {
+  return distanceKm(point, center) <= studyOuterRadiusKm(radiusKm);
+}
+
+function distanceKm(a: JourneyPoint, b: JourneyPoint): number {
+  const dLat = (a.latitude - b.latitude) * 111.195;
+  const dLng = (a.longitude - b.longitude) * 111.195 * Math.cos((((a.latitude + b.latitude) / 2) * Math.PI) / 180);
+  return Math.hypot(dLat, dLng);
+}
+
+/** Pick the densest partner-board cluster (by face count) so default studies center on real inventory. */
+function computeDefaultCenter(boards: AgencyMarketplaceSite[]): JourneyPoint | null {
+  const partnerBoards = boards
+    .filter((b) => !b.isDemo && !b.isResearchReference)
+    .map((b) => ({ pt: coordinates(b), faces: Number(b.faceCount) || b.faces?.length || 1 }))
+    .filter((item): item is { pt: JourneyPoint; faces: number } => item.pt !== null);
+  const pool = partnerBoards.length
+    ? partnerBoards
+    : boards
+        .map((b) => ({ pt: coordinates(b), faces: Number(b.faceCount) || b.faces?.length || 1 }))
+        .filter((item): item is { pt: JourneyPoint; faces: number } => item.pt !== null);
+  if (!pool.length) return null;
+  let bestCluster = [pool[0]];
+  let bestScore = pool[0].faces;
+  for (const anchor of pool) {
+    const cluster = pool.filter((item) => distanceKm(anchor.pt, item.pt) <= 8);
+    const score = cluster.reduce((sum, item) => sum + item.faces, 0);
+    if (score > bestScore) {
+      bestCluster = cluster;
+      bestScore = score;
+    }
+  }
+  return {
+    latitude: bestCluster.reduce((s, item) => s + item.pt.latitude, 0) / bestCluster.length,
+    longitude: bestCluster.reduce((s, item) => s + item.pt.longitude, 0) / bestCluster.length,
+  };
+}
+
+function computeCorridorPresets(boards: AgencyMarketplaceSite[]): { label: string; center: JourneyPoint }[] {
+  const partnerBoards = boards.filter((b) => !b.isDemo && !b.isResearchReference);
+  const clusters: { names: string[]; points: JourneyPoint[] }[] = [];
+  for (const b of partnerBoards) {
+    const pt = coordinates(b);
+    if (!pt) continue;
+    const existing = clusters.find((c) => distanceKm(c.points[0], pt) <= 7);
+    if (existing) {
+      existing.names.push(b.name.split(' ')[0]);
+      existing.points.push(pt);
+    } else {
+      clusters.push({ names: [b.name.split(' ')[0]], points: [pt] });
+    }
+  }
+  if (clusters.length < 2) return [];
+  return clusters.slice(0, 3).map((c) => ({
+    label: [...new Set(c.names)].slice(0, 2).join(' / '),
+    center: {
+      latitude: c.points.reduce((s, p) => s + p.latitude, 0) / c.points.length,
+      longitude: c.points.reduce((s, p) => s + p.longitude, 0) / c.points.length,
+    },
+  }));
+}
+
+function startingRateText(
+  board: AgencyMarketplaceSite,
+  locale: JourneyLocale,
+  t: (en: string, fr: string) => string,
+  flightDays: number | null,
+): string {
+  const rate = board.startingRate;
+  if (!rate?.currency) return t('Rate on request', 'Tarif sur demande');
+  if (flightDays && flightDays < 30 && rate.perDay && rate.perDay > 0)
+    return `${formatMoney(rate.perDay, rate.currency, locale)} / ${t('day', 'jour')}`;
+  if (rate.perMonth && rate.perMonth > 0)
+    return `${formatMoney(rate.perMonth, rate.currency, locale)} / ${t('mo', 'mois')}`;
+  if (rate.perWeek && rate.perWeek > 0)
+    return `${formatMoney(rate.perWeek, rate.currency, locale)} / ${t('wk', 'sem.')}`;
+  if (rate.perDay && rate.perDay > 0)
+    return `${formatMoney(rate.perDay, rate.currency, locale)} / ${t('day', 'jour')}`;
+  return t('Rate on request', 'Tarif sur demande');
 }
 
 function JourneyGate({ children }: { children: ReactNode }) {
@@ -184,6 +272,7 @@ function Workspace({
   const t = (en: string, fr: string) => (locale === 'fr' ? fr : en);
   const orgId = org.organizationId;
   const canPlan = auth.capabilities.includes('CAMPAIGN_CREATE');
+
   const work = useJourneyDraft({
     orgId,
     userId,
@@ -193,25 +282,18 @@ function Workspace({
     newPlan: intent.newPlan,
   });
   const { draft, setDraft } = work;
-  const [view, setView] = useState<View>(
-    intent.view === 'inventory'
-      ? 'boards'
-      : intent.view === 'compare'
-        ? 'compare'
-        : intent.view === 'review'
-          ? 'review'
-          : 'map',
+
+  const [railTab, setRailTab] = useState<RailTab>(
+    intent.view === 'review' ? 'plan' : intent.view === 'models' ? 'models' : 'inventory',
   );
-  const stageRef = useRef<HTMLElement>(null);
-  const [reviewFocus, setReviewFocus] = useState(0);
-  const [assistant, setAssistant] = useState(
-    intent.newPlan || intent.focus === 'budget' || intent.view === 'shortlist',
+  const [catalog, setCatalog] = useState<CatalogFilter>('partner');
+  const [briefOpen, setBriefOpen] = useState(
+    intent.newPlan || intent.focus === 'budget' || intent.focus === 'flight',
   );
+  const [compareOpen, setCompareOpen] = useState(intent.view === 'compare');
   const [chatOpen, setChatOpen] = useState(intent.view === 'assistant');
-  const [campaignFocus, setCampaignFocus] = useState(0);
-  const [filters, setFilters] = useState(intent.focus === 'flight');
-  const [selection, setSelection] = useState<{ siteId: string; faceId?: string } | null>(null);
-  const [studySiteId, setStudySiteId] = useState<string | null>(null);
+  const [mobilePane, setMobilePane] = useState<'rail' | 'map'>('rail');
+  const [inspectedSiteId, setInspectedSiteId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [focusVersion, setFocusVersion] = useState(0);
   const [savingDialog, setSavingDialog] = useState(false);
@@ -219,23 +301,60 @@ function Workspace({
   const [saveAsNew, setSaveAsNew] = useState(false);
   const [actionError, setActionError] = useState('');
   const [switching, setSwitching] = useState(false);
-  const [priceChoices, setPriceChoices] = useState<Record<string, string>>({});
   const [thresholdEdit, setThresholdEdit] = useState<string | null>(null);
-  const country = findMarket(draft.country)?.code ?? draft.country;
+  const [activeLocationId, setActiveLocationId] = useState<string | null>(null);
+  const [locationStudies, setLocationStudies] = useState<
+    Record<string, { loc: PlanningLocationRef; radiusKm: number; result: PlanningStudyResult }>
+  >({});
+  const stageRef = useRef<HTMLElement>(null);
+
+  const targetLocations = draft.targetLocations ?? [];
+  const activeLocation = useMemo(
+    () =>
+      targetLocations.find((l) => l.id === activeLocationId) ?? targetLocations[0] ?? null,
+    [targetLocations, activeLocationId],
+  );
+  const targetLocationIds = useMemo(() => targetLocations.map((l) => l.id), [targetLocations]);
+  const country =
+    findMarket(activeLocation?.countryCode ?? draft.country)?.code ?? draft.country;
   const market = findMarket(country);
-  const inventory = useJourneyInventory(orgId, country, draft.query, draft.format, page);
+
+  // Always load all boards across all selected locations (or default country) for map + candidate resolution.
+  const allMarketInventory = useJourneyInventory(
+    orgId,
+    country,
+    draft.query,
+    draft.format,
+    1,
+    'all',
+    targetLocationIds.length ? targetLocationIds : undefined,
+    250,
+  );
+  const filteredInventory = useJourneyInventory(
+    orgId,
+    country,
+    draft.query,
+    draft.format,
+    page,
+    catalog,
+    targetLocationIds.length ? targetLocationIds : undefined,
+  );
+
   const facts = useJourneyBoardFacts(
     orgId,
-    [...(selection ? [selection.siteId] : []), ...draft.faces.map((face) => face.siteId)],
+    [...(inspectedSiteId ? [inspectedSiteId] : []), ...draft.faces.map((f) => f.siteId)],
     draft.window,
   );
-  const site = selection ? facts.details[selection.siteId]?.value : undefined;
-  const studySite = studySiteId ? facts.details[studySiteId]?.value : undefined;
-  const analysis = Boolean(studySiteId && selection?.siteId === studySiteId);
-  const face =
-    site?.faces.find((item) => item.id === selection?.faceId) ??
-    site?.faces.find((item) => item.bookable) ??
-    site?.faces[0];
+
+  const inspectedSite = inspectedSiteId ? facts.details[inspectedSiteId]?.value : undefined;
+  const inspectedStatus = inspectedSiteId
+    ? facts.details[inspectedSiteId]?.error
+      ? 'error'
+      : inspectedSite
+        ? 'ready'
+        : 'loading'
+    : 'loading';
+
   const flightDays = planningDays(draft.window);
   const audience = draft.audiencePlan ?? DEFAULT_AUDIENCE;
   const threshold = thresholdEdit ?? audience.minimumOpportunities;
@@ -249,6 +368,7 @@ function Workspace({
         : currencies[0])
     );
   }
+
   function factsFor(ref: AgencyDraftFace): JourneyFaceFacts {
     const detail = facts.details[ref.siteId]?.value;
     const item = detail?.faces.find((candidate) => candidate.id === ref.faceId);
@@ -273,24 +393,8 @@ function Workspace({
       availabilityFailed: facts.availabilityFailed(ref.siteId),
     };
   }
+
   const shortlist = draft.faces.map(factsFor);
-  const digitalRefs = shortlist
-    .filter((item) => item.site?.format === 'digital_led' && item.face?.spotsPerLoop)
-    .map((item) => item.ref.faceId)
-    .join(',');
-  const selectedRef = face ? draft.faces.find((ref) => ref.faceId === face.id) : undefined;
-  const selectedFacts =
-    site && face
-      ? factsFor({
-          siteId: site.id,
-          faceId: face.id,
-          pricingCurrency: priceChoices[face.id] ?? selectedRef?.pricingCurrency,
-        })
-      : undefined;
-  const selectedAvailability = selectedFacts?.availability ?? { status: 'unknown' };
-  const eligibility = site
-    ? draftFaceEligibility(site, face, draft.window, selectedAvailability)
-    : null;
   const budgetAmount = parseAmount(draft.budget);
   const validBudget = budgetAmount !== null && budgetAmount > 0 && budgetAmount <= 1e12;
   const budgetSummary = summarizeDraftBudget(
@@ -302,86 +406,185 @@ function Workspace({
     ),
     validBudget ? { amount: budgetAmount, currency: draft.currency } : undefined,
   );
-  const totals = Object.entries(budgetSummary.totals).map(([currency, total]) =>
-    formatMoney(total, currency, locale),
-  );
-  const fullyChecked =
-    budgetSummary.selectedCount > 0 &&
-    budgetSummary.unpricedCount === 0 &&
-    budgetSummary.uncheckedCount === 0;
+
   const modelControls = draft.modelControls ?? DEFAULT_MODEL_CONTROLS;
-  const includedPeriods = (draft.planning?.strategy.dayparts ?? STUDY_DAYPARTS).map(
-    (period) => period.id,
+  const defaultCenter = useMemo(() => {
+    // When a specific multi-location focus is selected, center strictly on partner boards inside that location (or its centroid).
+    if (activeLocation) {
+      const exactAdmin =
+        activeLocation.kind === 'adm2'
+          ? allMarketInventory.boards.filter(
+              (b) =>
+                b.admin2Name &&
+                b.admin2Name.toLowerCase() === activeLocation.name.toLowerCase(),
+            )
+          : activeLocation.kind === 'adm1'
+            ? allMarketInventory.boards.filter(
+                (b) =>
+                  b.admin1Name &&
+                  b.admin1Name.toLowerCase() === activeLocation.name.toLowerCase(),
+              )
+            : [];
+      if (exactAdmin.length > 0) {
+        return computeDefaultCenter(exactAdmin) ?? activeLocation.center;
+      }
+      const pad = activeLocation.kind === 'adm2' ? 0.008 : 0.04;
+      const nearby = allMarketInventory.boards.filter((b) => {
+        const pt = coordinates(b);
+        if (!pt) return false;
+        if (activeLocation.bbox) {
+          const [w, s, e, n] = activeLocation.bbox;
+          return (
+            pt.longitude >= w - pad &&
+            pt.longitude <= e + pad &&
+            pt.latitude >= s - pad &&
+            pt.latitude <= n + pad
+          );
+        }
+        return distanceKm(pt, activeLocation.center) <= (activeLocation.kind === 'adm2' ? 8 : 35);
+      });
+      return computeDefaultCenter(nearby) ?? activeLocation.center;
+    }
+    return (
+      computeDefaultCenter(allMarketInventory.boards) ??
+      (market ? { latitude: market.center[1], longitude: market.center[0] } : null)
+    );
+  }, [allMarketInventory.boards, market, activeLocation]);
+  const activeCenter = modelControls.center ?? defaultCenter;
+  const corridorPresets = useMemo(
+    () => computeCorridorPresets(allMarketInventory.boards),
+    [allMarketInventory.boards],
   );
-  const savedDaypart = modelControls.daypart ?? 'weekday_morning';
-  const daypart = includedPeriods.includes(savedDaypart)
-    ? savedDaypart
-    : ((STUDY_DAYPARTS.find((period) => includedPeriods.includes(period.id))?.id as
-        JourneyDaypart | undefined) ?? savedDaypart);
-  function setDaypart(value: JourneyDaypart) {
-    setDraft((current) => ({
-      ...current,
-      modelControls: { ...(current.modelControls ?? DEFAULT_MODEL_CONTROLS), daypart: value },
-    }));
-  }
-  const allCandidates = [
-    ...new Map(
-      [
-        ...draft.faces,
-        ...Object.values(facts.details).flatMap(({ value }) => {
-          if (!value || findMarket(value.country)?.code !== country) return [];
-          const point = coordinates(value);
-          const center =
-            modelControls.center ??
-            (market ? { latitude: market.center[1], longitude: market.center[0] } : null);
-          if (
-            !point ||
-            !center ||
-            Math.abs(point.latitude - center.latitude) * 111.195 >
-              (modelControls.radiusKm * 5) / 3 ||
-            Math.abs(point.longitude - center.longitude) *
-              111.195 *
-              Math.cos((point.latitude * Math.PI) / 180) >
-              (modelControls.radiusKm * 5) / 3
-          )
-            return [];
-          return value.faces
-            .filter((face) => face.bookable)
-            .map((face) => ({ siteId: value.id, faceId: face.id }));
-        }),
-      ].map((face) => [face.faceId, { siteId: face.siteId, faceId: face.faceId }]),
-    ).values(),
-  ];
-  const candidates = allCandidates.slice(0, MAX_DRAFT_FACES);
-  const allocationScope = JSON.stringify([
-    candidates.map((face) => face.faceId).sort(),
-    digitalRefs,
-  ]);
+
+  // Resolve active location's optional split cap if user configured per-location budget splits.
+  const activeLocationBudget = useMemo(() => {
+    if (!activeLocation || !validBudget || !draft.budgetSplits?.length) return null;
+    const split = draft.budgetSplits.find((s) => s.locationId === activeLocation.id);
+    if (!split || split.mode === 'auto' || typeof split.value !== 'number') return null;
+    return split.mode === 'percent' ? (budgetAmount! * split.value) / 100 : split.value;
+  }, [activeLocation, validBudget, budgetAmount, draft.budgetSplits]);
+
+  // Build candidate faces from ALL authorized in-corridor marketplace boards + shortlisted faces,
+  // strictly filtered to (radiusKm * 5)/3 so out-of-corridor cart faces NEVER cause HTTP 400!
+  const { candidates, omittedCandidates, profiledCandidateCount, inCorridorFaceIds } = useMemo(() => {
+    if (!activeCenter) {
+      return {
+        candidates: [] as { siteId: string; faceId: string }[],
+        omittedCandidates: 0,
+        profiledCandidateCount: 0,
+        inCorridorFaceIds: new Set<string>(),
+      };
+    }
+    const radius = modelControls.radiusKm;
+    const seen = new Map<
+      string,
+      { siteId: string; faceId: string; profiled: boolean; shortlisted: boolean; distKm: number }
+    >();
+
+    const sitePointMap = new Map<string, JourneyPoint>();
+    for (const b of allMarketInventory.boards) {
+      const pt = coordinates(b);
+      if (pt) sitePointMap.set(b.id, pt);
+    }
+    for (const entry of Object.values(facts.details)) {
+      if (entry.value) {
+        const pt = coordinates(entry.value);
+        if (pt) sitePointMap.set(entry.value.id, pt);
+      }
+    }
+
+    // 1. Shortlisted faces inside corridor go first.
+    for (const ref of draft.faces) {
+      const pt = sitePointMap.get(ref.siteId);
+      if (!pt || !insideCatchment(pt, activeCenter, radius)) continue;
+      const detail = facts.details[ref.siteId]?.value;
+      const detailFace = detail?.faces.find((f) => f.id === ref.faceId);
+      const marketBoard = allMarketInventory.boards.find((b) => b.id === ref.siteId);
+      const marketFace = marketBoard?.faces?.find((f) => f.id === ref.faceId);
+      seen.set(ref.faceId, {
+        siteId: ref.siteId,
+        faceId: ref.faceId,
+        profiled: Boolean(detailFace?.planningProfile || marketFace?.hasPlanningProfile),
+        shortlisted: true,
+        distKm: distanceKm(pt, activeCenter),
+      });
+    }
+
+    // 2. Authorized partner boards inside the local study radius (so ACS optimizes strictly
+    // across the active location's corridor while ADTM pulls commuters from the wider feeder ring!).
+    for (const board of allMarketInventory.boards) {
+      if (board.isDemo || board.isResearchReference) continue;
+      const pt = coordinates(board);
+      if (!pt || !insideLocalCorridor(pt, activeCenter, radius)) continue;
+      const distKm = distanceKm(pt, activeCenter);
+      for (const f of board.faces ?? []) {
+        if (!f.bookable || seen.has(f.id)) continue;
+        seen.set(f.id, {
+          siteId: board.id,
+          faceId: f.id,
+          profiled: f.hasPlanningProfile,
+          shortlisted: false,
+          distKm,
+        });
+      }
+    }
+
+    const list = [...seen.values()].sort((a, b) => {
+      if (a.shortlisted !== b.shortlisted) return a.shortlisted ? -1 : 1;
+      if (a.profiled !== b.profiled) return a.profiled ? -1 : 1;
+      return a.distKm - b.distKm;
+    });
+    const capped = list.slice(0, MAX_DRAFT_FACES);
+    return {
+      candidates: capped.map(({ siteId, faceId }) => ({ siteId, faceId })),
+      omittedCandidates: Math.max(0, list.length - capped.length),
+      profiledCandidateCount: capped.filter((c) => c.profiled).length,
+      inCorridorFaceIds: new Set(capped.map((c) => c.faceId)),
+    };
+  }, [allMarketInventory.boards, facts.details, draft.faces, activeCenter, modelControls.radiusKm]);
+
+  const outOfCorridorCount = draft.faces.filter((f) => !inCorridorFaceIds.has(f.faceId)).length;
+
+  // Ensure every digital candidate face has an explicit default 1 spot/loop allocation so LED boards score cleanly!
+  const digitalCandidateIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const board of allMarketInventory.boards) {
+      if (board.format !== 'digital_led') continue;
+      for (const f of board.faces ?? []) {
+        if (f.spotsPerLoop && inCorridorFaceIds.has(f.id)) ids.push(f.id);
+      }
+    }
+    return ids.sort().join(',');
+  }, [allMarketInventory.boards, inCorridorFaceIds]);
+
   useEffect(() => {
-    const ids = new Set(candidates.map((face) => face.faceId));
-    const digitalIds = digitalRefs ? digitalRefs.split(',') : [];
+    const digitalIds = digitalCandidateIds ? digitalCandidateIds.split(',') : [];
+    if (!digitalIds.length) return;
     setDraft((current) => {
       const controls = current.modelControls ?? DEFAULT_MODEL_CONTROLS;
       const existing = controls.digitalAllocations ?? [];
-      const retained = existing.filter((row) => ids.has(row.faceId));
-      const missing = digitalIds.filter((faceId) => !retained.some((row) => row.faceId === faceId));
-      if (retained.length === existing.length && !missing.length) return current;
+      const missing = digitalIds.filter((faceId) => !existing.some((row) => row.faceId === faceId));
+      if (!missing.length) return current;
       return {
         ...current,
         modelControls: {
           ...controls,
           digitalAllocations: [
-            ...retained,
+            ...existing,
             ...missing.map((faceId) => ({ faceId, advertiserSpotsPerLoop: 1 })),
           ],
         },
       };
     });
-  }, [allocationScope]);
+  }, [digitalCandidateIds]);
+
   const study = usePlanningStudy({
     orgId,
     draft,
     candidates,
+    defaultCenter,
+    countryCodeOverride: activeLocation?.countryCode ?? null,
+    budgetOverride: activeLocationBudget,
     minimumOpportunities: threshold,
     onStudyId: (studyId) => {
       setDraft((current) => ({
@@ -390,19 +593,151 @@ function Workspace({
       }));
     },
   });
+
+  // Retain completed study results per target location for multi-location disjoint roll-up & post-study split optimization.
+  useEffect(() => {
+    if (!activeLocation || !study.result) return;
+    setLocationStudies((prev) => ({
+      ...prev,
+      [activeLocation.id]: {
+        loc: activeLocation,
+        radiusKm: modelControls.radiusKm,
+        result: study.result!,
+      },
+    }));
+  }, [activeLocation, study.result, modelControls.radiusKm]);
+
+  const completedLocationIds = useMemo(
+    () => new Set(Object.keys(locationStudies)),
+    [locationStudies],
+  );
+
+  // Compute Campaign Roll-up strictly across spatially disjoint catchments (outer 5r/3 envelopes do not intersect).
+  const { campaignRollup, clusterFrontiers } = useMemo(() => {
+    const entries = targetLocations
+      .map((loc) => locationStudies[loc.id])
+      .filter((e): e is NonNullable<typeof e> => Boolean(e));
+    if (entries.length < 2) {
+      return {
+        campaignRollup: null as CampaignRollupSummary | null,
+        clusterFrontiers: undefined as BudgetSplitRecommendationRequest['clusterFrontiers'],
+      };
+    }
+    const overlappingPairs: [string, string][] = [];
+    const disjoint: typeof entries = [];
+    for (const entry of entries) {
+      let overlaps = false;
+      for (const kept of disjoint) {
+        const minSepKm = studyOuterRadiusKm(entry.radiusKm) + studyOuterRadiusKm(kept.radiusKm);
+        if (distanceKm(entry.loc.center, kept.loc.center) < minSepKm) {
+          overlappingPairs.push([kept.loc.name, entry.loc.name]);
+          overlaps = true;
+          break;
+        }
+      }
+      if (!overlaps) disjoint.push(entry);
+    }
+
+    const combinedBins = new Map<number, number>();
+    let totalPop = 0;
+    let totalOts = 0;
+    let totalR1 = 0;
+    let totalRN = 0;
+    const nVal = Math.max(1, Number(threshold) || 4);
+
+    for (const entry of disjoint) {
+      const base =
+        entry.result.audience.status !== 'unavailable'
+          ? entry.result.audience.scenarios.find((s) => s.id === 'base')
+          : undefined;
+      if (!base) continue;
+      totalPop += base.population;
+      totalOts += base.modeledOtsImpressions;
+      for (const bin of base.distribution) {
+        combinedBins.set(bin.opportunities, (combinedBins.get(bin.opportunities) ?? 0) + bin.people);
+        if (bin.opportunities >= 1) totalR1 += bin.people;
+        if (bin.opportunities >= nVal) totalRN += bin.people;
+      }
+    }
+
+    const frontiers: NonNullable<BudgetSplitRecommendationRequest['clusterFrontiers']> = disjoint
+      .filter((e) => (e.result.composite.frontier?.length ?? 0) > 0)
+      .map((e) => ({
+        locationIds: [e.loc.id],
+        frontier: e.result.composite.frontier!,
+      }));
+
+    return {
+      campaignRollup: {
+        locationCount: disjoint.length,
+        disjointLocationNames: disjoint.map((e) => e.loc.name),
+        overlappingPairs,
+        totalPopulation: totalPop,
+        reach1Plus: totalR1,
+        reachNPlus: totalRN,
+        modeledOts: totalOts,
+        averageFrequency: totalR1 > 0 ? totalOts / totalR1 : null,
+        combinedDistribution: [...combinedBins.entries()]
+          .map(([opportunities, people]) => ({ opportunities, people }))
+          .sort((a, b) => a.opportunities - b.opportunities),
+      },
+      clusterFrontiers: frontiers.length >= 2 ? frontiers : undefined,
+    };
+  }, [targetLocations, locationStudies, threshold]);
+
+  const includedPeriods = (draft.planning?.strategy.dayparts ?? DEFAULT_STUDY_DAYPARTS).map(
+    (period) => period.id,
+  );
+  const savedDaypart = modelControls.daypart ?? 'weekday_morning';
+  const daypart = includedPeriods.includes(savedDaypart)
+    ? savedDaypart
+    : ((STUDY_DAYPARTS.find((period) => includedPeriods.includes(period.id))?.id as
+        | JourneyDaypart
+        | undefined) ?? savedDaypart);
+
+  function setDaypart(value: JourneyDaypart) {
+    setDraft((current) => ({
+      ...current,
+      modelControls: { ...(current.modelControls ?? DEFAULT_MODEL_CONTROLS), daypart: value },
+    }));
+  }
+
   const routes = useMemo<JourneyRoute[]>(() => {
-    const records = study.result?.routes.filter((route) => route.daypartId === daypart) ?? [];
-    const total = records.reduce((sum, route) => sum + route.demandWeight, 0);
+    const allRoutes = study.result?.routes ?? [];
+    if (!allRoutes.length) return [];
+    // Use one consistent weight scale across all dayparts so peak vs off-peak volume
+    // differences and directional reversals stay truthful when switching Morning / Afternoon / Evening.
+    const daypartTotals = new Map<string, number>();
+    for (const route of allRoutes) {
+      daypartTotals.set(
+        route.daypartId,
+        (daypartTotals.get(route.daypartId) ?? 0) + Math.max(0, route.demandWeight),
+      );
+    }
+    const peakDaypartTotal = Math.max(1e-9, ...daypartTotals.values());
+    const records = allRoutes.filter((route) => route.daypartId === daypart);
     return records.map((route) => ({
       id: route.id,
       points: route.points,
-      weightShare: total ? route.demandWeight / total : 0,
+      weightShare: route.demandWeight / peakDaypartTotal,
     }));
   }, [study.result?.routes, daypart]);
+
+  const recommendedFaceIds = useMemo(
+    () => new Set(study.result?.composite.selectedFaceIds ?? []),
+    [study.result?.composite.selectedFaceIds],
+  );
+  const recommendedSiteIds = useMemo(() => {
+    if (!study.result) return [];
+    const ids = new Set<string>();
+    for (const faceId of study.result.composite.selectedFaceIds) {
+      const f = study.result.faces.find((x) => x.faceId === faceId);
+      if (f) ids.add(f.siteId);
+    }
+    return [...ids];
+  }, [study.result]);
+
   function setModelControls(next: PlanningModelControls) {
-    const center =
-      next.center ??
-      (market ? { latitude: market.center[1], longitude: market.center[0] } : undefined);
     setDraft((current) => ({
       ...current,
       modelControls: next,
@@ -413,39 +748,198 @@ function Workspace({
               targetGroup: { ...current.planning.targetGroup, criteria: next.target },
               strategy: {
                 ...current.planning.strategy,
-                geography: center ? { center, radiusKm: next.radiusKm } : undefined,
+                geography: next.center ? { center: next.center, radiusKm: next.radiusKm } : undefined,
               },
             },
           }
         : {}),
     }));
   }
-  function analyzeBoard() {
-    if (!selection || !canPlan) return;
-    setStudySiteId(selection.siteId);
-    if (!draft.planning && !modelControls.center && site && !study.job) {
-      const center = coordinates(site);
-      if (center) setModelControls({ ...modelControls, center });
-    }
-  }
+
   function applyRecommendation(ids: string[]) {
     const records = study.result?.faces.filter((face) => ids.includes(face.faceId)) ?? [];
-    setDraft((current) => ({
-      ...current,
-      faces: records.map((face) => ({
+    setDraft((current) => {
+      // Preserve faces selected in other target locations/corridors; only replace faces belonging to the active corridor.
+      const otherCorridorFaces = current.faces.filter((f) => !inCorridorFaceIds.has(f.faceId));
+      const added = records.map((face) => ({
         siteId: face.siteId,
         faceId: face.faceId,
         pricingCurrency: face.currency,
-      })),
+      }));
+      return {
+        ...current,
+        faces: [...otherCorridorFaces, ...added],
+      };
+    });
+  }
+
+  function toggleFaceQuick(board: AgencyMarketplaceSite, face: AgencyMarketplaceFaceSummary) {
+    if (!canPlan) return;
+    const exists = draft.faces.some((f) => f.faceId === face.id);
+    if (exists) {
+      setDraft((current) => ({
+        ...current,
+        faces: current.faces.filter((f) => f.faceId !== face.id),
+      }));
+      return;
+    }
+    if (!face.bookable || draft.faces.length >= MAX_DRAFT_FACES) return;
+    setDraft((current) => ({
+      ...current,
+      faces: [
+        ...current.faces,
+        {
+          siteId: board.id,
+          faceId: face.id,
+          pricingCurrency: board.startingRate?.currency ?? current.currency,
+        },
+      ],
     }));
   }
+
+  function toggleInspectorFace(site: SiteDetail, face: SiteFace, pricingCurrency: string) {
+    if (!canPlan) return;
+    const exists = draft.faces.some((f) => f.faceId === face.id);
+    if (exists) {
+      setDraft((current) => ({
+        ...current,
+        faces: current.faces.filter((f) => f.faceId !== face.id),
+      }));
+      return;
+    }
+    if (!face.bookable || draft.faces.length >= MAX_DRAFT_FACES) return;
+    setDraft((current) => ({
+      ...current,
+      faces: [...current.faces, { siteId: site.id, faceId: face.id, pricingCurrency }],
+    }));
+  }
+
+  function updateDigitalSpots(faceId: string, spots: number) {
+    setModelControls({
+      ...modelControls,
+      digitalAllocations: [
+        ...(modelControls.digitalAllocations ?? []).filter((row) => row.faceId !== faceId),
+        { faceId, advertiserSpotsPerLoop: spots },
+      ],
+    });
+  }
+
+  function setAudience(change: Partial<typeof audience>) {
+    setDraft((current) => ({
+      ...current,
+      audiencePlan: { ...DEFAULT_AUDIENCE, ...current.audiencePlan, ...change },
+      ...(current.planning
+        ? {
+            planning: {
+              ...current.planning,
+              strategy: {
+                ...current.planning.strategy,
+                ...(change.objective ? { objective: change.objective } : {}),
+                ...(change.reachWeight !== undefined ? { reachWeight: change.reachWeight } : {}),
+                ...(change.minimumOpportunities
+                  ? {
+                      minimumOpportunities: Math.min(
+                        Number(change.minimumOpportunities),
+                        Number.MAX_SAFE_INTEGER,
+                      ),
+                    }
+                  : {}),
+              },
+            },
+          }
+        : {}),
+    }));
+  }
+
+  function setThreshold(value: string) {
+    const normalized = value.trim().replace(/^0+/, '');
+    if (/^[1-9][0-9]*$/.test(normalized) && normalized.length <= 1000) {
+      setThresholdEdit(null);
+      setAudience({ minimumOpportunities: normalized });
+    } else setThresholdEdit(value);
+  }
+
+  function setMarket(value: string) {
+    setDraft((current) => {
+      const controls = current.modelControls ?? DEFAULT_MODEL_CONTROLS;
+      return {
+        ...current,
+        country: value,
+        ...(current.planning
+          ? {
+              planning: {
+                ...current.planning,
+                strategy: { ...current.planning.strategy, geography: undefined },
+              },
+            }
+          : {}),
+        modelControls: {
+          ...controls,
+          center: undefined,
+          studyId: undefined,
+        },
+        currency: !current.budget
+          ? (findMarket(value)?.currency ?? current.currency)
+          : current.currency,
+      };
+    });
+    setInspectedSiteId(null);
+    setPage(1);
+  }
+
+  function openSavedPlan(id: string) {
+    setCompareOpen(false);
+    if (id === work.meta?.recordId) void work.openLatest();
+    else if (confirmUnsavedNavigation()) router.push(`/planner?draft=${encodeURIComponent(id)}`);
+  }
+
+  function openSave(asNew = false) {
+    setSaveAsNew(asNew);
+    if (!canPlan) return;
+    if (flightDays === null) {
+      setBriefOpen(true);
+      setActionError(
+        t('Set valid flight dates before saving.', 'Définissez des dates valides avant d’enregistrer.'),
+      );
+      return;
+    }
+    setPlanName(
+      asNew
+        ? `${work.meta?.name || t('Media Plan', 'Plan média')} · ${t('variant', 'variante')}`
+        : (work.meta?.pendingCreate?.name ?? work.meta?.name ?? ''),
+    );
+    if (work.saveState !== 'conflict') work.dismissSave();
+    setSavingDialog(true);
+  }
+
+  async function switchOrg(value: string) {
+    if (value === orgId || !confirmUnsavedNavigation()) return;
+    setSwitching(true);
+    try {
+      await auth.switchOrganization(value);
+      router.replace('/dashboard');
+    } catch {
+      setActionError(t('Could not switch workspace.', 'Impossible de changer d’espace.'));
+    } finally {
+      setSwitching(false);
+    }
+  }
+
   const mapSites = useMemo(() => {
     const records = new Map<string, AgencyMapSite>();
+    const sourceBoards =
+      catalog === 'all'
+        ? allMarketInventory.boards
+        : catalog === 'demo'
+          ? allMarketInventory.boards.filter((b) => b.isDemo)
+          : catalog === 'research'
+            ? allMarketInventory.boards.filter((b) => b.isResearchReference)
+            : allMarketInventory.boards.filter((b) => !b.isDemo && !b.isResearchReference);
     for (const record of [
-      ...inventory.boards,
+      ...sourceBoards,
       ...Object.values(facts.details).flatMap(({ value }) =>
         value &&
-        (value.id === selection?.siteId || draft.faces.some((ref) => ref.siteId === value.id)) &&
+        (value.id === inspectedSiteId || draft.faces.some((ref) => ref.siteId === value.id)) &&
         (!country || findMarket(value.country)?.code === country)
           ? [value]
           : [],
@@ -462,349 +956,49 @@ function Workspace({
         });
     }
     return [...records.values()];
-  }, [inventory.boards, facts.details, selection?.siteId, country, draft.faces]);
-  const shortlistIds = useMemo(
+  }, [allMarketInventory.boards, catalog, facts.details, inspectedSiteId, country, draft.faces]);
+
+  const shortlistSiteIds = useMemo(
     () => [...new Set(draft.faces.map((item) => item.siteId))],
     [draft.faces],
   );
-  const selectionTitle =
-    site?.name ??
-    inventory.boards.find((board) => board.id === selection?.siteId)?.name ??
-    t('Selected board', 'Panneau sélectionné');
-  const status = selection
-    ? facts.details[selection.siteId]?.error
-      ? 'error'
-      : site
-        ? 'ready'
-        : 'loading'
-    : 'loading';
-  const runStudy = Boolean(canPlan && studySite);
-  const showStudyControls = view === 'face' && analysis;
-  const unresolvedShortlist = shortlist.some((item) => !item.site || !item.face);
-  const selectedCountLabel = `${displayNumber(draft.faces.length, locale)} ${draft.faces.length === 1 ? 'face' : 'faces'}`;
-  const modelProps = {
-    locale,
-    study,
-    omittedCandidates: allCandidates.length - candidates.length,
-    controls: modelControls,
-    onControls: setModelControls,
-    daypart,
-    minimumOpportunities: threshold,
-    selectedFaceIds: draft.faces.map((face) => face.faceId),
-    onApplyRecommendation: applyRecommendation,
-    onEditBrief: openAudiences,
-  };
 
   useUnsavedNavigation(
     work.saveState === 'saving' ||
       (work.status === 'ready' && !work.tabSaved && hasRecoverableTabWork(draft, work.meta)),
-    work.saveState === 'saving'
-      ? t(
-          'A plan save is pending. Leave this page?',
-          'Un enregistrement est en cours. Quitter cette page ?',
-        )
-      : t(
-          'This tab could not keep your draft. Leave and lose your unsaved changes?',
-          'Cet onglet n’a pas pu conserver votre brouillon. Quitter et perdre les modifications ?',
-        ),
+    t('Leave this page with unsaved changes?', 'Quitter cette page sans enregistrer ?'),
   );
-
-  useEffect(() => {
-    if (!reviewFocus || !window.matchMedia('(max-width: 899px)').matches) return;
-    const heading = stageRef.current?.querySelector<HTMLElement>('[data-map-panel="review"] h2');
-    heading?.focus({ preventScroll: true });
-    heading?.scrollIntoView({
-      block: 'start',
-      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        ? 'instant'
-        : 'smooth',
-    });
-  }, [reviewFocus]);
-
-  useEffect(() => {
-    if (!assistant) return;
-    const panel = stageRef.current?.querySelector('[data-map-panel="review"]');
-    const field = panel?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-      campaignFocus ? '[data-campaign-audiences] input' : 'textarea',
-    );
-    field?.focus({ preventScroll: true });
-    if (campaignFocus)
-      panel?.querySelector('[data-campaign-audiences]')?.scrollIntoView({ block: 'start' });
-    else panel?.querySelector('.journey-panel-body')?.scrollTo({ top: 0 });
-  }, [assistant, campaignFocus]);
-
-  function select(siteId: string, faceId?: string) {
-    setSelection({ siteId, faceId });
-    if (studySiteId !== siteId) {
-      setStudySiteId(null);
-    }
-    setFilters(false);
-    setView('face');
-    setActionError('');
-  }
-  function remove(faceId: string) {
-    setDraft((current) => ({
-      ...current,
-      faces: current.faces.filter((item) => item.faceId !== faceId),
-    }));
-  }
-  function addOrRemove() {
-    if (!face || !site || !canPlan) return;
-    if (selectedRef) {
-      remove(face.id);
-      return;
-    }
-    if (!eligibility?.eligible || draft.faces.length >= MAX_DRAFT_FACES) return;
-    const pricingCurrency = currencyFor(site, face, priceChoices[face.id]);
-    setDraft((current) => ({
-      ...current,
-      faces: [...current.faces, { siteId: site.id, faceId: face.id, pricingCurrency }],
-      ...(site.format === 'digital_led'
-        ? {
-            modelControls: {
-              ...(current.modelControls ?? DEFAULT_MODEL_CONTROLS),
-              digitalAllocations: [
-                ...(
-                  (current.modelControls ?? DEFAULT_MODEL_CONTROLS).digitalAllocations ?? []
-                ).filter((row) => row.faceId !== face.id),
-                { faceId: face.id, advertiserSpotsPerLoop: 1 },
-              ],
-            },
-          }
-        : {}),
-    }));
-  }
-  function switchView(next: View) {
-    setView(next);
-    if (next === 'review') setReviewFocus((version) => version + 1);
-    setFilters(false);
-    if (next === 'review' || next === 'compare') setAssistant(false);
-    if (next !== 'face') setSelection(null);
-  }
-  function openCampaign() {
-    switchView('map');
-    setChatOpen(false);
-    setCampaignFocus(0);
-    setAssistant(true);
-  }
-  function openAudiences() {
-    openCampaign();
-    setCampaignFocus((version) => version + 1);
-  }
-  function openSavedPlan(id: string) {
-    if (id === work.meta?.recordId) void work.openLatest();
-    else if (confirmUnsavedNavigation()) router.push(`/planner?draft=${encodeURIComponent(id)}`);
-  }
-  function openSave(asNew = false) {
-    setSaveAsNew(asNew);
-    if (!canPlan) return;
-    if (flightDays === null) {
-      setFilters(true);
-      setActionError(
-        t(
-          'Set valid flight dates before saving the draft.',
-          'Choisissez des dates de campagne valides avant d’enregistrer le brouillon.',
-        ),
-      );
-      return;
-    }
-    if (thresholdEdit !== null) {
-      switchView('review');
-      setActionError(
-        t(
-          'Enter a positive whole-number frequency goal before saving.',
-          'Saisissez un objectif de répétition entier positif avant d’enregistrer.',
-        ),
-      );
-      return;
-    }
-    setPlanName(
-      asNew
-        ? `${work.meta?.name || t('Plan', 'Plan')} · ${t('alternative', 'variante')}`
-        : (work.meta?.pendingCreate?.name ?? work.meta?.name ?? ''),
-    );
-    if (work.saveState !== 'conflict') work.dismissSave();
-    setSavingDialog(true);
-  }
-  async function switchOrg(value: string) {
-    if (value === orgId || !confirmUnsavedNavigation()) return;
-    setSwitching(true);
-    try {
-      await auth.switchOrganization(value);
-      router.replace('/dashboard');
-    } catch {
-      setActionError(
-        t('Could not switch workspace. Try again.', 'Impossible de changer d’espace. Réessayez.'),
-      );
-    } finally {
-      setSwitching(false);
-    }
-  }
-  function setAudience(change: Partial<typeof audience>) {
-    setDraft((current) => ({
-      ...current,
-      audiencePlan: { ...DEFAULT_AUDIENCE, ...current.audiencePlan, ...change },
-      ...(current.planning
-        ? {
-            planning: {
-              ...current.planning,
-              strategy: {
-                ...current.planning.strategy,
-                ...(change.objective ? { objective: change.objective } : {}),
-                ...(change.minimumOpportunities
-                  ? {
-                      minimumOpportunities: Math.min(
-                        Number(change.minimumOpportunities),
-                        Number.MAX_SAFE_INTEGER,
-                      ),
-                    }
-                  : {}),
-              },
-            },
-          }
-        : {}),
-    }));
-  }
-  function setThreshold(value: string) {
-    const normalized = value.trim().replace(/^0+/, '');
-    if (/^[1-9][0-9]*$/.test(normalized) && normalized.length <= 1000) {
-      setThresholdEdit(null);
-      setAudience({ minimumOpportunities: normalized });
-    } else setThresholdEdit(value);
-  }
-  function setMarket(value: string) {
-    setDraft((current) => {
-      const controls = current.modelControls ?? DEFAULT_MODEL_CONTROLS;
-      const resetTarget = (valueTarget: PlanningModelControls['target']) => {
-        const parent = valueTarget.household?.parentsOfSchoolChildren;
-        return {
-          ...valueTarget,
-          locations: [],
-          ...(valueTarget.household
-            ? {
-                household: {
-                  ...valueTarget.household,
-                  ...(parent
-                    ? {
-                        parentsOfSchoolChildren: {
-                          ...parent,
-                          ...(parent.schoolLocation
-                            ? { schoolLocation: { scope: 'study_area' as const } }
-                            : {}),
-                        },
-                      }
-                    : {}),
-                },
-              }
-            : {}),
-        };
-      };
-      const target = resetTarget(current.planning?.targetGroup.criteria ?? controls.target);
-      return {
-        ...current,
-        country: value,
-        ...(current.planning
-          ? {
-              planning: {
-                ...current.planning,
-                targetGroup: { ...current.planning.targetGroup, criteria: target },
-                ...(current.planning.secondaryTargetGroup
-                  ? {
-                      secondaryTargetGroup: {
-                        ...current.planning.secondaryTargetGroup,
-                        criteria: resetTarget(current.planning.secondaryTargetGroup.criteria),
-                      },
-                    }
-                  : {}),
-                strategy: { ...current.planning.strategy, geography: undefined },
-              },
-            }
-          : {}),
-        modelControls: {
-          ...controls,
-          center: undefined,
-          studyId: undefined,
-          target,
-          secondaryTarget: current.planning?.secondaryTargetGroup
-            ? resetTarget(current.planning.secondaryTargetGroup.criteria)
-            : undefined,
-        },
-        currency: !current.budget
-          ? (findMarket(value)?.currency ?? current.currency)
-          : current.currency,
-      };
-    });
-    setSelection(null);
-    setStudySiteId(null);
-    setPage(1);
-    if (view === 'face') setView('map');
-  }
 
   if (work.status === 'loading') return <AccountLoading locale={locale} />;
   if (work.status === 'error')
     return (
       <JourneyGate>
-        <h1>{t('This draft could not be opened', 'Impossible d’ouvrir ce brouillon')}</h1>
+        <h1>{t('This plan could not be opened', 'Impossible d’ouvrir ce plan')}</h1>
         <button type="button" className="journey-button" onClick={work.retry}>
           {t('Try again', 'Réessayer')}
         </button>
         <Link className="journey-button" href="/dashboard">
-          {t('Back to workspace home', 'Retour à l’accueil')}
+          {t('Back to dashboard', 'Retour au tableau de bord')}
         </Link>
       </JourneyGate>
     );
 
-  const nav = (
-    label: string,
-    icon: ReactNode,
-    action: () => void,
-    active = false,
-    count?: number,
-  ) => (
-    <button
-      type="button"
-      className={`journey-nav-button${active ? ' is-active' : ''}`}
-      aria-pressed={active || undefined}
-      onClick={action}
-    >
-      {icon}
-      <span>{label}</span>
-      {Boolean(count) && <small>{count}</small>}
-    </button>
-  );
-  const shortlistProps = {
-    faces: shortlist,
-    locale,
-    t,
-    onSelect: select,
-    onRemove: remove,
-    onRetry: facts.retry,
-  };
-  const briefInput = (
-    <>
-      <JourneyBrief
-        key={work.replacementVersion}
-        orgId={orgId}
-        locale={locale}
-        draft={draft}
-        onChange={setDraft}
-        onMarket={setMarket}
-        minimumOpportunities={threshold}
-        onMinimumOpportunities={setThreshold}
-      />
-    </>
-  );
+  const studyAreaOverlay =
+    activeCenter && (study.result || railTab === 'models')
+      ? { center: activeCenter, radiusKm: modelControls.radiusKm }
+      : null;
+
   return (
-    <main className="planning-journey">
+    <main className="planning-journey buyer-workspace">
       <header className="journey-toolbar">
         <Link href="/dashboard" className="journey-logo" aria-label="Abonten">
-          <Layers size={22} />
+          <Layers size={21} />
           abonten
         </Link>
         <Link
           href="/dashboard"
           className="journey-icon journey-toolbar-home"
-          aria-label={t('Workspace home', 'Accueil')}
+          aria-label={t('Dashboard', 'Tableau de bord')}
         >
           <Home size={17} />
         </Link>
@@ -823,73 +1017,55 @@ function Workspace({
           </select>
         </label>
         <label className="journey-search">
-          <Search size={17} />
+          <Search size={16} />
           <span className="sr-only">
-            {t('Search locations or boards', 'Rechercher un lieu ou un panneau')}
+            {t('Search boards or locations', 'Rechercher un panneau ou un lieu')}
           </span>
           <input
             type="search"
             maxLength={200}
             value={draft.query}
-            placeholder={t('Search locations or boards', 'Rechercher un lieu ou un panneau')}
+            placeholder={t('Search boards, roads, or cities…', 'Rechercher un panneau, axe ou ville…')}
             onChange={(event) => {
               setDraft((current) => ({ ...current, query: event.target.value }));
               setPage(1);
-              if (view !== 'boards') switchView('boards');
+              setInspectedSiteId(null);
+              setRailTab('inventory');
             }}
           />
         </label>
-        <label className="journey-market">
-          <MapPin size={17} />
-          <span className="sr-only">{t('Market', 'Marché')}</span>
-          <select value={country} onChange={(event) => setMarket(event.target.value)}>
-            <option value="">{t('All markets', 'Tous les marchés')}</option>
-            {country && !market && <option value={country}>{country}</option>}
-            {SUPPORTED_MARKETS.map((item) => (
-              <option key={item.code} value={item.code}>
-                {item.labels[locale]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="button"
-          className="journey-button journey-filter-button"
-          aria-expanded={filters}
-          onClick={() => setFilters((open) => !open)}
-        >
-          <SlidersHorizontal size={16} />
-          <span>{t('Flight & filters', 'Dates et filtres')}</span>
-        </button>
         <label className="journey-language journey-button">
           <span className="sr-only">{t('Language', 'Langue')}</span>
           <select
             value={locale}
             disabled={language.saving}
             onChange={(event) => {
-              void language
-                .setLocale(event.target.value === 'fr' ? 'fr' : 'en')
-                .catch(() =>
-                  setActionError(
-                    t(
-                      'Language changed here. Saving it to your account failed.',
-                      'La langue a changé ici. L’enregistrement sur votre compte a échoué.',
-                    ),
-                  ),
-                );
+              void language.setLocale(event.target.value === 'fr' ? 'fr' : 'en').catch(() => {
+                setActionError(t('Could not save language preference.', 'Erreur de langue.'));
+              });
             }}
           >
-            <option value="en">English</option>
-            <option value="fr">Français</option>
+            <option value="en">EN</option>
+            <option value="fr">FR</option>
           </select>
         </label>
+        <button
+          type="button"
+          className={`journey-button journey-toolbar-assistant${chatOpen ? ' is-active-btn' : ''}`}
+          aria-pressed={chatOpen}
+          aria-label={t('Assistant', 'Assistant')}
+          onClick={() => setChatOpen((open) => !open)}
+        >
+          <MessageSquare size={15} />
+          <span>{t('Assistant', 'Assistant')}</span>
+        </button>
         <button
           type="button"
           className="journey-button journey-toolbar-save"
           disabled={!canPlan}
           onClick={() => openSave()}
         >
-          <Save size={16} />
+          <Save size={15} />
           <span>{t('Save plan', 'Enregistrer')}</span>
         </button>
         <button
@@ -905,324 +1081,536 @@ function Workspace({
           {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
         </button>
       </header>
-      <div className="journey-workspace">
-        <nav
-          className="journey-rail"
-          aria-label={t('Planning workspace', 'Espace de planification')}
-        >
-          <div>
-            {nav(t('Home', 'Accueil'), <Home size={20} />, () => {
-              if (confirmUnsavedNavigation()) router.push('/dashboard');
-            })}
-            {nav(
-              t('Map', 'Carte'),
-              <MapIcon size={20} />,
-              () => {
-                switchView('map');
-                setFocusVersion((version) => version + 1);
-              },
-              view === 'map' || view === 'face',
-            )}
-            {nav(
-              t('Boards', 'Panneaux'),
-              <Layers size={20} />,
-              () => switchView(view === 'boards' ? 'map' : 'boards'),
-              view === 'boards',
-            )}
-            {nav(
-              t('Shortlist', 'Sélection'),
-              <ClipboardList size={20} />,
-              () => {
-                switchView('map');
-                setAssistant((open) => !open);
-              },
-              view === 'review' || assistant,
-              draft.faces.length,
-            )}
-          </div>
-          <div>
-            {nav(
-              t('Compare', 'Comparer'),
-              <ArrowLeftRight size={20} />,
-              () => switchView(view === 'compare' ? 'map' : 'compare'),
-              view === 'compare',
-            )}
-            {nav(t('Settings', 'Paramètres'), <Settings2 size={20} />, () => {
-              if (confirmUnsavedNavigation()) router.push('/settings');
-            })}
-            {nav(t('Sign out', 'Se déconnecter'), <LogOut size={20} />, () => {
-              if (confirmUnsavedNavigation())
-                void auth.signOut().then(() => router.replace('/sign-in'));
-            })}
-          </div>
-        </nav>
-        <section
-          ref={stageRef}
-          className={`journey-stage agency-map-stage${view === 'face' ? ' has-board-panel' : ''}${assistant || chatOpen ? ' has-assistant' : ''}${assistant ? ' has-campaign' : ''}${chatOpen ? ' has-chat' : ''}`}
-          aria-label={t('Map workspace', 'Espace cartographique')}
-        >
-          <div className="journey-map">
-            <AgencyMap
-              sites={mapSites}
-              selectedId={view === 'face' ? (selection?.siteId ?? null) : null}
-              shortlistIds={shortlistIds}
-              onSelect={select}
-              locale={locale}
-              focusVersion={focusVersion}
-              center={market ? [market.center[1], market.center[0]] : undefined}
-              routes={routes}
-              showUntiled
-              panelLayout={`${view}:${showStudyControls}:${assistant}:${routes.length}`}
-            />
-          </div>
-          <div className="journey-map-meta" role="status">
-            {inventory.status === 'loading'
-              ? t('Loading inventory…', 'Chargement de l’inventaire…')
-              : inventory.status === 'error'
-                ? t('Inventory unavailable', 'Inventaire indisponible')
-                : `${displayNumber(inventory.total, locale)} ${inventory.total === 1 ? t('listed board', 'panneau publié') : t('listed boards', 'panneaux publiés')}`}
-            {flightDays !== null &&
-              ` · ${t(`${flightDays}-day flight`, `Campagne de ${flightDays} j`)}`}
-          </div>
-          <div className="journey-open-actions">
-            {!assistant && view !== 'review' && (
-              <button type="button" className="journey-button" onClick={openCampaign}>
-                <ClipboardList size={17} />
-                {t('Campaign setup', 'Configuration de campagne')}
+
+      <CampaignBriefBar
+        locale={locale}
+        draft={draft}
+        threshold={threshold}
+        open={briefOpen}
+        onToggle={() => setBriefOpen((open) => !open)}
+      />
+
+      {briefOpen && (
+        <div className="brief-drawer" role="region" aria-label={t('Edit campaign brief', 'Modifier le brief')}>
+          <div className="brief-drawer-inner">
+            <div className="brief-drawer-head">
+              <h2>{t('Campaign brief & audience', 'Brief de campagne et cible')}</h2>
+              <button
+                type="button"
+                className="journey-icon"
+                aria-label={t('Close brief', 'Fermer le brief')}
+                onClick={() => setBriefOpen(false)}
+              >
+                <X size={18} />
               </button>
-            )}
-            {!chatOpen && (
+            </div>
+            <div className="brief-drawer-body">
+              <JourneyBrief
+                key={work.replacementVersion}
+                orgId={orgId}
+                locale={locale}
+                draft={draft}
+                onChange={setDraft}
+                onMarket={setMarket}
+                minimumOpportunities={threshold}
+                onMinimumOpportunities={setThreshold}
+                clusterFrontiers={clusterFrontiers}
+              />
+            </div>
+            <div className="brief-drawer-foot">
               <button
                 type="button"
                 className="journey-button"
+                onClick={() => setBriefOpen(false)}
+              >
+                {t('Browse inventory', 'Parcourir les panneaux')}
+              </button>
+              <button
+                type="button"
+                className="journey-primary"
                 onClick={() => {
-                  setAssistant(false);
-                  setChatOpen(true);
+                  setBriefOpen(false);
+                  setInspectedSiteId(null);
+                  setRailTab('models');
                 }}
               >
-                <MessageSquare size={17} />
-                {t('Assistant', 'Assistant')}
+                <Sparkles size={14} aria-hidden="true" />
+                {t('Open Forecast & Mix', 'Ouvrir les prévisions')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <section
+        ref={stageRef}
+        className={`buyer-stage agency-map-stage${chatOpen ? ' has-assistant' : ''}`}
+        data-mobile-pane={mobilePane}
+      >
+        <aside className="buyer-rail" data-map-panel="rail" aria-label={t('Buying workspace', 'Espace d’achat')}>
+          {inspectedSiteId ? (
+            <BoardInspector
+              site={inspectedSite}
+              status={inspectedStatus}
+              locale={locale}
+              t={t}
+              window={draft.window}
+              currency={draft.currency}
+              shortlist={draft.faces}
+              availabilityFor={facts.availability}
+              studyResult={study.result}
+              daypart={daypart}
+              recommendedFaceIds={recommendedFaceIds}
+              canPlan={canPlan}
+              inCorridor={Boolean(
+                inspectedSite &&
+                  activeCenter &&
+                  coordinates(inspectedSite) &&
+                  insideCatchment(coordinates(inspectedSite)!, activeCenter, modelControls.radiusKm),
+              )}
+              onBack={() => setInspectedSiteId(null)}
+              onToggleFace={toggleInspectorFace}
+              onCenterStudy={() => {
+                const pt = coordinates(inspectedSite);
+                if (pt) {
+                  setModelControls({ ...modelControls, center: pt });
+                  setInspectedSiteId(null);
+                  setRailTab('models');
+                }
+              }}
+              onRunModels={() => {
+                setInspectedSiteId(null);
+                setRailTab('models');
+                if (study.canRun && !study.pending) void study.run();
+              }}
+              onRetry={() => facts.retry(inspectedSiteId)}
+            />
+          ) : (
+            <>
+              <nav className="buyer-tabs" role="tablist" aria-label={t('Workspace sections', 'Sections')}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={railTab === 'inventory'}
+                  className={railTab === 'inventory' ? 'is-active' : ''}
+                  onClick={() => setRailTab('inventory')}
+                >
+                  <Layers size={15} aria-hidden="true" />
+                  <span>{t('Inventory', 'Inventaire')}</span>
+                  <small>{filteredInventory.total}</small>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={railTab === 'models'}
+                  className={railTab === 'models' ? 'is-active' : ''}
+                  onClick={() => setRailTab('models')}
+                >
+                  <Sparkles size={15} aria-hidden="true" />
+                  <span>{t('Forecast', 'Prévisions')}</span>
+                  {study.result && <span className="tab-live-dot" aria-hidden="true" />}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={railTab === 'plan'}
+                  className={railTab === 'plan' ? 'is-active' : ''}
+                  onClick={() => setRailTab('plan')}
+                >
+                  <ClipboardList size={15} aria-hidden="true" />
+                  <span>{t('Plan', 'Plan')}</span>
+                  {draft.faces.length > 0 && <small className="is-count">{draft.faces.length}</small>}
+                </button>
+              </nav>
+
+              <div className="buyer-rail-body">
+                {railTab === 'inventory' && (
+                  <div className="inventory-pane">
+                    <div className="catalog-chips" role="group" aria-label={t('Inventory filter', 'Filtre d’inventaire')}>
+                      {(
+                        [
+                          ['partner', t('Partner Listed', 'Partenaires')],
+                          ['all', t('All', 'Tous')],
+                          ['demo', t('Demo', 'Démo')],
+                          ['research', t('Research', 'Recherche')],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          aria-pressed={catalog === key}
+                          onClick={() => {
+                            setCatalog(key);
+                            setPage(1);
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                      <select
+                        aria-label={t('Format filter', 'Format')}
+                        className="catalog-format-select"
+                        value={draft.format}
+                        onChange={(e) => {
+                          setDraft((c) => ({ ...c, format: e.target.value }));
+                          setPage(1);
+                        }}
+                      >
+                        <option value="">{t('All formats', 'Tous formats')}</option>
+                        <option value="static">{t('Static', 'Statique')}</option>
+                        <option value="digital_led">{t('Digital LED', 'LED')}</option>
+                        <option value="3d">3D</option>
+                      </select>
+                    </div>
+
+                    {filteredInventory.status === 'loading' && (
+                      <p role="status" className="journey-muted p-4">
+                        {t('Loading boards…', 'Chargement des panneaux…')}
+                      </p>
+                    )}
+
+                    {filteredInventory.status === 'error' && (
+                      <div role="alert" className="journey-empty p-4">
+                        <p>{t('Could not load inventory.', 'Impossible de charger l’inventaire.')}</p>
+                        <button type="button" className="journey-button" onClick={filteredInventory.retry}>
+                          {t('Retry', 'Réessayer')}
+                        </button>
+                      </div>
+                    )}
+
+                    {filteredInventory.status === 'ready' && filteredInventory.boards.length === 0 && (
+                      <div className="plan-empty">
+                        <p>{t('No boards match this filter.', 'Aucun panneau ne correspond.')}</p>
+                        <button
+                          type="button"
+                          className="journey-text-button text-primary"
+                          onClick={() => {
+                            setCatalog('all');
+                            setDraft((c) => ({ ...c, query: '', format: '' }));
+                          }}
+                        >
+                          {t('Show all boards in market', 'Afficher tous les panneaux')}
+                        </button>
+                      </div>
+                    )}
+
+                    {filteredInventory.status === 'ready' && filteredInventory.boards.length > 0 && (
+                      <ul className="buyer-board-list">
+                        {filteredInventory.boards.map((board) => {
+                          const thumb =
+                            board.frontAssetId && board.frontAssetRef
+                              ? siteThumbUrl({
+                                  id: board.id,
+                                  frontAssetId: board.frontAssetId,
+                                  frontAssetRef: board.frontAssetRef,
+                                })
+                              : board.thumbnail && /^https?:\/\//.test(board.thumbnail)
+                                ? { plain: board.thumbnail }
+                                : null;
+                          const studyFaces =
+                            study.result?.faces.filter((f) => f.siteId === board.id) ?? [];
+                          const bestPeriod = studyFaces
+                            .map((f) => f.periods.find((p) => p.daypartId === daypart))
+                            .filter((p): p is NonNullable<typeof p> => Boolean(p))
+                            .sort((a, b) => (b.directionalDemand ?? -1) - (a.directionalDemand ?? -1))[0];
+                          const isAcsPick = studyFaces.some((f) => recommendedFaceIds.has(f.faceId));
+                          const faces = board.faces ?? [];
+                          const digitalFace = faces.find((f) => f.pixelWidth && f.pixelHeight);
+
+                          return (
+                            <li
+                              key={board.id}
+                              className={`buyer-board-card${isAcsPick ? ' is-recommended' : ''}`}
+                            >
+                              <button
+                                type="button"
+                                className="buyer-board-main"
+                                onClick={() => setInspectedSiteId(board.id)}
+                              >
+                                <div className="buyer-board-thumb">
+                                  {thumb?.plain ? (
+                                    <img src={thumb.plain} alt="" />
+                                  ) : (
+                                    <Monitor size={18} aria-hidden="true" />
+                                  )}
+                                </div>
+                                <div className="buyer-board-info">
+                                  <div className="buyer-board-title-row">
+                                    <strong>{board.name}</strong>
+                                    {isAcsPick && (
+                                      <span className="buyer-badge is-gold">
+                                        {t('ACS Pick', 'Choix ACS')}
+                                      </span>
+                                    )}
+                                    {board.isDemo && (
+                                      <span className="buyer-badge is-muted">{t('Demo', 'Démo')}</span>
+                                    )}
+                                    {board.isResearchReference && (
+                                      <span className="buyer-badge is-muted">{t('Research', 'Recherche')}</span>
+                                    )}
+                                  </div>
+                                  <small className="buyer-board-sub">
+                                    {board.admin2Name && board.admin1Name
+                                      ? `${board.admin2Name}, ${board.admin1Name}`
+                                      : board.city || marketLabel(board.country, locale)}{' '}
+                                    · {prettyFormat(board.format, locale)}
+                                    {board.width && board.height
+                                      ? ` · ${board.width}×${board.height}${board.units || 'm'}`
+                                      : ''}
+                                    {digitalFace
+                                      ? ` · ${digitalFace.pixelWidth}×${digitalFace.pixelHeight}px`
+                                      : ''}
+                                  </small>
+                                  <div className="buyer-board-bottom">
+                                    <span className="buyer-board-rate">
+                                      {startingRateText(board, locale, t, flightDays)}
+                                    </span>
+                                    {bestPeriod && (
+                                      <span className="buyer-board-score">
+                                        {bestPeriod.directionalDemand != null
+                                          ? `${t('Demand', 'Dem.')} ${Math.round(bestPeriod.directionalDemand)}`
+                                          : ''}
+                                        {bestPeriod.viewabilityFit != null
+                                          ? ` · ${t('Fit', 'Vis.')} ${Math.round(bestPeriod.viewabilityFit)}%`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </button>
+
+                              {faces.length > 0 && (
+                                <div className="buyer-face-chips">
+                                  {faces.map((f) => {
+                                    const inPlan = draft.faces.some((d) => d.faceId === f.id);
+                                    const acsFace = recommendedFaceIds.has(f.id);
+                                    return (
+                                      <button
+                                        key={f.id}
+                                        type="button"
+                                        disabled={!canPlan || (!inPlan && !f.bookable)}
+                                        className={`face-chip${inPlan ? ' is-in-plan' : ''}${acsFace ? ' is-acs' : ''}`}
+                                        onClick={() => toggleFaceQuick(board, f)}
+                                      >
+                                        {inPlan ? <Check size={11} /> : <Plus size={11} />}
+                                        <span>
+                                          {t('Face', 'Face')} {f.faceLabel}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+
+                    {filteredInventory.status === 'ready' &&
+                      filteredInventory.total > filteredInventory.pageSize && (
+                        <nav
+                          className="inventory-pagination"
+                          aria-label={t('Inventory pages', 'Pagination de l’inventaire')}
+                        >
+                          <button
+                            type="button"
+                            disabled={page <= 1}
+                            onClick={() => setPage((p) => Math.max(1, p - 1))}
+                          >
+                            <ChevronLeft size={14} aria-hidden="true" />
+                            <span>{t('Prev', 'Préc.')}</span>
+                          </button>
+                          <span className="inventory-pagination-meta">
+                            {t(
+                              `Page ${page} of ${Math.ceil(filteredInventory.total / filteredInventory.pageSize)} · ${filteredInventory.total} boards`,
+                              `Page ${page} sur ${Math.ceil(filteredInventory.total / filteredInventory.pageSize)} · ${filteredInventory.total} panneaux`,
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              page >= Math.ceil(filteredInventory.total / filteredInventory.pageSize)
+                            }
+                            onClick={() =>
+                              setPage((p) =>
+                                Math.min(
+                                  Math.ceil(filteredInventory.total / filteredInventory.pageSize),
+                                  p + 1,
+                                ),
+                              )
+                            }
+                          >
+                            <span>{t('Next', 'Suiv.')}</span>
+                            <ChevronRight size={14} aria-hidden="true" />
+                          </button>
+                        </nav>
+                      )}
+                  </div>
+                )}
+
+                {railTab === 'models' && (
+                  <JourneyModel
+                    locale={locale}
+                    study={study}
+                    candidateCount={candidates.length}
+                    profiledCandidateCount={profiledCandidateCount}
+                    omittedCandidates={omittedCandidates}
+                    controls={modelControls}
+                    onControls={setModelControls}
+                    daypart={daypart}
+                    objective={audience.objective}
+                    reachWeight={audience.reachWeight}
+                    onObjectiveChange={(nextObj, nextWeight) =>
+                      setAudience({
+                        objective: nextObj,
+                        ...(nextWeight !== undefined ? { reachWeight: nextWeight } : {}),
+                      })
+                    }
+                    minimumOpportunities={threshold}
+                    onThresholdChange={setThreshold}
+                    selectedFaceIds={draft.faces.map((f) => f.faceId)}
+                    outOfCorridorCount={outOfCorridorCount}
+                    budgetSummary={budgetSummary}
+                    currency={draft.currency}
+                    corridorPresets={corridorPresets}
+                    targetLocations={targetLocations}
+                    activeLocationId={activeLocation?.id ?? null}
+                    completedLocationIds={completedLocationIds}
+                    activeLocationBudget={activeLocationBudget}
+                    campaignRollup={campaignRollup}
+                    onSelectLocation={(loc) => {
+                      setActiveLocationId(loc.id);
+                      setModelControls({ ...modelControls, center: undefined, studyId: undefined });
+                    }}
+                    onApplyRecommendation={applyRecommendation}
+                    onInspectFace={(siteId) => setInspectedSiteId(siteId)}
+                    onEditBrief={() => setBriefOpen(true)}
+                  />
+                )}
+
+                {railTab === 'plan' && (
+                  <PlanCart
+                    locale={locale}
+                    t={t}
+                    draft={draft}
+                    shortlist={shortlist}
+                    budgetSummary={budgetSummary}
+                    studyResult={study.result}
+                    inCorridorFaceIds={inCorridorFaceIds}
+                    modelControls={modelControls}
+                    threshold={threshold}
+                    canPlan={canPlan}
+                    onSelectSite={(siteId) => setInspectedSiteId(siteId)}
+                    onRemoveFace={(faceId) =>
+                      setDraft((c) => ({ ...c, faces: c.faces.filter((f) => f.faceId !== faceId) }))
+                    }
+                    onUpdateDigitalSpots={updateDigitalSpots}
+                    onCenterOnSite={(latitude, longitude) => {
+                      setModelControls({ ...modelControls, center: { latitude, longitude } });
+                      setRailTab('models');
+                    }}
+                    onSave={() => openSave(false)}
+                    onSaveAlternative={() => openSave(true)}
+                    onCompare={() => setCompareOpen(true)}
+                  />
+                )}
+              </div>
+            </>
+          )}
+        </aside>
+
+        <div className="buyer-map-shell">
+          <AgencyMap
+            sites={mapSites}
+            selectedId={inspectedSiteId}
+            shortlistIds={shortlistSiteIds}
+            recommendedIds={recommendedSiteIds}
+            studyArea={studyAreaOverlay}
+            onSelect={(siteId) => {
+              setInspectedSiteId(siteId);
+              setMobilePane('rail');
+            }}
+            locale={locale}
+            focusVersion={focusVersion}
+            center={
+              activeCenter
+                ? [activeCenter.latitude, activeCenter.longitude]
+                : market
+                  ? [market.center[1], market.center[0]]
+                  : undefined
+            }
+            routes={routes}
+            showUntiled
+            panelLayout={`${railTab}:${Boolean(inspectedSiteId)}:${chatOpen}:${routes.length}`}
+          />
+
+          <div className="map-top-overlay">
+            <JourneyDayparts
+              compact
+              locale={locale}
+              daypart={daypart}
+              includedPeriods={includedPeriods}
+              disabled={!study.result}
+              onChange={setDaypart}
+            />
+            {!study.result && (
+              <button
+                type="button"
+                className="map-flow-hint"
+                onClick={() => {
+                  setInspectedSiteId(null);
+                  setRailTab('models');
+                  setMobilePane('rail');
+                }}
+              >
+                <Compass size={13} aria-hidden="true" />
+                {t('Run forecast to view ADTM flows', 'Lancez les prévisions pour voir les flux ADTM')}
               </button>
             )}
           </div>
-          {filters && (
-            <div className="journey-filter-popover">
-              <JourneyPanel
-                title={t('Flight & filters', 'Dates et filtres')}
-                placement="left"
-                t={t}
-                onClose={() => setFilters(false)}
-              >
-                <div className="journey-flight-fields">
-                  <label className="journey-field">
-                    <span>{t('First day', 'Premier jour')}</span>
-                    <input
-                      autoFocus={intent.focus === 'flight'}
-                      type="date"
-                      value={draft.window.startDate}
-                      onChange={(event) =>
-                        setDraft((current) => ({
-                          ...current,
-                          window: { ...current.window, startDate: event.target.value },
-                        }))
-                      }
-                    />
-                  </label>
-                  <label className="journey-field">
-                    <span>{t('Last day', 'Dernier jour')}</span>
-                    <input
-                      type="date"
-                      value={planningLastDay(draft.window.endDate)}
-                      onChange={(event) =>
-                        setDraft((current) => ({
-                          ...current,
-                          window: {
-                            ...current.window,
-                            endDate: planningExclusiveEnd(event.target.value),
-                          },
-                        }))
-                      }
-                    />
-                  </label>
-                </div>
-                {flightDays === null && (
-                  <p className="journey-warning">
-                    {t(
-                      'Last day must be on or after the first day.',
-                      'Le dernier jour doit suivre ou être le premier jour.',
-                    )}
-                  </p>
-                )}
-                <label className="journey-field">
-                  <span>{t('Board format', 'Format du panneau')}</span>
-                  <select
-                    value={draft.format}
-                    onChange={(event) => {
-                      setDraft((current) => ({ ...current, format: event.target.value }));
-                      setPage(1);
-                    }}
-                  >
-                    <option value="">{t('All formats', 'Tous les formats')}</option>
-                    {draft.format && !FORMATS.includes(draft.format) && (
-                      <option value={draft.format}>{prettyFormat(draft.format, locale)}</option>
-                    )}
-                    {FORMATS.map((format) => (
-                      <option key={format} value={format}>
-                        {prettyFormat(format, locale)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  className="journey-primary journey-wide"
-                  onClick={() => setFilters(false)}
-                >
-                  {t('Done', 'Terminé')}
-                </button>
-              </JourneyPanel>
+
+          {work.saveState === 'saved' && (
+            <div className="journey-save-toast" role="status">
+              <Check size={16} />
+              <strong>{t('Plan saved', 'Plan enregistré')}</strong>
+              <button type="button" className="journey-text-button" onClick={work.dismissSave}>
+                {t('Dismiss', 'Fermer')}
+              </button>
             </div>
           )}
-          {view === 'boards' && (
-            <JourneyPanel
-              title={t('Listed boards', 'Panneaux publiés')}
-              placement="left"
-              t={t}
-              onClose={() => switchView('map')}
-            >
-              <BoardInventory
-                boards={inventory.boards}
-                locale={locale}
-                status={inventory.status}
-                page={page}
-                pages={Math.ceil(inventory.total / inventory.pageSize)}
-                onPage={setPage}
-                onSelect={select}
-                onRetry={inventory.retry}
-                t={t}
-              />
-            </JourneyPanel>
-          )}
-          {view === 'face' && selection && (
-            <JourneyPanel
-              title={selectionTitle}
-              placement="left"
-              t={t}
-              onClose={() => switchView('map')}
-            >
-              <SelectedBoard
-                site={site}
-                face={face}
-                status={status}
-                estimate={selectedFacts?.estimate}
-                availability={selectedAvailability}
-                selected={Boolean(selectedRef)}
-                canAdd={Boolean(
-                  canPlan && eligibility?.eligible && draft.faces.length < MAX_DRAFT_FACES,
-                )}
-                addReason={
-                  !canPlan
-                    ? t(
-                        'Campaign planning access is required.',
-                        'Un accès à la planification est requis.',
-                      )
-                    : draft.faces.length >= MAX_DRAFT_FACES
-                      ? t(
-                          'The shortlist has reached its face limit.',
-                          'La sélection a atteint sa limite.',
-                        )
-                      : eligibility?.reason
-                        ? displayUiText(eligibility.reason, locale)
-                        : undefined
-                }
-                onFace={(faceId) => setSelection({ siteId: selection.siteId, faceId })}
-                onToggle={addOrRemove}
-                onRetry={() => facts.retry(selection.siteId)}
-                availabilityFailed={facts.availabilityFailed(selection.siteId)}
-                score={
-                  <>
-                    <JourneyDayparts
-                      locale={locale}
-                      daypart={daypart}
-                      includedPeriods={includedPeriods}
-                      onChange={setDaypart}
-                    />
-                    <JourneyFaceEvidence
-                      locale={locale}
-                      faceId={face?.id}
-                      daypart={daypart}
-                      result={study.result}
-                    />
-                    <button
-                      type="button"
-                      className="journey-button"
-                      disabled={!canPlan}
-                      onClick={analyzeBoard}
-                    >
-                      {t('Open analysis', 'Ouvrir l’analyse')}
-                    </button>
-                  </>
-                }
-                priceCurrencies={
-                  site && face ? applicableFaceCurrencies(site, face, draft.window) : []
-                }
-                priceCurrency={
-                  site && face
-                    ? currencyFor(site, face, priceChoices[face.id] ?? selectedRef?.pricingCurrency)
-                    : draft.currency
-                }
-                onPriceCurrency={(value) => {
-                  if (face) {
-                    setPriceChoices((current) => ({ ...current, [face.id]: value }));
-                    if (selectedRef)
-                      setDraft((current) => ({
-                        ...current,
-                        faces: current.faces.map((item) =>
-                          item.faceId === face.id ? { ...item, pricingCurrency: value } : item,
-                        ),
-                      }));
-                  }
-                }}
-                locale={locale}
-                t={t}
-              />
-            </JourneyPanel>
-          )}
-          {runStudy && (
-            <div className="journey-analysis" data-map-panel="analysis" hidden={!showStudyControls}>
-              <JourneyModel
-                {...modelProps}
-                stage="map"
-                boardId={studySite?.id}
-                boardCenter={coordinates(studySite)}
-              />
-            </div>
-          )}
-          {assistant && (
-            <JourneyPanel
-              title={t('Campaign setup', 'Configuration de campagne')}
-              icon={<Sparkles size={19} />}
-              placement="review"
-              t={t}
-              onClose={() => setAssistant(false)}
-            >
-              {briefInput}
+
+          {actionError && (
+            <div className="journey-save-toast is-error" role="alert">
+              <p>{actionError}</p>
               <button
                 type="button"
-                className="journey-button journey-wide"
-                onClick={() => switchView('review')}
+                className="journey-text-button"
+                onClick={() => setActionError('')}
               >
-                {t('Review plan', 'Examiner le plan')}
+                {t('Dismiss', 'Fermer')}
               </button>
-            </JourneyPanel>
+            </div>
           )}
-          <div className="journey-chat-shell" hidden={!chatOpen}>
-            <JourneyPanel
-              title={t('Assistant', 'Assistant')}
-              placement="right"
-              t={t}
-              onClose={() => setChatOpen(false)}
-            >
+        </div>
+
+        {chatOpen && (
+          <aside className="buyer-assistant" data-map-panel="assistant" aria-label={t('Assistant', 'Assistant')}>
+            <header className="buyer-assistant-head">
+              <h2>
+                <MessageSquare size={16} aria-hidden="true" />
+                {t('Planning Assistant', 'Assistant de planification')}
+              </h2>
+              <button
+                type="button"
+                className="journey-icon"
+                aria-label={t('Close assistant', 'Fermer l’assistant')}
+                onClick={() => setChatOpen(false)}
+              >
+                <X size={17} />
+              </button>
+            </header>
+            <div className="buyer-assistant-body">
               <JourneyAssistant
                 orgId={orgId}
                 locale={locale}
@@ -1242,298 +1630,66 @@ function Workspace({
                 }}
                 minimumOpportunities={threshold}
                 onOpenPlan={openSavedPlan}
-                onEditCampaign={openCampaign}
+                onEditCampaign={() => setBriefOpen(true)}
                 onRecoverSave={() => openSave()}
               />
-            </JourneyPanel>
-          </div>
-          {view === 'compare' && (
-            <JourneyPanel
-              title={t('Compare shortlisted faces', 'Comparer les faces sélectionnées')}
-              placement="review"
-              t={t}
-              onClose={() => switchView('map')}
-            >
-              <JourneyDayparts
-                locale={locale}
-                daypart={daypart}
-                includedPeriods={includedPeriods}
-                onChange={setDaypart}
-              />
+            </div>
+          </aside>
+        )}
+
+        <div className="mobile-pane-switch" role="group" aria-label={t('Switch view', 'Changer de vue')}>
+          <button
+            type="button"
+            aria-pressed={mobilePane === 'rail'}
+            onClick={() => setMobilePane('rail')}
+          >
+            <Layers size={14} />
+            {t('Boards', 'Panneaux')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={mobilePane === 'map'}
+            onClick={() => {
+              setMobilePane('map');
+              setFocusVersion((v) => v + 1);
+            }}
+          >
+            <MapIcon size={14} />
+            {t('Map', 'Carte')}
+          </button>
+        </div>
+      </section>
+
+      {compareOpen && (
+        <div className="buyer-modal-backdrop" role="dialog" aria-modal="true" aria-label={t('Compare plans', 'Comparer les plans')}>
+          <div className="buyer-modal buyer-modal--wide">
+            <header className="buyer-modal-head">
+              <h3>{t('Compare saved plans on one population', 'Comparer les plans sur une même population')}</h3>
+              <button
+                type="button"
+                className="journey-icon"
+                aria-label={t('Close comparison', 'Fermer')}
+                onClick={() => setCompareOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </header>
+            <div className="buyer-modal-body">
               <JourneyAlternatives
                 orgId={orgId}
                 locale={locale}
                 draft={draft}
+                currentDraftId={work.meta?.recordId}
                 currentName={work.meta?.name || t('Current plan', 'Plan actuel')}
                 study={study}
                 onOpenPlan={openSavedPlan}
                 savedVersion={work.saveState === 'saved' ? work.meta?.revision : undefined}
               />
-              {shortlist.length < 2 ? (
-                <p className="journey-muted">
-                  {t('Add two faces to compare them.', 'Ajoutez deux faces pour les comparer.')}
-                </p>
-              ) : (
-                <div className="journey-compare-grid">
-                  {shortlist.map((item) =>
-                    item.site && item.face ? (
-                      <article key={item.ref.faceId}>
-                        <h3>
-                          {item.site.name} · {item.face.faceLabel}
-                        </h3>
-                        <p className="journey-muted">
-                          {prettyFormat(item.site.format, locale)} · {item.face.width} ×{' '}
-                          {item.face.height} {item.face.units}
-                        </p>
-                        <JourneyFaceEvidence
-                          locale={locale}
-                          faceId={item.ref.faceId}
-                          daypart={daypart}
-                          result={study.result}
-                        />
-                        <RateFacts
-                          estimate={item.estimate}
-                          availability={item.availability}
-                          onRetry={
-                            item.availabilityFailed ? () => facts.retry(item.ref.siteId) : undefined
-                          }
-                          site={item.site}
-                          locale={locale}
-                          t={t}
-                        />
-                        <button
-                          type="button"
-                          className="journey-button"
-                          onClick={() => select(item.ref.siteId, item.ref.faceId)}
-                        >
-                          {t('View board', 'Voir le panneau')}
-                        </button>
-                      </article>
-                    ) : (
-                      <article key={item.ref.faceId}>
-                        <h3>{t('Saved face', 'Face enregistrée')}</h3>
-                        <p className="journey-muted">
-                          {item.error || item.site
-                            ? t('Board facts unavailable.', 'Données du panneau indisponibles.')
-                            : t('Loading board facts…', 'Chargement des données du panneau…')}
-                        </p>
-                      </article>
-                    ),
-                  )}
-                </div>
-              )}
-            </JourneyPanel>
-          )}
-          {view === 'review' && (
-            <JourneyPanel
-              title={t('Review plan', 'Examiner le plan')}
-              placement="review"
-              t={t}
-              onClose={() => switchView('map')}
-              footer={
-                <button
-                  type="button"
-                  className="journey-primary"
-                  disabled={!canPlan}
-                  onClick={() => openSave()}
-                >
-                  <Save size={16} />
-                  {t('Save draft plan', 'Enregistrer le brouillon')}
-                </button>
-              }
-            >
-              <p className="journey-muted">
-                {country ? `${marketLabel(country, locale)} · ` : ''}
-                {selectedCountLabel}
-                {flightDays !== null
-                  ? ` · ${t(`${flightDays}-day flight`, `Campagne de ${flightDays} j`)}`
-                  : ''}
-              </p>
-              <details className="journey-disclosure">
-                <summary>{t('Campaign setup', 'Configuration de campagne')}</summary>
-                {briefInput}
-              </details>
-              {draft.faces.length > 0 && (
-                <p className="journey-muted">
-                  {budgetSummary.fit === 'within'
-                    ? t(
-                        'Published flight estimates fit the budget.',
-                        'Les estimations publiées respectent le budget.',
-                      )
-                    : budgetSummary.fit === 'over'
-                      ? t(
-                          'Published flight estimates exceed the budget.',
-                          'Les estimations publiées dépassent le budget.',
-                        )
-                      : t(
-                          'Budget fit remains unknown until all costs and availability are comparable.',
-                          'Le respect du budget reste inconnu tant que les coûts et disponibilités ne sont pas comparables.',
-                        )}
-                </p>
-              )}
-              <ShortlistFaces {...shortlistProps} />
-              {shortlist.some((item) => item.site?.format === 'digital_led') && (
-                <fieldset className="space-y-3 text-xs">
-                  <legend className="mb-2 font-semibold">
-                    {t('Planned digital display', 'Diffusion numérique prévue')}
-                  </legend>
-                  {shortlist
-                    .filter((item) => item.site?.format === 'digital_led' && item.face)
-                    .map((item) => (
-                      <label className="journey-field" key={item.ref.faceId}>
-                        <span>
-                          {item.site?.name} · {item.face?.faceLabel} ·{' '}
-                          {t('Advertiser spots per loop', 'Spots de l’annonceur par boucle')}
-                        </span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={item.face?.spotsPerLoop ?? 1000}
-                          step={1}
-                          disabled={!item.face?.spotsPerLoop}
-                          value={
-                            modelControls.digitalAllocations?.find(
-                              (row) => row.faceId === item.ref.faceId,
-                            )?.advertiserSpotsPerLoop ?? 1
-                          }
-                          onChange={(event) => {
-                            const count = Number(event.target.value);
-                            if (
-                              Number.isInteger(count) &&
-                              count >= 1 &&
-                              count <= (item.face?.spotsPerLoop ?? 1000)
-                            )
-                              setModelControls({
-                                ...modelControls,
-                                digitalAllocations: [
-                                  ...(modelControls.digitalAllocations ?? []).filter(
-                                    (row) => row.faceId !== item.ref.faceId,
-                                  ),
-                                  { faceId: item.ref.faceId, advertiserSpotsPerLoop: count },
-                                ],
-                              });
-                          }}
-                        />
-                        <small className="text-muted">
-                          {item.face?.spotLengthSeconds} s / {item.face?.loopLengthSeconds} s ·{' '}
-                          {t(
-                            'Planned evenly spaced plays',
-                            'Diffusions prévues à intervalles réguliers',
-                          )}
-                        </small>
-                      </label>
-                    ))}
-                </fieldset>
-              )}
-              <div className="journey-review-model">
-                {canPlan && !unresolvedShortlist ? (
-                  <JourneyModel {...modelProps} stage="review" />
-                ) : (
-                  <>
-                    <h3 className="journey-model-heading">Abonten Audience Model</h3>
-                    <p className="journey-muted">
-                      {canPlan
-                        ? t(
-                            'Check or remove unresolved faces before running audience analysis.',
-                            'Vérifiez ou retirez les faces non résolues avant de lancer l’analyse d’audience.',
-                          )
-                        : t(
-                            'Campaign planning access is required to run audience analysis.',
-                            'Un accès à la planification est requis pour analyser l’audience.',
-                          )}
-                    </p>
-                  </>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  className="journey-button"
-                  disabled={!canPlan}
-                  onClick={() => openSave(true)}
-                >
-                  {t('Save as an alternative', 'Enregistrer une variante')}
-                </button>
-                <button
-                  type="button"
-                  className="journey-button"
-                  onClick={() => switchView('compare')}
-                >
-                  {t('Compare saved alternatives', 'Comparer les variantes enregistrées')}
-                </button>
-              </div>
-            </JourneyPanel>
-          )}
-          {work.saveState === 'saved' && (
-            <div className="journey-save-toast" role="status">
-              <Check size={18} />
-              <div>
-                <strong>{t('Draft saved', 'Brouillon enregistré')}</strong>
-              </div>
-              <button type="button" className="journey-text-button" onClick={work.dismissSave}>
-                {t('Dismiss', 'Fermer')}
-              </button>
-            </div>
-          )}
-          {actionError && (
-            <div className="journey-save-toast" role="alert">
-              <p>{actionError}</p>
-              <button
-                type="button"
-                className="journey-text-button"
-                onClick={() => setActionError('')}
-              >
-                {t('Dismiss', 'Fermer')}
-              </button>
-            </div>
-          )}
-          <div
-            className="journey-bottom"
-            aria-label={t('Draft shortlist', 'Brouillon de sélection')}
-          >
-            <ClipboardList size={18} aria-hidden="true" />
-            <strong>{t('Draft shortlist', 'Brouillon de sélection')}</strong>
-            <span>{selectedCountLabel}</span>
-            <span className="journey-bottom-cost">{totals.length ? totals.join(' · ') : '—'}</span>
-            <small>
-              {work.tabSaved
-                ? t('Saved in this tab', 'Enregistré dans cet onglet')
-                : t('Tab save unavailable', 'Enregistrement local indisponible')}
-              {totals.length
-                ? ` · ${fullyChecked ? t('Published media estimates', 'Estimations média publiées') : t('Partial media estimates', 'Estimations média partielles')}`
-                : ''}
-            </small>
-            {study.pending && (
-              <small role="status">
-                {t('Study running', 'Étude en cours')} · {study.job?.progress.completed ?? 0}/
-                {study.job?.progress.total ?? '…'}
-              </small>
-            )}
-            <div className="journey-bottom-actions">
-              {study.pending && (
-                <button
-                  type="button"
-                  className="journey-button"
-                  onClick={() => void study.cancel()}
-                >
-                  {t('Cancel study', 'Annuler l’étude')}
-                </button>
-              )}
-              <button
-                type="button"
-                className="journey-button"
-                disabled={draft.faces.length < 2}
-                onClick={() => switchView('compare')}
-              >
-                {t('Compare', 'Comparer')}
-              </button>
-              <button type="button" className="journey-button" onClick={() => switchView('review')}>
-                {t('Review shortlist', 'Examiner la sélection')}
-              </button>
             </div>
           </div>
-        </section>
-      </div>
+        </div>
+      )}
+
       {savingDialog && (
         <PlanningDraftDialog
           name={planName}
@@ -1547,10 +1703,7 @@ function Workspace({
           busy={work.saveState === 'saving'}
           error={
             work.saveState === 'error'
-              ? t(
-                  'The draft could not be saved. Try again.',
-                  'Impossible d’enregistrer le brouillon. Réessayez.',
-                )
+              ? t('The plan could not be saved. Try again.', 'Impossible d’enregistrer le plan.')
               : ''
           }
           conflict={work.saveState === 'conflict'}
@@ -1564,15 +1717,15 @@ function Workspace({
           replayPending={Boolean(work.meta?.pendingCreate)}
         />
       )}
+
       {work.replacement && (
         <PlanningReplacementDialog
           locale={locale}
           onContinue={() => {
             work.resolveReplacement(true);
             setSavingDialog(false);
-            setSelection(null);
+            setInspectedSiteId(null);
             setThresholdEdit(null);
-            setStudySiteId(null);
             setPage(1);
           }}
           onCancel={() => work.resolveReplacement(false)}

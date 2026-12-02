@@ -25,8 +25,12 @@ export function useJourneyInventory(
   search: string,
   format: string,
   page: number,
+  catalog: 'all' | 'partner' | 'demo' | 'research' = 'all',
+  locationIds?: string[],
+  pageSize = PAGE_SIZE,
 ) {
-  const key = JSON.stringify([country, search.trim(), format, page]);
+  const locParam = locationIds?.length ? locationIds.join(',') : '';
+  const key = JSON.stringify([country, locParam, search.trim(), format, page, catalog, pageSize]);
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{
     key: string;
@@ -38,7 +42,14 @@ export function useJourneyInventory(
       () => {
         void searchAgencySites(
           orgId,
-          { country, search: search.trim(), format, page, limit: PAGE_SIZE },
+          {
+            ...(locParam ? { locations: locParam } : { country }),
+            search: search.trim(),
+            format,
+            page,
+            limit: pageSize,
+            ...(catalog !== 'all' ? { catalog } : {}),
+          },
           controller.signal,
         ).then(
           (value) => {
@@ -55,12 +66,12 @@ export function useJourneyInventory(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [orgId, country, search, format, page, key, retry]);
+  }, [orgId, country, locParam, search, format, page, catalog, pageSize, key, retry]);
   const current = result?.key === key ? result.data : null;
   return {
     boards: current?.value?.items ?? [],
     total: current?.value?.total ?? 0,
-    pageSize: PAGE_SIZE,
+    pageSize,
     status: current?.error ? 'error' : current ? 'ready' : 'loading',
     retry: () => {
       setResult(null);

@@ -1,4 +1,9 @@
 import type { PlanningFitPreferences } from '@abonten/contracts/planning-draft';
+import type {
+  BudgetSplitRecommendationRequest,
+  BudgetSplitRecommendationResult,
+  PlanningLocationSearchResponse,
+} from '@abonten/contracts/planning-study';
 import type { ResearchProvenance } from '../../../api/src/common/research-inventory';
 import { apiJson } from './api';
 import type { SiteDetail } from './sites-api';
@@ -217,12 +222,29 @@ export function getSiteOptions(
 export interface AgencyMarketplaceQuery {
   city?: string;
   country?: string;
+  locations?: string;
   format?: string;
+  catalog?: 'all' | 'partner' | 'demo' | 'research';
   search?: string;
   startDate?: string;
   endDate?: string;
   page?: number;
   limit?: number;
+}
+
+export interface AgencyMarketplaceFaceSummary {
+  id: string;
+  faceLabel: string;
+  bookable: boolean;
+  width: number;
+  height: number;
+  units: string;
+  pixelWidth?: number | null;
+  pixelHeight?: number | null;
+  spotLengthSeconds?: number | null;
+  loopLengthSeconds?: number | null;
+  spotsPerLoop?: number | null;
+  hasPlanningProfile: boolean;
 }
 
 export interface AgencyMarketplaceSite {
@@ -238,14 +260,27 @@ export interface AgencyMarketplaceSite {
   format: string;
   city: string;
   country: string;
+  admin1Name?: string | null;
+  admin2Name?: string | null;
+  marketName?: string | null;
   latitude: number;
   longitude: number;
   width: number | null;
   height: number | null;
   area: number | null;
+  units?: string | null;
   illuminationType: string;
   faceCount: string | number;
+  faces?: AgencyMarketplaceFaceSummary[];
   startingPrice: string | number | null;
+  startingRate?: {
+    currency: string;
+    perDay?: number | null;
+    perWeek?: number | null;
+    perMonth?: number | null;
+  } | null;
+  frontAssetId?: string | null;
+  frontAssetRef?: string | null;
   thumbnail: string | null;
   keyMetadata: Record<string, unknown> | null;
 }
@@ -268,6 +303,36 @@ export function getAgencySite(
 ): Promise<SiteDetail> {
   return apiJson(`/api/marketplace/${encodeURIComponent(siteId)}`, {
     headers: headers(orgId),
+    signal,
+  });
+}
+
+export function listMarketplaceLocations(
+  orgId: string,
+  params: { country?: string; search?: string; parentId?: string } = {},
+  signal?: AbortSignal,
+): Promise<PlanningLocationSearchResponse> {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value) query.set(key, value);
+  }
+  const suffix = query.toString() ? `?${query}` : '';
+  return apiJson(`/api/marketplace/locations${suffix}`, {
+    headers: headers(orgId),
+    signal,
+  });
+}
+
+export function recommendBudgetSplit(
+  orgId: string,
+  body: BudgetSplitRecommendationRequest,
+  signal?: AbortSignal,
+): Promise<BudgetSplitRecommendationResult> {
+  return apiJson(`${PLANNING_BASE}/budget-split/recommend`, {
+    method: 'POST',
+    headers: { ...headers(orgId), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    timeoutMs: 30000,
     signal,
   });
 }
