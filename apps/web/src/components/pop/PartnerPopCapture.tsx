@@ -30,6 +30,7 @@ import {
   uploadPopPhoto,
 } from '../../lib/pop-monitoring-api';
 import { useAuth } from '../auth/AuthProvider';
+import { BookingStatusBadge } from '../booking/BookingStatusBadge';
 import { useLocale } from '../LocaleProvider';
 import { GeofenceBadge, PopConditionBadge, PopPhotoThumbnail } from './PopStatusBadge';
 
@@ -407,7 +408,7 @@ export function PartnerPopCapture() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold leading-tight ${
               isOnline
                 ? 'border-success/40 bg-success/15 text-success'
                 : 'border-warning/40 bg-warning/15 text-warning'
@@ -513,19 +514,19 @@ export function PartnerPopCapture() {
                         </div>
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
                           {a.openIssueCount > 0 ? (
-                            <span className="rounded-full border border-error/40 bg-error/15 px-2 py-0.5 text-[11px] font-semibold text-error">
+                            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-error/40 bg-error/15 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-error">
                               {t('Issue Flagged', 'Incident ouvert')}
                             </span>
                           ) : a.checkedToday ? (
-                            <span className="rounded-full border border-success/40 bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success">
+                            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-success/40 bg-success/15 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-success">
                               {t('Checked Today', 'Vérifié aujourd’hui')}
                             </span>
                           ) : (
-                            <span className="rounded-full border border-warning/40 bg-warning/15 px-2 py-0.5 text-[11px] font-semibold text-warning">
+                            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-warning/40 bg-warning/15 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-warning">
                               {t('Needs Check', 'À vérifier')}
                             </span>
                           )}
-                          <span className="text-[11px] text-muted">{a.bookingStatus}</span>
+                          <BookingStatusBadge status={a.bookingStatus} locale={locale} />
                         </div>
                       </button>
                     </li>
@@ -546,7 +547,7 @@ export function PartnerPopCapture() {
                 )}
               </p>
               <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="rounded-full border border-success/40 bg-success/15 px-2.5 py-0.5 text-[11px] font-semibold text-success">
+                <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-success/40 bg-success/15 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-success">
                   {offlineQueue.length} {t('Pending Offline', 'en file')}
                 </span>
                 {offlineQueue.length > 0 && isOnline && (
@@ -579,9 +580,7 @@ export function PartnerPopCapture() {
                     {selectedAssignment.startDate} → {selectedAssignment.endDate}
                   </p>
                 </div>
-                <span className="rounded-full border border-success/40 bg-success/15 px-3 py-1 text-xs font-semibold text-success">
-                  {selectedAssignment.bookingStatus}
-                </span>
+                <BookingStatusBadge status={selectedAssignment.bookingStatus} locale={locale} />
               </div>
 
               {correctingPop && (
@@ -845,7 +844,7 @@ export function PartnerPopCapture() {
                                 locale={locale}
                               />
                               {pop.integrity.supersedesPopId && (
-                                <span className="rounded-full border border-info/40 bg-info/15 px-2 py-0.5 text-[10px] font-semibold text-info">
+                                <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-info/40 bg-info/15 px-2 py-0.5 text-[10px] font-semibold leading-tight text-info">
                                   {t('Correction', 'Correction')}
                                 </span>
                               )}

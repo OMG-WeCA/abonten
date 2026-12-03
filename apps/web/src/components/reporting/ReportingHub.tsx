@@ -40,7 +40,9 @@ import {
   listReportSchedules,
 } from '../../lib/reporting-api';
 import { useAuth } from '../auth/AuthProvider';
+import { BookingStatusBadge } from '../booking/BookingStatusBadge';
 import { useLocale } from '../LocaleProvider';
+import { PopConditionBadge } from '../pop/PopStatusBadge';
 
 function formatMoney(amount: number, currency: string, locale: string): string {
   const tag = locale === 'fr' ? 'fr-FR' : 'en-US';
@@ -300,16 +302,19 @@ export function ReportingHub() {
         ? t('Monthly · 1st 08:00 UTC', 'Mensuel · 1er 08:00 UTC')
         : t('Weekly · Mon 08:00 UTC', 'Hebdo · Lun 08:00 UTC');
 
-  const bookingPillClass = (status: string) => {
-    if (status === 'confirmed') return 'border-success/40 bg-success/15 text-success';
-    if (status === 'held') return 'border-warning/40 bg-warning/15 text-warning';
-    return 'border-info/40 bg-info/15 text-info';
+  const formatSeverityLabel = (sev: string | null) => {
+    const key = (sev ?? 'open').toLowerCase();
+    if (key === 'critical') return t('Critical', 'Critique');
+    if (key === 'high') return t('High', 'Haute');
+    if (key === 'medium') return t('Medium', 'Moyenne');
+    if (key === 'low') return t('Low', 'Basse');
+    return t('Open', 'Ouvert');
   };
 
-  const popPillClass = (status: string | null) => {
-    if (!status) return 'border-border bg-surface text-muted';
-    if (status === 'intact') return 'border-success/40 bg-success/15 text-success';
-    return 'border-error/40 bg-error/15 text-error';
+  const utilizationLabel = (status: 'booked' | 'requested' | 'idle') => {
+    if (status === 'booked') return t('Booked', 'Réservé');
+    if (status === 'requested') return t('Requested', 'Demandé');
+    return t('Idle', 'Libre');
   };
 
   return (
@@ -329,14 +334,14 @@ export function ReportingHub() {
           <p className="mt-1 max-w-2xl text-sm text-muted">{pageSubtitle}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 lg:shrink-0 lg:flex-nowrap">
           {activeKind === 'campaign_delivery' &&
             (deliveryReport?.availableCampaigns.length ?? 0) > 0 && (
               <select
                 aria-label={t('Select campaign', 'Sélectionner une campagne')}
                 value={selectedCampaignId ?? deliveryReport?.campaign?.id ?? ''}
                 onChange={(e) => setSelectedCampaignId(e.target.value)}
-                className="h-10 rounded-lg border border-border bg-surface px-3 text-sm font-semibold text-foreground outline-none transition focus:border-primary"
+                className="h-10 max-w-[270px] truncate rounded-lg border border-border bg-surface px-3 text-sm font-semibold text-foreground outline-none transition focus:border-primary"
               >
                 {deliveryReport?.availableCampaigns.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -350,7 +355,7 @@ export function ReportingHub() {
             type="button"
             disabled={loading || !canExportCurrent || exporting !== null}
             onClick={() => void handleExport('csv')}
-            className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-surface px-4 text-sm font-semibold text-foreground transition hover:bg-surface-2 disabled:opacity-50"
+            className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-border bg-surface px-4 text-sm font-semibold text-foreground transition hover:bg-surface-2 disabled:opacity-50"
           >
             {exporting === 'csv' ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -364,7 +369,7 @@ export function ReportingHub() {
             type="button"
             disabled={loading || !canExportCurrent || exporting !== null}
             onClick={() => void handleExport('pdf')}
-            className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-white transition hover:bg-primary-hover disabled:opacity-50"
+            className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-primary px-4 text-sm font-bold text-white transition hover:bg-primary-hover disabled:opacity-50"
           >
             {exporting === 'pdf' ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -562,9 +567,11 @@ export function ReportingHub() {
                 </span>
               </div>
               {deliveryReport.campaign.fxRateRef && (
-                <span className="rounded-full border border-info/40 bg-info/15 px-3 py-1 font-bold text-info">
+                <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-info/40 bg-info/15 px-3 py-1 font-bold leading-tight text-info">
                   FX {t('Locked:', 'Verrouillé :')}{' '}
-                  {deliveryReport.campaign.fxRateRef.toLocaleString('en-US')}{' '}
+                  {deliveryReport.campaign.fxRateRef.toLocaleString('en-US', {
+                    maximumFractionDigits: 2,
+                  })}{' '}
                   {deliveryReport.campaign.currency}/USD
                 </span>
               )}
@@ -630,40 +637,40 @@ export function ReportingHub() {
                             </p>
                           </td>
                           <td className="border-y border-border px-3 py-3">
-                            <span
-                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold capitalize ${bookingPillClass(row.bookingStatus)}`}
-                            >
-                              {row.bookingStatus}
-                            </span>
+                            <BookingStatusBadge status={row.bookingStatus} locale={locale} />
                           </td>
                           <td className="border-y border-border px-3 py-3">
-                            <span
-                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold ${popPillClass(row.latestPopStatus)}`}
-                            >
-                              {row.latestPopStatus
-                                ? `${row.latestPopStatus.replace(/_/g, ' ')}${
-                                    row.latestPopDistanceMetres !== null
-                                      ? ` (${row.latestPopDistanceMetres}m)`
-                                      : ''
-                                  }`
-                                : t('Awaiting Check', 'En attente')}
-                            </span>
+                            {row.latestPopStatus ? (
+                              <PopConditionBadge
+                                status={row.latestPopStatus}
+                                locale={locale}
+                                detail={
+                                  row.latestPopDistanceMetres !== null
+                                    ? `${row.latestPopDistanceMetres}m`
+                                    : null
+                                }
+                              />
+                            ) : (
+                              <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-border bg-surface px-2.5 py-0.5 text-xs font-semibold leading-tight text-muted">
+                                {t('Awaiting Check', 'En attente')}
+                              </span>
+                            )}
                           </td>
-                          <td className="border-y border-border px-3 py-3 font-bold tabular-nums text-foreground">
+                          <td className="whitespace-nowrap border-y border-border px-3 py-3 font-bold tabular-nums text-foreground">
                             {formatMoney(
                               row.quoteSubtotal > 0 ? row.quoteSubtotal : row.rate,
                               row.currency,
                               locale,
                             )}
                           </td>
-                          <td className="rounded-r-lg border-y border-r border-border px-3 py-3 text-right">
+                          <td className="whitespace-nowrap rounded-r-lg border-y border-r border-border px-3 py-3 text-right">
                             <span
-                              className={`text-xs font-bold ${
+                              className={`whitespace-nowrap text-xs font-bold ${
                                 row.openIssueCount > 0 ? 'text-error' : 'text-success'
                               }`}
                             >
                               {row.openIssueCount > 0
-                                ? `${row.openIssueCount} ${row.highestIssueSeverity ?? 'open'}`
+                                ? `${row.openIssueCount} ${formatSeverityLabel(row.highestIssueSeverity)}`
                                 : t('0 Open', '0 ouvert')}
                             </span>
                           </td>
@@ -988,7 +995,7 @@ export function ReportingHub() {
                         </td>
                         <td className="border-y border-border px-3 py-3">
                           <span
-                            className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold capitalize ${
+                            className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-tight ${
                               site.utilizationStatus === 'booked'
                                 ? 'border-success/40 bg-success/15 text-success'
                                 : site.utilizationStatus === 'requested'
@@ -996,15 +1003,15 @@ export function ReportingHub() {
                                   : 'border-warning/40 bg-warning/15 text-warning'
                             }`}
                           >
-                            {site.utilizationStatus}
+                            {utilizationLabel(site.utilizationStatus)}
                           </span>
                         </td>
-                        <td className="border-y border-border px-3 py-3 text-xs font-semibold text-muted">
+                        <td className="whitespace-nowrap border-y border-border px-3 py-3 text-xs font-semibold text-muted">
                           {site.activeBookingCount > 0
                             ? `${site.activeBookingCount} ${t('active', 'actif')}`
                             : `0 ${t('active', 'actif')}`}
                         </td>
-                        <td className="rounded-r-lg border-y border-r border-border px-3 py-3 text-right font-bold tabular-nums text-foreground">
+                        <td className="whitespace-nowrap rounded-r-lg border-y border-r border-border px-3 py-3 text-right font-bold tabular-nums text-foreground">
                           {formatMoney(
                             site.confirmedRevenue + site.pipelineRevenue,
                             site.currency,
@@ -1360,8 +1367,8 @@ function ExportsAndSchedulesSidebar({
               className="rounded-xl border border-border bg-surface-2 p-3"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full border border-info/40 bg-info/15 px-2.5 py-0.5 text-[10px] font-bold text-info">
-                  <CalendarClock className="h-3 w-3" />
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-info/40 bg-info/15 px-2.5 py-0.5 text-[10px] font-bold leading-tight text-info">
+                  <CalendarClock className="h-3 w-3 shrink-0" />
                   {cadenceLabel(sched.cadence)}
                 </span>
                 <button

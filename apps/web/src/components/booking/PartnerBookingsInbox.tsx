@@ -447,7 +447,7 @@ export function PartnerBookingsInbox() {
                     </h2>
                     {b.status !== 'cancelled' && (
                       <span
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight ${
                           hasConflict
                             ? 'border-error/40 bg-error/15 text-error'
                             : 'border-success/40 bg-success/15 text-success'
@@ -623,16 +623,16 @@ export function PartnerBookingsInbox() {
               {t('Face Availability Timeline', 'Calendrier de disponibilité des faces')}
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
-              <span className="rounded-full border border-success/40 bg-success/15 px-2.5 py-0.5 text-success">
+              <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-success/40 bg-success/15 px-2.5 py-0.5 leading-tight text-success">
                 {t('Confirmed', 'Confirmé')}
               </span>
-              <span className="rounded-full border border-warning/40 bg-warning/15 px-2.5 py-0.5 text-warning">
+              <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-warning/40 bg-warning/15 px-2.5 py-0.5 leading-tight text-warning">
                 {t('Held', 'Option')}
               </span>
-              <span className="rounded-full border border-info/40 bg-info/15 px-2.5 py-0.5 text-info">
+              <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-info/40 bg-info/15 px-2.5 py-0.5 leading-tight text-info">
                 {t('Requested', 'Demandé')}
               </span>
-              <span className="rounded-full border border-border bg-surface-2 px-2.5 py-0.5 text-muted">
+              <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-border bg-surface-2 px-2.5 py-0.5 leading-tight text-muted">
                 {t('Blackout', 'Indisponible')}
               </span>
             </div>

@@ -20,15 +20,15 @@ async function renderSamplePopJpeg(title: string, subtitle: string, accentHex: s
       </linearGradient>
     </defs>
     <rect width="960" height="540" fill="url(#sky)"/>
-    <rect x="0" y="385" width="960" height="155" fill="#0A0E27"/>
-    <rect x="462" y="255" width="36" height="165" fill="#2B3863"/>
-    <rect x="190" y="92" width="580" height="196" rx="10" fill="#131A3A" stroke="${accentHex}" stroke-width="5"/>
-    <rect x="210" y="112" width="540" height="156" rx="6" fill="#1D2A5C"/>
-    <text x="480" y="176" text-anchor="middle" font-family="sans-serif" font-size="30" font-weight="700" fill="#FFFFFF">${title}</text>
-    <text x="480" y="216" text-anchor="middle" font-family="sans-serif" font-size="18" fill="#9BA8C7">${subtitle}</text>
-    <rect x="24" y="24" width="290" height="34" rx="17" fill="${accentHex}"/>
-    <text x="169" y="46" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#0A0E27">SAMPLE SEED PLACEHOLDER PROOF</text>
-    <text x="24" y="512" font-family="monospace" font-size="14" fill="#9BA8C7">Synthetic sample photo for preview — not live field evidence</text>
+    <rect x="0" y="375" width="960" height="165" fill="#0A0E27"/>
+    <rect x="462" y="275" width="36" height="145" fill="#2B3863"/>
+    <rect x="190" y="114" width="580" height="190" rx="10" fill="#131A3A" stroke="${accentHex}" stroke-width="5"/>
+    <rect x="210" y="134" width="540" height="150" rx="6" fill="#1D2A5C"/>
+    <text x="480" y="196" text-anchor="middle" font-family="sans-serif" font-size="30" font-weight="700" fill="#FFFFFF">${title}</text>
+    <text x="480" y="236" text-anchor="middle" font-family="sans-serif" font-size="18" fill="#9BA8C7">${subtitle}</text>
+    <rect x="28" y="54" width="290" height="32" rx="16" fill="${accentHex}"/>
+    <text x="173" y="75" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#0A0E27">SAMPLE SEED PLACEHOLDER PROOF</text>
+    <text x="28" y="472" font-family="monospace" font-size="14" fill="#9BA8C7">Synthetic sample photo for preview — not live field evidence</text>
   </svg>`;
   return sharp(Buffer.from(svg)).jpeg({ quality: 86 }).toBuffer();
 }

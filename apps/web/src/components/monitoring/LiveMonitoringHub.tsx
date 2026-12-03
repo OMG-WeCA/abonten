@@ -30,6 +30,7 @@ import {
 } from '../../lib/pop-monitoring-api';
 import { useAuth } from '../auth/AuthProvider';
 import { useLocale } from '../LocaleProvider';
+import { BookingStatusBadge } from '../booking/BookingStatusBadge';
 import {
   GeofenceBadge,
   IssueSeverityBadge,
@@ -338,8 +339,8 @@ export function LiveMonitoringHub() {
       {openIssues.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-error/50 bg-error/10 px-4 py-3.5">
           <div className="flex flex-wrap items-center gap-2.5 text-sm">
-            <span className="inline-flex items-center gap-1 rounded-full border border-error/50 bg-surface px-2.5 py-0.5 text-xs font-bold text-error">
-              <ShieldAlert size={13} aria-hidden="true" />
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-error/50 bg-surface px-2.5 py-0.5 text-xs font-bold leading-tight text-error">
+              <ShieldAlert size={13} className="shrink-0" aria-hidden="true" />
               {openIssues.length}{' '}
               {t(
                 openIssues.length === 1 ? 'Open Issue' : 'Open Issues',
@@ -348,7 +349,7 @@ export function LiveMonitoringHub() {
             </span>
             <span className="font-semibold text-foreground">{openIssues[0].summary}</span>
             {openIssues[0].dueAt && (
-              <span className="text-xs font-semibold text-warning">
+              <span className="whitespace-nowrap text-xs font-semibold text-warning">
                 {formatSlaCountdown(openIssues[0].dueAt, locale)}
               </span>
             )}
@@ -359,7 +360,7 @@ export function LiveMonitoringHub() {
               setSelectedIssueId(openIssues[0].id);
               setTab('issues');
             }}
-            className="rounded-lg border border-error/50 bg-error/20 px-3.5 py-1.5 text-xs font-bold text-error transition hover:bg-error/30"
+            className="shrink-0 whitespace-nowrap rounded-lg border border-error/50 bg-error/20 px-3.5 py-1.5 text-xs font-bold text-error transition hover:bg-error/30"
           >
             {t('Inspect Issue →', 'Voir l’incident →')}
           </button>
@@ -507,8 +508,28 @@ export function LiveMonitoringHub() {
                   hasIssue ? 'border-error/60' : 'border-border'
                 }`}
               >
+                {/* Card Status Strip (above photo — never overlaps proof imagery) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2 px-3.5 py-2.5">
+                  {pop ? (
+                    <PopConditionBadge status={pop.status} locale={locale} />
+                  ) : (
+                    <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-warning/40 bg-warning/15 px-2.5 py-0.5 text-xs font-semibold leading-tight text-warning">
+                      {t('Awaiting Check', 'En attente')}
+                    </span>
+                  )}
+                  {pop ? (
+                    <GeofenceBadge
+                      status={pop.integrity.geofenceStatus}
+                      distanceMetres={pop.integrity.distanceMetres}
+                      locale={locale}
+                    />
+                  ) : (
+                    <BookingStatusBadge status={face.bookingStatus} locale={locale} />
+                  )}
+                </div>
+
                 {/* Photo Header */}
-                <div className="relative h-48 bg-surface-2">
+                <div className="relative h-48 overflow-hidden bg-surface-2">
                   {photo ? (
                     <button
                       type="button"
@@ -518,12 +539,12 @@ export function LiveMonitoringHub() {
                           title: `${face.siteCode} · ${face.siteName} (Face ${face.faceLabel})`,
                         })
                       }
-                      className="h-full w-full cursor-zoom-in text-left"
+                      className="block h-full w-full cursor-zoom-in text-left"
                     >
                       <PopPhotoThumbnail
                         fileUrl={photo.fileUrl}
                         alt={`${face.siteCode} proof`}
-                        className="h-48 w-full object-cover"
+                        className="h-48 w-full object-cover transition duration-200 hover:scale-[1.02]"
                       />
                     </button>
                   ) : (
@@ -532,24 +553,6 @@ export function LiveMonitoringHub() {
                       <span>
                         {t('Awaiting field photo', 'En attente de photo terrain')}
                       </span>
-                    </div>
-                  )}
-                  <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap gap-1.5">
-                    {pop ? (
-                      <PopConditionBadge status={pop.status} locale={locale} />
-                    ) : (
-                      <span className="rounded-full border border-warning/40 bg-surface/90 px-2.5 py-0.5 text-xs font-semibold text-warning">
-                        {t('Awaiting Check', 'En attente')}
-                      </span>
-                    )}
-                  </div>
-                  {pop && (
-                    <div className="pointer-events-none absolute right-3 top-3">
-                      <GeofenceBadge
-                        status={pop.integrity.geofenceStatus}
-                        distanceMetres={pop.integrity.distanceMetres}
-                        locale={locale}
-                      />
                     </div>
                   )}
                 </div>
@@ -914,7 +917,7 @@ export function LiveMonitoringHub() {
                           locale={locale}
                         />
                         {pop.integrity.supersedesPopId && (
-                          <span className="rounded-full border border-info/40 bg-info/15 px-2 py-0.5 text-[10px] font-semibold text-info">
+                          <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-info/40 bg-info/15 px-2 py-0.5 text-[10px] font-semibold leading-tight text-info">
                             {t('Appended Correction', 'Correction ajoutée')}
                           </span>
                         )}

@@ -10,57 +10,50 @@ import type {
 } from '@abonten/contracts/pop-monitoring';
 import { fetchPopPhotoObjectUrl } from '../../lib/pop-monitoring-api';
 
+export function formatPopConditionLabel(
+  status: PopConditionStatus | string,
+  locale: 'en' | 'fr',
+): string {
+  const fr = locale === 'fr';
+  const labels: Record<string, string> = {
+    intact: fr ? 'Intact' : 'Intact',
+    damaged: fr ? 'Endommagé' : 'Damaged',
+    creative_missing: fr ? 'Visuel absent' : 'Creative Missing',
+    lighting_issue: fr ? 'Problème éclairage' : 'Lighting Issue',
+    wrong_creative: fr ? 'Mauvais visuel' : 'Wrong Creative',
+    obstructed: fr ? 'Obstrué' : 'Obstructed',
+    competitor_overlap: fr ? 'Conflit concurrent' : 'Competitor Overlap',
+    site_down: fr ? 'Site hors service' : 'Site Down',
+  };
+  return labels[status] ?? status.replaceAll('_', ' ');
+}
+
 export function PopConditionBadge({
   status,
   locale,
+  detail,
 }: {
   status: PopConditionStatus | string;
   locale: 'en' | 'fr';
+  detail?: string | null;
 }) {
-  const fr = locale === 'fr';
-  const map: Record<string, { label: string; cls: string }> = {
-    intact: {
-      label: fr ? 'Intact' : 'Intact',
-      cls: 'border-success/40 bg-success/15 text-success',
-    },
-    damaged: {
-      label: fr ? 'Endommagé' : 'Damaged',
-      cls: 'border-error/40 bg-error/15 text-error',
-    },
-    creative_missing: {
-      label: fr ? 'Visuel absent' : 'Creative Missing',
-      cls: 'border-error/50 bg-error/20 text-error',
-    },
-    lighting_issue: {
-      label: fr ? 'Problème éclairage' : 'Lighting Issue',
-      cls: 'border-warning/50 bg-warning/15 text-warning',
-    },
-    wrong_creative: {
-      label: fr ? 'Mauvais visuel' : 'Wrong Creative',
-      cls: 'border-error/50 bg-error/20 text-error',
-    },
-    obstructed: {
-      label: fr ? 'Obstrué' : 'Obstructed',
-      cls: 'border-warning/50 bg-warning/15 text-warning',
-    },
-    competitor_overlap: {
-      label: fr ? 'Conflit concurrent' : 'Competitor Overlap',
-      cls: 'border-warning/50 bg-warning/15 text-warning',
-    },
-    site_down: {
-      label: fr ? 'Site hors service' : 'Site Down',
-      cls: 'border-error/50 bg-error/20 text-error',
-    },
+  const clsMap: Record<string, string> = {
+    intact: 'border-success/40 bg-success/15 text-success',
+    damaged: 'border-error/40 bg-error/15 text-error',
+    creative_missing: 'border-error/50 bg-error/20 text-error',
+    lighting_issue: 'border-warning/50 bg-warning/15 text-warning',
+    wrong_creative: 'border-error/50 bg-error/20 text-error',
+    obstructed: 'border-warning/50 bg-warning/15 text-warning',
+    competitor_overlap: 'border-warning/50 bg-warning/15 text-warning',
+    site_down: 'border-error/50 bg-error/20 text-error',
   };
-  const entry = map[status] ?? {
-    label: status.replaceAll('_', ' '),
-    cls: 'border-border bg-surface-2 text-muted',
-  };
+  const cls = clsMap[status] ?? 'border-border bg-surface-2 text-muted';
+  const label = formatPopConditionLabel(status, locale);
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${entry.cls}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-tight ${cls}`}
     >
-      {entry.label}
+      {detail ? `${label} · ${detail}` : label}
     </span>
   );
 }
@@ -77,8 +70,8 @@ export function GeofenceBadge({
   const fr = locale === 'fr';
   if (status === 'verified') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-success/40 bg-success/15 px-2.5 py-0.5 text-[11px] font-semibold text-success">
-        <CheckCircle2 size={11} aria-hidden="true" />
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-success/40 bg-success/15 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-success">
+        <CheckCircle2 size={11} className="shrink-0" aria-hidden="true" />
         {distanceMetres !== null
           ? fr
             ? `À ${distanceMetres} m · GPS vérifié`
@@ -91,8 +84,8 @@ export function GeofenceBadge({
   }
   if (status === 'warning') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/15 px-2.5 py-0.5 text-[11px] font-semibold text-warning">
-        <MapPin size={11} aria-hidden="true" />
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-warning/40 bg-warning/15 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-warning">
+        <MapPin size={11} className="shrink-0" aria-hidden="true" />
         {distanceMetres !== null
           ? fr
             ? `À ${distanceMetres} m · Proche`
@@ -105,8 +98,8 @@ export function GeofenceBadge({
   }
   if (status === 'out_of_range') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-error/40 bg-error/15 px-2.5 py-0.5 text-[11px] font-semibold text-error">
-        <AlertTriangle size={11} aria-hidden="true" />
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-error/40 bg-error/15 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-error">
+        <AlertTriangle size={11} className="shrink-0" aria-hidden="true" />
         {distanceMetres !== null
           ? fr
             ? `Hors zone (${distanceMetres} m)`
@@ -118,8 +111,8 @@ export function GeofenceBadge({
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-2 px-2.5 py-0.5 text-[11px] font-semibold text-muted">
-      <MapPin size={11} aria-hidden="true" />
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface-2 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-muted">
+      <MapPin size={11} className="shrink-0" aria-hidden="true" />
       {fr ? 'GPS non renseigné' : 'No GPS captured'}
     </span>
   );
@@ -155,7 +148,7 @@ export function IssueStatusBadge({
   const entry = map[status] ?? { label: status, cls: 'border-border bg-surface-2 text-muted' };
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${entry.cls}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-tight ${entry.cls}`}
     >
       {entry.label}
     </span>
@@ -179,7 +172,7 @@ export function IssueSeverityBadge({
   const entry = map[severity] ?? { label: severity, cls: 'border-border bg-surface-2 text-muted' };
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${entry.cls}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight ${entry.cls}`}
     >
       {entry.label}
     </span>

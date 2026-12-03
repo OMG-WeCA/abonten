@@ -539,7 +539,7 @@ export function AgencyCampaignsHub() {
                       <FileCheck2 size={14} aria-hidden="true" />
                       {t('Quote & FX Snapshot', 'Devis et taux de change')}
                     </h3>
-                    <span className="rounded-full border border-success/40 bg-success/10 px-2.5 py-0.5 text-[11px] font-semibold text-success">
+                    <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-success/40 bg-success/10 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-success">
                       {issuedQuotes.length} {t('Issued', 'Émis')} · {draftQuotes.length}{' '}
                       {t('Draft', 'Brouillon')}
                     </span>
@@ -577,8 +577,8 @@ export function AgencyCampaignsHub() {
                   <p className="text-[11px] text-info">
                     {sampleFxRef
                       ? t(
-                          `FX reference locked at quote (${sampleFxRef} vs USD). All transitions recorded in append-only audit log.`,
-                          `Taux FX figé au devis (${sampleFxRef} / USD). Toutes les actions sont auditées.`,
+                          `FX reference locked at quote (${Number(sampleFxRef).toLocaleString('en-US', { maximumFractionDigits: 2 })} vs USD). All transitions recorded in append-only audit log.`,
+                          `Taux FX figé au devis (${Number(sampleFxRef).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} / USD). Toutes les actions sont auditées.`,
                         )
                       : t(
                           'FX snapshot captured per booking line. All transitions recorded in append-only audit log.',
