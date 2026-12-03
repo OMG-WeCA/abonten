@@ -1,6 +1,11 @@
 .agency-workspace-header {
+  position: sticky;
+  top: 0;
+  z-index: 40;
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-background);
+  background: color-mix(in srgb, var(--color-background) 90%, transparent);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
 }
 .agency-workspace-toolbar {
   display: flex;

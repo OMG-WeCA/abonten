@@ -38,8 +38,8 @@ export default function PartnerTermsPage() {
       lang={locale}
       className="min-h-screen bg-background px-4 py-8 text-foreground sm:px-6 sm:py-12"
     >
-      <div className="mx-auto max-w-3xl">
-        <div className="mb-8 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-40 -mx-4 -mt-8 mb-8 border-b border-border bg-background/90 px-4 py-3 backdrop-blur-xl sm:-mx-6 sm:-mt-12 sm:px-6">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-4">
           <button
             type="button"
             onClick={() => (window.history.length > 1 ? router.back() : router.push('/'))}
@@ -50,6 +50,8 @@ export default function PartnerTermsPage() {
           </button>
           <LanguageMenu locale={locale} onChange={setLocale} />
         </div>
+      </header>
+      <div className="mx-auto max-w-3xl">
         {document ? (
           <PartnerTermsDocument document={document} />
         ) : failed ? (
