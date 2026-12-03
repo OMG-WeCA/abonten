@@ -1073,6 +1073,55 @@ histograms **only across spatially disjoint study catchments**; overlapping
 catchments in the same metro are either evaluated jointly in one cohort space or
 explicitly disclosed as overlapping rather than naively double-counted.
 
+**Outdoor Strategy & Map-Sourced POI Intelligence (2026-12-03 amendment).**
+Abonten serves as an end-to-end **Outdoor Intelligence & Strategy Surface** inside the existing
+`/planner` Mapbox buying desk — enabling strategists to reason from commercial intent,
+map-sourced Points of Interest (POIs), and budget trade-offs without requiring every venue or
+retail floor to exist in `billboard_sites`.
+
+- **Map-sourced POI targeting (no venue inventory required).** Strategists define a target POI
+  set from: (a) active PostGIS OpenStreetMap POI imports (`enrichment_features`) and map POI
+  categories (*Mega Supermarkets & Hypermarkets*, *Shopping Malls*, *Open Markets*, *Schools &
+  Universities*, *Banks & Fintech Hubs*, *Hospitals & Pharmacies*, *QSR & Dining*, *Fuel
+  Stations*, *Airports & Transit Hubs*, *Religious Centres*); (b) named retail/chain search
+  (e.g. *Shoprite, Spar, Justrite, Ebeano, Hubmart, Melcom*); or (c) optional tenant-scoped
+  custom pin uploads (client store lists or competitor locations via CSV/XLSX, never shared
+  across tenants). Every POI record retains source, category, coordinates, and import freshness;
+  OSM completeness limitations are disclosed explicitly and an empty match never proves the
+  absence of real venues.
+- **Retail-intercept / POI proximity strategy objective (`poi_proximity`).** Campaign briefs add
+  **POI / Retail Intercept** (and configurable **Blended Corridor + POI** weighting) alongside
+  **Reach (`1+`)**, **Frequency (`N+`)**, and **Both (`Reach & Frequency`)**. Candidate
+  bookable faces inside the configurable trade-zone radius (`250m`, `500m`, `1000m`, default
+  `500m`) are scored by geodesic/approach distance decay to target POI entrances, inbound
+  approach alignment where ADTM flow data exists, retail daypart/weekend traffic weight,
+  incremental uncovered-POI coverage, and cost efficiency (`cost per covered POI`). Modeled
+  retail-intercept scores and store coverage counts (`14 / 19 mega supermarkets covered within
+  500m`) remain explicitly labeled as **modeled proximity / intercept propensity** and are never
+  claimed to be measured point-of-sale lift without an external verified sales-lift study.
+- **Uncovered POI gaps & non-inventoried floor activation reserves.** Target POIs with zero
+  eligible listed OOH faces inside the trade-zone radius are surfaced directly on the map and in
+  the strategy rail as **Coverage Gaps / On-Premise Activation Opportunities** (e.g. retail
+  floor, mall entrance, or POS activations). Strategists may allocate an explicit **Activation
+  Reserve** alongside **Bookable OOH Media Spend** within the same campaign budget; reserves are
+  always displayed separately from live partner rate cards and confirmed quotes.
+- **In-place `/planner` integration & scenario sandbox.** The strategy surface fits inside the
+  existing `/planner` UX without spawning a separate app:
+  1. **Campaign Brief Strip** adds a compact **Target POIs** pill (e.g. `Mega Supermarkets · 500m`)
+     and the `POI Lift` / `Blended` objective selector.
+  2. **Left Buyer Rail** adds a **Strategy** tab (`Inventory | Strategy | Forecast | Plan`) with
+     POI cluster/chain/CSV controls, a live **POI Coverage Meter** (`Covered vs. Uncovered`),
+     **Side-by-Side Scenario Comparison** (*Shop-Lift Proximity*, *City Reach*, *Blended 60/40*
+     against the same budget), per-board selection rationale, and uncovered-POI activation reserves.
+  3. **Map Canvas** plots covered POI pins (emerald), uncovered gap pins (amber), and dashed
+     trade-zone rings (`250m / 500m / 1km`) on the existing Mapbox canvas alongside billboards,
+     ADTM flows, and the floating Daypart Switcher.
+  4. **AI Strategist Co-Pilot** (existing Assistant drawer) accepts natural-language briefs
+     (e.g. *"Maximize shop lift around every mega supermarket in Lagos within ₦25M"*), invokes
+     bounded server-side POI spatial tools, plots covered/uncovered POIs and recommended boards
+     live on the map, and hands the winning scenario straight into **Plan → Campaign → Booking**
+     or a **Client Strategy Rationale PDF/CSV export**.
+
 **Agency work continuity (2026-10-06 amendment).** The agency dashboard is a
 workspace home with a primary start-plan action, direct marketplace access,
 personal saved planning drafts, and actionable checks derived from those drafts.
