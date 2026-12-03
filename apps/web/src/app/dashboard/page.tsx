@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { PartnerDashboard } from '../../components/dashboard/PartnerDashboard';
+import { AdminCommandCenter } from '../../components/admin/AdminCommandCenter';
 import { WorkspaceFrame } from '../../components/account/WorkspaceFrame';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { useLocale } from '../../components/LocaleProvider';
@@ -50,6 +51,13 @@ export default function DashboardPage() {
     return (
       <WorkspaceFrame current="dashboard">
         <PartnerDashboard key={activeOrganization?.organizationId} />
+      </WorkspaceFrame>
+    );
+
+  if (type === 'platform' && isPlatformAdmin)
+    return (
+      <WorkspaceFrame current="dashboard">
+        <AdminCommandCenter key={activeOrganization?.organizationId} />
       </WorkspaceFrame>
     );
 

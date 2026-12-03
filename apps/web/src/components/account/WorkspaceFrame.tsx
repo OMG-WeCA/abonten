@@ -11,6 +11,7 @@ import {
   Camera,
   ChevronDown,
   CircleUserRound,
+  FileSearch,
   Landmark as LandmarkIcon,
   LayoutGrid,
   LogOut,
@@ -18,6 +19,7 @@ import {
   RefreshCw,
   Settings2,
   ShieldCheck,
+  UserPlus,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -40,6 +42,9 @@ export function WorkspaceFrame({
     | 'settings'
     | 'sites'
     | 'review'
+    | 'admin_inventory'
+    | 'admin_governance'
+    | 'admin_invitations'
     | 'campaigns'
     | 'bookings'
     | 'pop'
@@ -161,7 +166,7 @@ export function WorkspaceFrame({
         />
       ) : (
         <header className="sticky top-0 z-40 border-b border-border bg-background/90 backdrop-blur-xl">
-          <div className="mx-auto flex min-h-16 max-w-7xl flex-wrap items-center gap-3 px-4 py-2 sm:px-6">
+          <div className="mx-auto flex min-h-16 max-w-7xl flex-wrap items-center gap-2 px-4 py-2 sm:px-6 lg:flex-nowrap">
             <button
               type="button"
               onClick={() => {
@@ -179,9 +184,9 @@ export function WorkspaceFrame({
             </button>
 
             {canReview && activeOrganization.type === 'platform' && organizations.length === 1 ? (
-              <div className="order-3 flex min-w-0 basis-full items-center gap-2 text-sm font-semibold text-muted sm:order-none sm:basis-auto">
-                <ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0" />
-                <span>{locale === 'fr' ? 'Administration plateforme' : 'Platform Admin'}</span>
+              <div className="order-3 flex min-w-0 shrink-0 basis-full items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-surface px-2.5 py-1 text-xs font-bold text-muted sm:order-none sm:basis-auto">
+                <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-primary" />
+                <span>{locale === 'fr' ? 'Admin' : 'Platform Admin'}</span>
               </div>
             ) : (
               <label className="relative order-3 min-w-0 basis-full sm:order-none sm:flex-1 sm:basis-auto sm:max-w-xs">
@@ -333,6 +338,74 @@ export function WorkspaceFrame({
                   </span>
                 </button>
               )}
+              {canReview && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirmUnsavedNavigation()) router.push('/admin/inventory');
+                    }}
+                    className={`flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-semibold transition ${
+                      current === 'admin_inventory'
+                        ? 'bg-primary/10 text-primary'
+                        : 'text-muted hover:bg-surface hover:text-foreground'
+                    }`}
+                  >
+                    <LandmarkIcon className="h-4 w-4" />
+                    <span className="hidden sm:inline">
+                      {locale === 'fr' ? 'Panneaux' : 'Billboards'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirmUnsavedNavigation()) router.push('/admin/review');
+                    }}
+                    className={`flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-semibold transition ${
+                      current === 'review'
+                        ? 'bg-primary/10 text-primary'
+                        : 'text-muted hover:bg-surface hover:text-foreground'
+                    }`}
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    <span className="hidden sm:inline">
+                      {locale === 'fr' ? 'Validation' : 'Review'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirmUnsavedNavigation()) router.push('/admin/governance');
+                    }}
+                    className={`flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-semibold transition ${
+                      current === 'admin_governance'
+                        ? 'bg-primary/10 text-primary'
+                        : 'text-muted hover:bg-surface hover:text-foreground'
+                    }`}
+                  >
+                    <FileSearch className="h-4 w-4" />
+                    <span className="hidden sm:inline">
+                      {locale === 'fr' ? 'Gouvernance' : 'Governance'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirmUnsavedNavigation()) router.push('/admin/invitations');
+                    }}
+                    className={`flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-semibold transition ${
+                      current === 'admin_invitations'
+                        ? 'bg-primary/10 text-primary'
+                        : 'text-muted hover:bg-surface hover:text-foreground'
+                    }`}
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    <span className="hidden sm:inline">
+                      {locale === 'fr' ? 'Invitations' : 'Invitations'}
+                    </span>
+                  </button>
+                </>
+              )}
               {canSeeReports && (
                 <button
                   type="button"
@@ -340,7 +413,7 @@ export function WorkspaceFrame({
                     if (confirmUnsavedNavigation()) router.push('/reports');
                   }}
                   aria-label={locale === 'fr' ? 'Rapports' : 'Reports'}
-                  className={`flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-semibold transition sm:px-3 ${
+                  className={`flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-semibold transition ${
                     current === 'reports'
                       ? 'bg-primary/10 text-primary'
                       : 'text-muted hover:bg-surface hover:text-foreground'
@@ -352,36 +425,23 @@ export function WorkspaceFrame({
                   </span>
                 </button>
               )}
-              {canReview && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (confirmUnsavedNavigation()) router.push('/admin/review');
-                  }}
-                  className={`flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-semibold transition sm:px-3 ${
-                    current === 'review'
-                      ? 'bg-primary/10 text-primary'
-                      : 'text-muted hover:bg-surface hover:text-foreground'
-                  }`}
-                >
-                  <ShieldCheck className="h-4 w-4" />
-                  <span className="hidden sm:inline">{sitesCopy.nav.review}</span>
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
                   if (confirmUnsavedNavigation()) router.push('/settings');
                 }}
                 aria-label={copy.workspace.settings}
-                className={`flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-semibold transition sm:px-3 ${
+                title={copy.workspace.settings}
+                className={`flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-semibold transition ${
                   current === 'settings'
                     ? 'bg-primary/10 text-primary'
                     : 'text-muted hover:bg-surface hover:text-foreground'
                 }`}
               >
                 <Settings2 className="h-4 w-4" />
-                <span className="hidden sm:inline">{copy.workspace.settings}</span>
+                <span className={canReview ? 'hidden 2xl:inline' : 'hidden sm:inline'}>
+                  {copy.workspace.settings}
+                </span>
               </button>
               <button
                 type="button"
@@ -390,14 +450,17 @@ export function WorkspaceFrame({
                     void signOut().then(() => router.replace('/sign-in'));
                 }}
                 aria-label={copy.workspace.signOut}
-                className="ml-1 flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-semibold text-muted transition hover:bg-surface hover:text-foreground sm:px-3"
+                title={copy.workspace.signOut}
+                className="ml-0.5 flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-semibold text-muted transition hover:bg-surface hover:text-foreground"
               >
                 {avatarUrl ? (
                   <img src={avatarUrl} alt="" className="h-5 w-5 rounded-full object-cover" />
                 ) : (
                   <CircleUserRound className="h-4 w-4" />
                 )}
-                <span className="hidden lg:inline">{copy.workspace.signOut}</span>
+                <span className={canReview ? 'hidden 2xl:inline' : 'hidden lg:inline'}>
+                  {copy.workspace.signOut}
+                </span>
                 <LogOut className="hidden h-4 w-4 lg:block" />
               </button>
             </nav>

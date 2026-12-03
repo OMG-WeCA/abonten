@@ -163,7 +163,7 @@ export default function InvitationsPage() {
     ? { pending: 'En attente', expired: 'Expirée', accepted: 'Acceptée', revoked: 'Révoquée' }
     : { pending: 'Pending', expired: 'Expired', accepted: 'Accepted', revoked: 'Revoked' };
   return (
-    <WorkspaceFrame current="review">
+    <WorkspaceFrame current="admin_invitations">
       <div className="mb-7 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-extrabold">{fr ? 'Invitations' : 'Invitations'}</h1>

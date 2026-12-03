@@ -11,3 +11,4 @@ export * from './proof-of-performance';
 export * from './issue';
 export type * from './enrichment';
 export type * from './reporting';
+export type * from './platform-admin';
