@@ -157,6 +157,15 @@ export default function SitesPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          {canManage && capabilities.includes('INVENTORY_BULK_IMPORT') && (
+            <button
+              type="button"
+              onClick={() => router.push('/sites/import')}
+              className="inline-flex min-h-10 items-center rounded-lg border border-border bg-surface-2 px-4 text-sm font-bold transition hover:bg-surface focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              {locale === 'fr' ? 'Importer des sites' : 'Import sites'}
+            </button>
+          )}
           {isPlatformAdmin && pendingCount > 0 && (
             <button
               type="button"

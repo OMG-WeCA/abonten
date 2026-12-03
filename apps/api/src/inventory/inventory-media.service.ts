@@ -209,6 +209,7 @@ export class InventoryMediaService {
     file: MediaFile,
     dto: UploadInventoryMediaDto,
     video: boolean | 'site_video' = false,
+    recovery?: { storageRef?: string; preserveOnError?: boolean },
   ): Promise<SiteAssetEntity> {
     const site = await this.ownedSite(orgId, siteId);
     if (video === true && site.format !== 'digital_led')
@@ -254,7 +255,9 @@ export class InventoryMediaService {
         'Use a full 360° panorama exported as a 2:1 equirectangular image, or upload a site video instead.',
       );
     const evidence = photoEvidence(media, dto, site);
-    const storageRef = `assets/${siteId}/${randomUUID()}.${media.extension}`;
+    // Import staging supplies a server-generated immutable key; never a client path.
+    const storageRef =
+      recovery?.storageRef ?? `assets/${siteId}/${randomUUID()}.${media.extension}`;
     let stored = false;
     try {
       return await this.db.transaction(async (manager) => {
@@ -324,7 +327,10 @@ export class InventoryMediaService {
         return projectMediaAssetEvidence(asset, rows[0]);
       });
     } catch (err) {
-      if (stored) await this.storage.remove(storageRef).catch(() => undefined);
+      // A commit acknowledgement can be lost after the database commits. Imports
+      // retain their journalled object for replay/reconciliation in that case.
+      if (stored && !recovery?.preserveOnError)
+        await this.storage.remove(storageRef).catch(() => undefined);
       throw err;
     }
   }

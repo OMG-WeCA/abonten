@@ -41,7 +41,13 @@ export class StorageService {
   }
 
   /** Store a buffer at `ref` (a relative key/path) and return the same ref. */
-  async store(ref: string, buffer: Buffer, contentType: string): Promise<string> {
+  async store(
+    ref: string,
+    buffer: Buffer,
+    contentType: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    signal?.throwIfAborted();
     this.assertSafeRef(ref);
     if (this.s3) {
       await this.s3.send(
@@ -51,6 +57,7 @@ export class StorageService {
           Body: buffer,
           ContentType: contentType,
         }),
+        { abortSignal: signal },
       );
     } else {
       const resolved = this.resolveRef(ref);
@@ -61,10 +68,15 @@ export class StorageService {
   }
 
   /** Read an object by its internally stored relative ref. */
-  async read(ref: string, maxBytes?: number): Promise<Buffer> {
+  async read(ref: string, maxBytesOrSignal?: number | AbortSignal, signalArg?: AbortSignal): Promise<Buffer> {
+    const maxBytes = typeof maxBytesOrSignal === 'number' ? maxBytesOrSignal : undefined;
+    const signal = typeof maxBytesOrSignal === 'number' ? signalArg : maxBytesOrSignal;
+    signal?.throwIfAborted();
     this.assertSafeRef(ref);
     if (this.s3) {
-      const result = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: ref }));
+      const result = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: ref }), {
+        abortSignal: signal,
+      });
       if (!result.Body) throw new Error('Stored object has no body');
       if (maxBytes !== undefined) {
         const body = result.Body;

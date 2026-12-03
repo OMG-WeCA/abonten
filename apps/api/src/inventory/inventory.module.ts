@@ -1,5 +1,8 @@
 import { ExchangeRatesController } from './exchange-rates.controller';
 import { ExchangeRatesService } from './exchange-rates.service';
+import { InventoryImportController } from './import/import.controller';
+import { InventoryImportService } from './import/import.service';
+import { ImportAdmissionGuard } from './import/import-admission';
 import { MarketsController } from './markets.controller';
 import { Module } from '@nestjs/common';
 import { StorageService } from '../common/storage.service';
@@ -16,6 +19,7 @@ import { GeographicContextService } from '../enrichment/geographic-context.servi
 
 @Module({
   controllers: [
+    InventoryImportController,
     InventoryController,
     InventoryMediaController,
     ExchangeRatesController,
@@ -23,6 +27,8 @@ import { GeographicContextService } from '../enrichment/geographic-context.servi
     GeographicContextController,
   ],
   providers: [
+    InventoryImportService,
+    ImportAdmissionGuard,
     InventoryService,
     ExchangeRatesService,
     StorageService,

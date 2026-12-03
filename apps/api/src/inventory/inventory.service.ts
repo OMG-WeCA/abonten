@@ -188,7 +188,12 @@ export class InventoryService {
   ) {}
 
   // ----------------------------------------------------------------- sites
-  async createSite(orgId: string, dto: CreateSiteDto, actor: Actor = {}) {
+  async createSite(
+    orgId: string,
+    dto: CreateSiteDto,
+    actor: Actor = {},
+    options: { rejectReplay?: boolean } = {},
+  ) {
     dto = {
       ...dto,
       name: dto.name?.trim(),
@@ -207,7 +212,11 @@ export class InventoryService {
         `SELECT ${SITE_DETAIL_COLUMNS} FROM billboard_sites WHERE organization_id = $1 AND client_request_id = $2`,
         [orgId, dto.clientRequestId],
       );
-      if (replayed[0]) return replayed[0];
+      if (replayed[0]) {
+        if (options.rejectReplay)
+          throw new ConflictException('This create operation already belongs to an existing site.');
+        return replayed[0];
+      }
     }
     const code = dto.code?.trim() || `${slug(dto.name)}-${randomSuffix()}`.toUpperCase();
     const area = dto.width * dto.height;
@@ -319,7 +328,13 @@ export class InventoryService {
           `SELECT ${SITE_DETAIL_COLUMNS} FROM billboard_sites WHERE organization_id = $1 AND client_request_id = $2`,
           [orgId, dto.clientRequestId],
         );
-        if (existing[0]) return existing[0];
+        if (existing[0]) {
+          if (options.rejectReplay)
+            throw new ConflictException(
+              'This create operation already belongs to an existing site.',
+            );
+          return existing[0];
+        }
       }
       throw err;
     }

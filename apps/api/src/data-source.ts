@@ -1,5 +1,6 @@
 import { FacePlanningProfile1760000010000 } from './migrations/1760000010000-FacePlanningProfile';
 import { SiteCaptureRequirements1760000008000 } from './migrations/1760000008000-SiteCaptureRequirements';
+import { InventoryImports1760000009000 } from './migrations/1760000009000-InventoryImports';
 import 'reflect-metadata';
 import { PopulationDemographics1760000011000 } from './migrations/1760000011000-PopulationDemographics';
 import { InviteOnlyAdmission1760000007000 } from './migrations/1760000007000-InviteOnlyAdmission';
@@ -51,6 +52,7 @@ export const AppDataSource = new DataSource({
     AgencyResearchInventoryScope1760000006000,
     InviteOnlyAdmission1760000007000,
     SiteCaptureRequirements1760000008000,
+    InventoryImports1760000009000,
     FacePlanningProfile1760000010000,
     PopulationDemographics1760000011000,
   ],
