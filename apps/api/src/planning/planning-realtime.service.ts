@@ -1223,7 +1223,14 @@ export class PlanningRealtimeService {
             15,
             Math.max(1, Number(asNumber(args.radiusKm) ?? plan.radiusKm ?? 6)),
           );
-          const budgetAmount = asNumber(args.budget) ?? plan.budget ?? 15_000_000;
+          const parsedArgBudget = asNumber(args.budget);
+          const parsedPlanBudget = asNumber(plan.budget);
+          const budgetAmount =
+            parsedArgBudget && parsedArgBudget > 0
+              ? parsedArgBudget
+              : parsedPlanBudget && parsedPlanBudget > 0
+                ? parsedPlanBudget
+                : 15_000_000;
           const currency = asString(args.currency, 8) ?? plan.currency ?? market.currency;
           const objectiveRaw = asString(args.objective, 32) ?? plan.objective ?? 'reach';
           const objective =
@@ -1245,10 +1252,48 @@ export class PlanningRealtimeService {
           ] as const;
           const selectedDaypart = validDayparts.find((d) => d === daypartRaw);
 
-          const candidateFaces =
-            Array.isArray(plan.candidates) && plan.candidates.length > 0
-              ? plan.candidates.slice(0, 120)
+          let candidateFaces =
+            Array.isArray(plan.candidates) && plan.candidates.length > 0 && !corridor
+              ? plan.candidates.slice(0, 100)
               : [];
+
+          // If switching to a new corridor or browser had no local candidates yet, discover real listed partner faces near the study center
+          if (candidateFaces.length === 0 && this.db) {
+            const outerKm = radiusKm < 2 ? (radiusKm * 5) / 3 : Math.min(18, radiusKm * 2.5);
+            const rows: Array<{ site_id: string; face_id: string }> = await this.db.transaction(
+              (manager) =>
+                manager.query(
+                  `SELECT s.id::text AS site_id, f.id::text AS face_id
+                     FROM site_faces f
+                     JOIN billboard_sites s ON s.id::text = f.site_id::text
+                    WHERE s.status = 'listed'
+                      AND f.bookable = true
+                      AND s.demo_agency_id IS NULL
+                      AND s.research_agency_id IS NULL
+                      AND lower(s.country) = lower($1)
+                      AND ST_DWithin(
+                        ST_SetSRID(ST_MakePoint(s.longitude, s.latitude), 4326)::geography,
+                        ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography,
+                        $4
+                      )
+                    ORDER BY ST_Distance(
+                      ST_SetSRID(ST_MakePoint(s.longitude, s.latitude), 4326)::geography,
+                      ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography
+                    ) ASC
+                    LIMIT 80`,
+                  [market.labels.en, center.longitude, center.latitude, Math.round(outerKm * 1000)],
+                ),
+            );
+            candidateFaces = rows.map((r) => ({ siteId: r.site_id, faceId: r.face_id }));
+          }
+          if (candidateFaces.length === 0 && Array.isArray(plan.candidates) && plan.candidates.length > 0) {
+            candidateFaces = plan.candidates.slice(0, 100);
+          }
+          if (candidateFaces.length === 0) {
+            throw new BadRequestException(
+              `No listed commercial faces were found near ${preset?.label ?? corridor ?? market.labels.en} within ${radiusKm} km. Try a wider radius or another corridor.`,
+            );
+          }
           const selectedIds = Array.isArray(plan.selectedFaceIds) ? plan.selectedFaceIds : [];
 
           const studyInput = normalizeStudy({
@@ -1267,8 +1312,17 @@ export class PlanningRealtimeService {
             selectedFaceIds: selectedIds.filter((fid) =>
               candidateFaces.some((c) => c.faceId === fid),
             ),
-            dayparts: [...BUSINESS_CAMPAIGN_PERIODS],
-            sampling: { mode: 'recommended', directedPairs: 34 },
+            // Match DEFAULT_STUDY_DAYPARTS in usePlanningStudy.ts so planningStudyBasis matches
+            // on the live map and ADTM flows + ACS picks render immediately.
+            dayparts: BUSINESS_CAMPAIGN_PERIODS.filter((part) =>
+              [
+                'weekday_morning',
+                'weekday_afternoon',
+                'weekday_evening',
+                'weekend_afternoon',
+              ].includes(part.id),
+            ),
+            sampling: { mode: 'recommended', directedPairs: 34, referencePairs: 72 },
             target:
               plan.target && typeof plan.target === 'object' && !Array.isArray(plan.target)
                 ? plan.target
