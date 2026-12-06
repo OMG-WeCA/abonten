@@ -245,11 +245,79 @@ export interface PlatformOrganizationItem {
   country: string | null;
   defaultCurrency: string | null;
   status: 'active' | 'suspended' | string;
+  liveVoiceEnabled: boolean;
+  liveVoiceMaxSessionMinutes: number;
   memberCount: number;
   siteCount: number;
   listedSiteCount: number;
   campaignCount: number;
   createdAt: string;
+}
+
+export type AiUsageFeature = 'brief_planner' | 'text_assistant' | 'live_voice';
+
+export interface UpdateOrganizationAiVoiceInput {
+  liveVoiceEnabled: boolean;
+  liveVoiceMaxSessionMinutes: number;
+  reason?: string;
+}
+
+export interface PlatformAiUsageSummaryResponse {
+  windowDays: number;
+  generatedAt: string;
+  totals: {
+    eventCount: number;
+    voiceSessionCount: number;
+    inputTextTokens: number;
+    cachedInputTextTokens: number;
+    outputTextTokens: number;
+    inputAudioTokens: number;
+    cachedInputAudioTokens: number;
+    outputAudioTokens: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+  };
+  byFeature: Array<{
+    feature: AiUsageFeature | string;
+    eventCount: number;
+    inputTextTokens: number;
+    outputTextTokens: number;
+    inputAudioTokens: number;
+    outputAudioTokens: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+  }>;
+  byOrganization: Array<{
+    organizationId: string;
+    organizationName: string;
+    organizationType: string;
+    liveVoiceEnabled: boolean;
+    liveVoiceMaxSessionMinutes: number;
+    eventCount: number;
+    voiceSessionCount: number;
+    totalTokens: number;
+    inputAudioTokens: number;
+    outputAudioTokens: number;
+    estimatedCostUsd: number;
+    lastActivityAt: string | null;
+  }>;
+  recentEvents: Array<{
+    id: string;
+    organizationId: string;
+    organizationName: string | null;
+    userId: string | null;
+    feature: AiUsageFeature | string;
+    model: string;
+    totalTokens: number;
+    inputTextTokens: number;
+    outputTextTokens: number;
+    inputAudioTokens: number;
+    outputAudioTokens: number;
+    estimatedCostUsd: number;
+    durationSeconds: number | null;
+    status: string;
+    createdAt: string;
+  }>;
 }
 
 export interface PlatformAuditLogListResponse {

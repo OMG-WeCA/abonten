@@ -7,6 +7,11 @@ import {
   PayloadTooLargeException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import {
+  AiUsageService,
+  parseOpenAiUsage,
+  type ParsedTokenUsage,
+} from '../common/ai-usage.service';
 import { OpenAiPlannerProvider, PLANNER_MODEL } from './openai-planner.provider';
 import type { PlanningAgentTurnRequest } from '@abonten/contracts/planning-agent';
 
@@ -48,6 +53,7 @@ export class PlanningAgentProvider {
     private readonly config: ConfigService,
     private readonly planner: OpenAiPlannerProvider,
     @Optional() @Inject(PLANNING_AGENT_RUNTIME) runtime?: PlanningAgentRuntime,
+    @Optional() private readonly aiUsage?: AiUsageService,
   ) {
     this.runtime = runtime ?? { fetch: globalThis.fetch.bind(globalThis), timeoutMs: 90_000 };
   }
@@ -85,6 +91,17 @@ export class PlanningAgentProvider {
         content: request.message,
       },
     ];
+    const totals: ParsedTokenUsage = {
+      inputTextTokens: 0,
+      cachedInputTextTokens: 0,
+      outputTextTokens: 0,
+      inputAudioTokens: 0,
+      cachedInputAudioTokens: 0,
+      outputAudioTokens: 0,
+      totalTokens: 0,
+    };
+    let lastProviderResponseId: string | null = null;
+    let turnSucceeded = false;
     try {
       while (true) {
         abort.signal.throwIfAborted();
@@ -146,6 +163,17 @@ export class PlanningAgentProvider {
           chunks.push(chunk.value);
         }
         const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (object(value)) {
+          if (typeof value.id === 'string') lastProviderResponseId = value.id;
+          const roundUsage = parseOpenAiUsage(value.usage);
+          totals.inputTextTokens += roundUsage.inputTextTokens;
+          totals.cachedInputTextTokens += roundUsage.cachedInputTextTokens;
+          totals.outputTextTokens += roundUsage.outputTextTokens;
+          totals.inputAudioTokens += roundUsage.inputAudioTokens;
+          totals.cachedInputAudioTokens += roundUsage.cachedInputAudioTokens;
+          totals.outputAudioTokens += roundUsage.outputAudioTokens;
+          totals.totalTokens += roundUsage.totalTokens;
+        }
         if (
           !object(value) ||
           value.status !== 'completed' ||
@@ -205,6 +233,7 @@ export class PlanningAgentProvider {
           throw new BadGatewayException(
             'The assistant couldn’t finish this request. Your changes are kept.',
           );
+        turnSucceeded = true;
         return text;
       }
     } catch (error) {
@@ -222,6 +251,18 @@ export class PlanningAgentProvider {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
       admission.release();
+      if (this.aiUsage && totals.totalTokens > 0) {
+        void this.aiUsage.recordUsage({
+          organizationId: actor.organizationId,
+          userId: actor.userId,
+          feature: 'text_assistant',
+          model: PLANNER_MODEL,
+          requestId: request.requestId,
+          providerResponseId: lastProviderResponseId,
+          usage: totals,
+          status: turnSucceeded ? 'succeeded' : 'failed',
+        });
+      }
     }
   }
 }

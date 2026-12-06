@@ -18,6 +18,7 @@ import {
   createRealtimeSession,
   endRealtimeSession,
   executeRealtimeTool,
+  reportRealtimeUsage,
 } from '../../lib/poi-strategy-api';
 import { formatMoney } from '../../lib/number-format';
 import { VoicePlasmaBlob, type PlasmaVoicePhase } from './VoicePlasmaBlob';
@@ -76,6 +77,7 @@ export function LiveVoiceCoPlanner({
   );
   const [errorDetail, setErrorDetail] = useState('');
   const [toolChips, setToolChips] = useState<VoiceToolChip[]>([]);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const inputAnalyserRef = useRef<AnalyserNode | null>(null);
@@ -123,6 +125,8 @@ export function LiveVoiceCoPlanner({
     let attemptDc: RTCDataChannel | null = null;
     let attemptAudioCtx: AudioContext | null = null;
     let connectTimer: ReturnType<typeof setTimeout> | null = null;
+    let deadlineInterval: ReturnType<typeof setInterval> | null = null;
+    let sessionStartedAtMs = Date.now();
     const abort = new AbortController();
 
     // Per-attempt call tracking & response-level tool coordination (prevents duplicate sends & early response.create)
@@ -136,6 +140,10 @@ export function LiveVoiceCoPlanner({
       if (connectTimer !== null) {
         clearTimeout(connectTimer);
         connectTimer = null;
+      }
+      if (deadlineInterval !== null) {
+        clearInterval(deadlineInterval);
+        deadlineInterval = null;
       }
       inputAnalyserRef.current = null;
       outputAnalyserRef.current = null;
@@ -219,6 +227,25 @@ export function LiveVoiceCoPlanner({
           return;
         }
         attemptSessionId = session.sessionId;
+        sessionStartedAtMs = Date.now();
+        const maxSec = session.maxSessionSeconds || session.leaseSeconds || 900;
+        const deadlineMs = session.sessionDeadlineAt || sessionStartedAtMs + maxSec * 1000;
+        setRemainingSeconds(Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000)));
+        deadlineInterval = setInterval(() => {
+          if (attemptCancelled) return;
+          const left = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+          setRemainingSeconds(left);
+          if (left <= 0) {
+            const mins = Math.max(1, Math.round(maxSec / 60));
+            failAndCleanup(
+              'fallback',
+              t(
+                `Session duration limit (${mins} min) reached. Start a new voice session or continue in Text Chat.`,
+                `Limite de durée (${mins} min) atteinte. Relancez une session vocale ou continuez par chat texte.`,
+              ),
+            );
+          }
+        }, 1000);
 
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
           failAndCleanup(
@@ -383,8 +410,17 @@ export function LiveVoiceCoPlanner({
               const full = String(msg.transcript ?? assistantDraft).trim();
               if (full) setCaption(full);
             } else if (type === 'response.done') {
-              const resp = msg.response as { id?: string } | undefined;
+              const resp = msg.response as { id?: string; usage?: Record<string, unknown> } | undefined;
               const respId = String(resp?.id ?? 'default');
+              if (attemptSessionId && resp?.id && resp?.usage) {
+                const elapsedSec = Math.max(0, Math.round((Date.now() - sessionStartedAtMs) / 1000));
+                void reportRealtimeUsage(orgId, {
+                  sessionId: attemptSessionId,
+                  providerResponseId: String(resp.id),
+                  usage: resp.usage,
+                  durationSeconds: elapsedSec,
+                });
+              }
               completedResponses.add(respId);
               if ((pendingByResponse.get(respId) ?? 0) === 0) {
                 setPhase('listening');
@@ -637,6 +673,19 @@ export function LiveVoiceCoPlanner({
                             ? t('Mic Unavailable', 'Micro indisponible')
                             : t('Voice Error', 'Erreur vocale')}
               </span>
+              {remainingSeconds !== null &&
+                (phase === 'listening' ||
+                  phase === 'thinking' ||
+                  phase === 'speaking' ||
+                  phase === 'tool_running') && (
+                  <span
+                    className="jarvis-tool-chip"
+                    data-testid="live-voice-timer"
+                    title={t('Remaining session time', 'Temps restant de la session')}
+                  >
+                    {`${String(Math.floor(remainingSeconds / 60)).padStart(2, '0')}:${String(remainingSeconds % 60).padStart(2, '0')}`}
+                  </span>
+                )}
             </div>
             <p className="jarvis-caption">{errorDetail || caption}</p>
             {toolChips.length > 0 && (

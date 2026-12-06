@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { ENTITIES } from './entities';
 import { DatabaseService } from './database.service';
+import { AiUsageService } from './ai-usage.service';
 
 // Provides a PostgreSQL/PostGIS DataSource. Lazy: a DataSource only connects on
 // .initialize(), which DatabaseService does on first repository use — not at boot.
@@ -32,7 +33,8 @@ export function createRuntimeDataSource(cfg: ConfigService): DataSource {
       useFactory: createRuntimeDataSource,
     },
     DatabaseService,
+    AiUsageService,
   ],
-  exports: [DataSource, DatabaseService],
+  exports: [DataSource, DatabaseService, AiUsageService],
 })
 export class DatabaseModule {}

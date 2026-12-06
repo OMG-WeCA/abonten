@@ -18,11 +18,14 @@ import type {
   RealtimeToolCallRequest,
   RealtimeToolCallResponse,
   RealtimeUiAction,
+  RealtimeUsageReportRequest,
   RealtimeVoiceSessionRequest,
   RealtimeVoiceSessionResponse,
   StrategyScenarioId,
 } from '@abonten/contracts/poi-strategy';
 import type { AuthenticatedUser } from '../auth/authenticated-user';
+import { AiUsageService, parseOpenAiUsage } from '../common/ai-usage.service';
+import { DatabaseService } from '../common/database.service';
 import { RedisService } from '../common/redis.service';
 import { MarketplaceService } from '../marketplace/marketplace.service';
 import { PlanningDraftsService } from './planning-drafts.service';
@@ -47,6 +50,8 @@ interface RealtimeLeaseRecord {
   locale: 'en' | 'fr';
   model: string;
   createdAt: number;
+  maxSessionSeconds: number;
+  expiresAtMs: number;
 }
 
 interface CachedToolReceipt {
@@ -362,6 +367,8 @@ export class PlanningRealtimeService {
     private readonly poiStrategy: PoiStrategyService,
     private readonly marketplace: MarketplaceService,
     @Optional() @Inject(REALTIME_RUNTIME) runtime?: RealtimeRuntime,
+    @Optional() private readonly db?: DatabaseService,
+    @Optional() private readonly aiUsage?: AiUsageService,
   ) {
     this.runtime = runtime ?? { fetch: globalThis.fetch.bind(globalThis), timeoutMs: 20_000 };
   }
@@ -379,10 +386,62 @@ export class PlanningRealtimeService {
     return Boolean(this.apiKey) && flag !== 'false' && flag !== '0';
   }
 
+  async getOrgVoicePolicy(
+    orgId: string,
+  ): Promise<{ enabled: boolean; maxSessionMinutes: number }> {
+    if (!orgId) return { enabled: false, maxSessionMinutes: 15 };
+    if (!this.db) {
+      // Unit tests without a DB instance explicitly control availability via env config
+      return { enabled: true, maxSessionMinutes: 15 };
+    }
+    const rows: Array<{ live_voice_enabled: boolean; live_voice_max_session_minutes: number }> =
+      await this.db.transaction((manager) =>
+        manager.query(
+          `SELECT live_voice_enabled, live_voice_max_session_minutes
+             FROM organizations
+            WHERE id::text = $1::text
+              AND status = 'active'
+            LIMIT 1`,
+          [orgId],
+        ),
+      );
+    const row = rows[0];
+    if (!row) return { enabled: false, maxSessionMinutes: 15 };
+    const mins = Math.min(60, Math.max(1, Number(row.live_voice_max_session_minutes ?? 15)));
+    return {
+      enabled: Boolean(row.live_voice_enabled),
+      maxSessionMinutes: mins,
+    };
+  }
+
   status() {
     return {
       realtimeAvailable: this.configured,
       realtimeModel: this.configured ? this.model : null,
+      realtimeMaxSessionSeconds: this.configured ? LEASE_TTL_SECONDS : null,
+    };
+  }
+
+  async statusForOrg(orgId: string) {
+    if (!this.configured) {
+      return {
+        realtimeAvailable: false,
+        realtimeModel: null,
+        realtimeMaxSessionSeconds: null,
+      };
+    }
+    const policy = await this.getOrgVoicePolicy(orgId);
+    if (!policy.enabled) {
+      return {
+        realtimeAvailable: false,
+        realtimeModel: null,
+        realtimeMaxSessionSeconds: null,
+      };
+    }
+    return {
+      realtimeAvailable: true,
+      realtimeModel: this.model,
+      realtimeMaxSessionSeconds: policy.maxSessionMinutes * 60,
     };
   }
 
@@ -417,6 +476,16 @@ export class PlanningRealtimeService {
       );
     }
 
+    const policy = await this.getOrgVoicePolicy(actor.orgId);
+    if (!policy.enabled) {
+      throw new ForbiddenException(
+        'Live voice co-planning is disabled for this organization. Ask a platform administrator to enable it.',
+      );
+    }
+    const maxSessionSeconds = policy.maxSessionMinutes * 60;
+    const nowMs = Date.now();
+    const sessionDeadlineAt = nowMs + maxSessionSeconds * 1000;
+
     const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Partial<RealtimeVoiceSessionRequest>;
     const locale: 'en' | 'fr' = body.locale === 'fr' ? 'fr' : 'en';
     const contextKey = asString(body.contextKey, 2000) ?? `planner:${actor.orgId}`;
@@ -445,16 +514,18 @@ export class PlanningRealtimeService {
       contextKey,
       locale,
       model: this.model,
-      createdAt: Date.now(),
+      createdAt: nowMs,
+      maxSessionSeconds,
+      expiresAtMs: sessionDeadlineAt,
     };
     await this.redis.instance.set(
       this.leaseKey(sessionId),
       JSON.stringify(lease),
       'EX',
-      LEASE_TTL_SECONDS,
+      maxSessionSeconds,
     );
     await this.redis.instance.sadd(userKey, sessionId);
-    await this.redis.instance.expire(userKey, LEASE_TTL_SECONDS + 60);
+    await this.redis.instance.expire(userKey, Math.max(LEASE_TTL_SECONDS, maxSessionSeconds) + 60);
 
     const releaseReservedSlot = async () => {
       await this.redis.instance.del(this.leaseKey(sessionId));
@@ -553,11 +624,63 @@ export class PlanningRealtimeService {
       expiresAt,
       model: this.model,
       voice,
-      leaseSeconds: LEASE_TTL_SECONDS,
+      leaseSeconds: maxSessionSeconds,
+      maxSessionSeconds,
+      sessionDeadlineAt,
       realtimeUrl: 'https://api.openai.com/v1/realtime/calls',
       instructions,
       tools: REALTIME_COPLANNER_TOOLS,
     };
+  }
+
+  async recordUsage(
+    actor: RealtimeActor,
+    rawBody: unknown,
+  ): Promise<{ recorded: boolean }> {
+    if (!actor.orgId) {
+      throw new ForbiddenException('Active agency organization is required.');
+    }
+    const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Partial<RealtimeUsageReportRequest>;
+    const sessionId = asString(body.sessionId, 80);
+    const providerResponseId = asString(body.providerResponseId, 120);
+    if (!sessionId || !providerResponseId) {
+      throw new BadRequestException('sessionId and providerResponseId are required.');
+    }
+    const leaseRaw = await this.redis.instance.get(this.leaseKey(sessionId));
+    let model = this.model;
+    let durationSeconds: number | null =
+      typeof body.durationSeconds === 'number' && Number.isFinite(body.durationSeconds)
+        ? Math.max(0, Math.round(body.durationSeconds))
+        : null;
+    if (leaseRaw) {
+      const lease = JSON.parse(leaseRaw) as RealtimeLeaseRecord;
+      if (lease.userId !== actor.user.userId || lease.orgId !== actor.orgId) {
+        throw new ForbiddenException('Voice session does not belong to the active user/organization.');
+      }
+      model = lease.model;
+      if (durationSeconds === null) {
+        durationSeconds = Math.max(0, Math.round((Date.now() - lease.createdAt) / 1000));
+      }
+    } else {
+      // Allow final in-flight response.done right as the session ends if user is an active org member
+      await this.drafts.list({ userId: actor.user.userId, organizationId: actor.orgId });
+    }
+
+    const parsed = parseOpenAiUsage(body.usage);
+    if (this.aiUsage && parsed.totalTokens > 0) {
+      await this.aiUsage.recordUsage({
+        organizationId: actor.orgId,
+        userId: actor.user.userId,
+        feature: 'live_voice',
+        model,
+        sessionId,
+        providerResponseId,
+        usage: parsed,
+        durationSeconds,
+        status: 'succeeded',
+      });
+    }
+    return { recorded: true };
   }
 
   async endSession(actor: RealtimeActor, sessionId: string): Promise<{ ended: boolean }> {
@@ -610,11 +733,19 @@ export class PlanningRealtimeService {
     if (lease.userId !== actor.user.userId || lease.orgId !== actor.orgId) {
       throw new ForbiddenException('Voice session does not belong to the active user/organization.');
     }
-    // Slide BOTH lease TTL and user index TTL while active so concurrency count stays synchronized
-    await this.redis.instance.expire(this.leaseKey(sessionId), LEASE_TTL_SECONDS);
+    // Enforce hard per-account session duration deadline — never extend past expiresAtMs
+    const remainingSec = Math.floor((lease.expiresAtMs - Date.now()) / 1000);
+    if (lease.expiresAtMs && remainingSec <= 0) {
+      await this.endSession(actor, sessionId);
+      throw new ForbiddenException(
+        'This live voice session has reached its configured duration limit.',
+      );
+    }
+    const nextTtl = Math.max(1, remainingSec > 0 ? remainingSec : LEASE_TTL_SECONDS);
+    await this.redis.instance.expire(this.leaseKey(sessionId), nextTtl);
     await this.redis.instance.expire(
       this.userSessionsKey(actor.orgId, actor.user.userId),
-      LEASE_TTL_SECONDS + 60,
+      nextTtl + 60,
     );
 
     // Atomic callId idempotency check

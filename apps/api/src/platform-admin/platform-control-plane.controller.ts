@@ -24,6 +24,7 @@ import {
   CreateAdminMarketDto,
   ModerateBillboardStatusDto,
   UpdateAdminBillboardDto,
+  UpdateOrganizationAiVoiceDto,
   UpdateOrganizationStatusDto,
 } from './dto/platform-control-plane.dto';
 import {
@@ -136,6 +137,29 @@ export class PlatformControlPlaneController {
     @Body() dto: UpdateOrganizationStatusDto,
   ) {
     return this.service.updateOrganizationStatus(this.actor(req), id, dto);
+  }
+
+  @Patch('organizations/:id/ai-voice')
+  @ApiOperation({ summary: 'Enable/disable live voice co-planning and configure max session duration per organization (audit-logged)' })
+  updateOrganizationAiVoice(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateOrganizationAiVoiceDto,
+  ) {
+    return this.service.updateOrganizationAiVoice(this.actor(req), id, dto);
+  }
+
+  @Get('ai-usage')
+  @ApiOperation({ summary: 'Read platform-wide AI token accounting and estimated USD spend across all AI features' })
+  getAiUsageSummary(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Query('days') days?: string,
+  ) {
+    const parsedDays = days ? Number(days) : 30;
+    return this.service.getAiUsageSummary(
+      this.actor(req),
+      Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : 30,
+    );
   }
 
   @Get('audit-logs')

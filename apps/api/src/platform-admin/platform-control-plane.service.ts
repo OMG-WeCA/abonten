@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import type { EntityManager } from 'typeorm';
@@ -12,6 +13,7 @@ import type {
   AdminBillboardListResponse,
   AdminSiteLifecycleStatus,
   AdminSiteModerationAction,
+  PlatformAiUsageSummaryResponse,
   PlatformAuditLogItem,
   PlatformAuditLogListResponse,
   PlatformMarketsAndFxResponse,
@@ -24,6 +26,7 @@ import { UserEntity } from '../auth/entities/user.entity';
 import { CapabilityResolverService } from '../capabilities/capability-resolver.service';
 import { Capability } from '../capabilities/capability.enum';
 import type { OrganizationRole } from '../capabilities/organization-roles';
+import { AiUsageService } from '../common/ai-usage.service';
 import { DatabaseService } from '../common/database.service';
 import { AuditLogEntity } from '../common/entities/audit-log.entity';
 import { BillboardSiteEntity } from '../common/entities/billboard-site.entity';
@@ -38,6 +41,7 @@ import type {
   CreateAdminMarketDto,
   ModerateBillboardStatusDto,
   UpdateAdminBillboardDto,
+  UpdateOrganizationAiVoiceDto,
   UpdateOrganizationStatusDto,
 } from './dto/platform-control-plane.dto';
 
@@ -101,6 +105,7 @@ export class PlatformControlPlaneService {
     private readonly db: DatabaseService,
     private readonly capabilities: CapabilityResolverService,
     private readonly fx: ExchangeRatesService,
+    @Optional() private readonly aiUsage?: AiUsageService,
   ) {}
 
   private async authorize(
@@ -1171,6 +1176,8 @@ export class PlatformControlPlaneService {
           country: string | null;
           default_currency: string | null;
           status: string;
+          live_voice_enabled: boolean;
+          live_voice_max_session_minutes: number;
           member_count: string;
           site_count: string;
           listed_site_count: string;
@@ -1179,7 +1186,8 @@ export class PlatformControlPlaneService {
         }>
       >(`
         SELECT
-          o.id, o.name, o.type, o.country, o.default_currency, o.status, o.created_at,
+          o.id, o.name, o.type, o.country, o.default_currency, o.status,
+          o.live_voice_enabled, o.live_voice_max_session_minutes, o.created_at,
           (SELECT COUNT(*) FROM memberships m WHERE m.organization_id::text = o.id::text AND m.status = 'active')::text AS member_count,
           (SELECT COUNT(*) FROM billboard_sites s WHERE s.organization_id::text = o.id::text AND s.demo_agency_id IS NULL AND s.research_agency_id IS NULL)::text AS site_count,
           (SELECT COUNT(*) FROM billboard_sites s WHERE s.organization_id::text = o.id::text AND s.status = 'listed' AND s.demo_agency_id IS NULL AND s.research_agency_id IS NULL)::text AS listed_site_count,
@@ -1196,12 +1204,85 @@ export class PlatformControlPlaneService {
         country: r.country,
         defaultCurrency: r.default_currency,
         status: r.status,
+        liveVoiceEnabled: Boolean(r.live_voice_enabled),
+        liveVoiceMaxSessionMinutes: Number(r.live_voice_max_session_minutes ?? 15),
         memberCount: Number(r.member_count),
         siteCount: Number(r.site_count),
         listedSiteCount: Number(r.listed_site_count),
         campaignCount: Number(r.campaign_count),
         createdAt: isoDate(r.created_at),
       }));
+    });
+  }
+
+  async updateOrganizationAiVoice(
+    actor: PlatformAdminActor,
+    orgId: string,
+    dto: UpdateOrganizationAiVoiceDto,
+  ): Promise<{ id: string; liveVoiceEnabled: boolean; liveVoiceMaxSessionMinutes: number }> {
+    return this.db.transaction(async (manager) => {
+      await this.authorize(manager, actor, Capability.ORG_MANAGE);
+      const repo = manager.getRepository(OrganizationEntity);
+      const org = await repo.findOne({ where: { id: orgId } });
+      if (!org) throw new NotFoundException('Organization not found.');
+      const minutes = Math.min(60, Math.max(1, Math.round(dto.liveVoiceMaxSessionMinutes)));
+      const prev = {
+        liveVoiceEnabled: Boolean(org.liveVoiceEnabled),
+        liveVoiceMaxSessionMinutes: Number(org.liveVoiceMaxSessionMinutes ?? 15),
+      };
+      org.liveVoiceEnabled = Boolean(dto.liveVoiceEnabled);
+      org.liveVoiceMaxSessionMinutes = minutes;
+      await repo.save(org);
+      await this.writeAudit(
+        manager,
+        actor,
+        'org.ai_voice_updated',
+        'organization',
+        org.id,
+        prev,
+        {
+          liveVoiceEnabled: org.liveVoiceEnabled,
+          liveVoiceMaxSessionMinutes: org.liveVoiceMaxSessionMinutes,
+          reason: dto.reason?.trim() || null,
+          name: org.name,
+        },
+      );
+      return {
+        id: org.id,
+        liveVoiceEnabled: org.liveVoiceEnabled,
+        liveVoiceMaxSessionMinutes: org.liveVoiceMaxSessionMinutes,
+      };
+    });
+  }
+
+  async getAiUsageSummary(
+    actor: PlatformAdminActor,
+    days = 30,
+  ): Promise<PlatformAiUsageSummaryResponse> {
+    return this.db.transaction(async (manager) => {
+      await this.authorize(manager, actor, Capability.AUDIT_VIEW);
+      if (!this.aiUsage) {
+        return {
+          windowDays: days,
+          generatedAt: new Date().toISOString(),
+          totals: {
+            eventCount: 0,
+            voiceSessionCount: 0,
+            inputTextTokens: 0,
+            cachedInputTextTokens: 0,
+            outputTextTokens: 0,
+            inputAudioTokens: 0,
+            cachedInputAudioTokens: 0,
+            outputAudioTokens: 0,
+            totalTokens: 0,
+            estimatedCostUsd: 0,
+          },
+          byFeature: [],
+          byOrganization: [],
+          recentEvents: [],
+        };
+      }
+      return this.aiUsage.getPlatformSummary(manager, days);
     });
   }
 

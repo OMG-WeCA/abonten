@@ -1224,9 +1224,12 @@ function Workspace({
     }
   }
 
-  // Probe agent & OpenAI Realtime voice availability once per org
+  // Probe agent & OpenAI Realtime voice availability once per org (hidden by default unless enabled for org)
   useEffect(() => {
     const controller = new AbortController();
+    setRealtimeAvailable(false);
+    setVoiceOpen(false);
+    setRailCollapsed(false);
     void fetchAgentStatus(orgId, controller.signal).then(
       (st) => setRealtimeAvailable(Boolean(st.realtimeAvailable)),
       () => setRealtimeAvailable(false),
@@ -1358,27 +1361,29 @@ function Workspace({
             <option value="fr">FR</option>
           </select>
         </label>
-        <button
-          type="button"
-          className={`journey-button journey-toolbar-voice${voiceOpen ? ' is-live-voice' : ''}`}
-          aria-pressed={voiceOpen}
-          aria-label={t('Live Voice Co-Planner', 'Co-Planificateur vocal en direct')}
-          data-testid="toolbar-live-voice-btn"
-          onClick={() => {
-            setVoiceOpen((open) => {
-              const next = !open;
-              setRailCollapsed(next);
-              if (next) {
-                setChatOpen(false);
-                setMobilePane('map');
-              }
-              return next;
-            });
-          }}
-        >
-          <Mic size={15} />
-          <span>{voiceOpen ? t('Voice Live', 'Vocal actif') : t('Live Voice', 'Vocal live')}</span>
-        </button>
+        {realtimeAvailable && (
+          <button
+            type="button"
+            className={`journey-button journey-toolbar-voice${voiceOpen ? ' is-live-voice' : ''}`}
+            aria-pressed={voiceOpen}
+            aria-label={t('Live Voice Co-Planner', 'Co-Planificateur vocal en direct')}
+            data-testid="toolbar-live-voice-btn"
+            onClick={() => {
+              setVoiceOpen((open) => {
+                const next = !open;
+                setRailCollapsed(next);
+                if (next) {
+                  setChatOpen(false);
+                  setMobilePane('map');
+                }
+                return next;
+              });
+            }}
+          >
+            <Mic size={15} />
+            <span>{voiceOpen ? t('Voice Live', 'Vocal actif') : t('Live Voice', 'Vocal live')}</span>
+          </button>
+        )}
         <button
           type="button"
           className={`journey-button journey-toolbar-assistant${chatOpen ? ' is-active-btn' : ''}`}

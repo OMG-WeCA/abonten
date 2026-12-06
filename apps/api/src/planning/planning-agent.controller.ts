@@ -20,14 +20,34 @@ export class PlanningAgentController {
     @Optional() private readonly realtime?: PlanningRealtimeService,
   ) {}
   @Get('status')
-  @ApiOperation({ summary: 'Read platform agent and live voice availability without making a provider request' })
-  status() {
+  @ApiOperation({ summary: 'Read platform agent and live voice availability for the active organization without making a provider request' })
+  async status(@Req() req: Request & { user: AuthenticatedUser }) {
+    const orgId =
+      typeof req.headers['x-org-id'] === 'string'
+        ? req.headers['x-org-id']
+        : (req.user.activeOrgId ?? '');
+    const realtimeStatus = this.realtime
+      ? await this.realtime.statusForOrg(orgId)
+      : { realtimeAvailable: false, realtimeModel: null, realtimeMaxSessionSeconds: null };
     return {
       ...this.agent.status(),
-      ...(this.realtime
-        ? this.realtime.status()
-        : { realtimeAvailable: false, realtimeModel: null }),
+      ...realtimeStatus,
     };
+  }
+
+  @Post('realtime-usage')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Record content-free OpenAI Realtime token usage reported by an active voice session' })
+  async recordRealtimeUsage(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body() body: unknown,
+  ) {
+    const orgId =
+      typeof req.headers['x-org-id'] === 'string'
+        ? req.headers['x-org-id']
+        : (req.user.activeOrgId ?? '');
+    if (!this.realtime) return { recorded: false };
+    return this.realtime.recordUsage({ user: req.user, orgId }, body);
   }
 
   @Post('realtime-session')

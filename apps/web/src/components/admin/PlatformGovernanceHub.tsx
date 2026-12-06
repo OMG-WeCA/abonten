@@ -6,10 +6,13 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  Coins,
   Download,
   FileSearch,
   Globe2,
   Loader2,
+  Mic,
+  MicOff,
   Plus,
   RefreshCw,
   Search,
@@ -17,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  PlatformAiUsageSummaryResponse,
   PlatformAuditLogItem,
   PlatformAuditLogListResponse,
   PlatformMarketsAndFxResponse,
@@ -25,9 +29,11 @@ import type {
 import {
   createPlatformMarket,
   downloadAdminCsv,
+  getPlatformAiUsage,
   getPlatformMarketsAndFx,
   listPlatformAuditLogs,
   listPlatformOrganizations,
+  updatePlatformOrganizationAiVoice,
   updatePlatformOrganizationStatus,
 } from '../../lib/platform-admin-api';
 import { useLocale } from '../LocaleProvider';
@@ -47,11 +53,23 @@ export function PlatformGovernanceHub() {
   const t = (en: string, french: string) => (fr ? french : en);
 
   const initialTab = searchParams.get('tab');
-  const [tab, setTab] = useState<'orgs' | 'audit' | 'markets'>(
-    initialTab === 'audit' ? 'audit' : initialTab === 'markets' ? 'markets' : 'orgs',
+  const [tab, setTab] = useState<'orgs' | 'ai' | 'audit' | 'markets'>(
+    initialTab === 'audit'
+      ? 'audit'
+      : initialTab === 'markets'
+        ? 'markets'
+        : initialTab === 'ai'
+          ? 'ai'
+          : 'orgs',
   );
 
   const [orgs, setOrgs] = useState<PlatformOrganizationItem[]>([]);
+  const [aiUsage, setAiUsage] = useState<PlatformAiUsageSummaryResponse | null>(null);
+  const [aiWindowDays, setAiWindowDays] = useState<7 | 30 | 90>(30);
+  const [voiceDrafts, setVoiceDrafts] = useState<
+    Record<string, { enabled: boolean; maxMinutes: number }>
+  >({});
+  const [busyVoiceOrgId, setBusyVoiceOrgId] = useState<string | null>(null);
   const [auditData, setAuditData] = useState<PlatformAuditLogListResponse | null>(null);
   const [marketsFx, setMarketsFx] = useState<PlatformMarketsAndFxResponse | null>(null);
   const [selectedAudit, setSelectedAudit] = useState<PlatformAuditLogItem | null>(null);
@@ -73,8 +91,9 @@ export function PlatformGovernanceHub() {
     setLoading(true);
     setError('');
     try {
-      const [orgsRes, auditRes, marketsRes] = await Promise.all([
+      const [orgsRes, aiRes, auditRes, marketsRes] = await Promise.all([
         listPlatformOrganizations(),
+        getPlatformAiUsage(aiWindowDays),
         listPlatformAuditLogs({
           search: auditSearch,
           action: auditAction,
@@ -84,6 +103,18 @@ export function PlatformGovernanceHub() {
         getPlatformMarketsAndFx(),
       ]);
       setOrgs(orgsRes);
+      setVoiceDrafts(
+        Object.fromEntries(
+          orgsRes.map((o) => [
+            o.id,
+            {
+              enabled: Boolean(o.liveVoiceEnabled),
+              maxMinutes: Number(o.liveVoiceMaxSessionMinutes ?? 15),
+            },
+          ]),
+        ),
+      );
+      setAiUsage(aiRes);
       setAuditData(auditRes);
       setMarketsFx(marketsRes);
       setSelectedAudit((prev) => {
@@ -99,11 +130,47 @@ export function PlatformGovernanceHub() {
     } finally {
       setLoading(false);
     }
-  }, [auditSearch, auditAction, auditPage, fr]);
+  }, [auditSearch, auditAction, auditPage, aiWindowDays, fr]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const handleSaveOrgVoice = async (org: PlatformOrganizationItem) => {
+    const draft = voiceDrafts[org.id] ?? {
+      enabled: org.liveVoiceEnabled,
+      maxMinutes: org.liveVoiceMaxSessionMinutes,
+    };
+    const minutes = Math.min(60, Math.max(1, Math.round(Number(draft.maxMinutes) || 15)));
+    setBusyVoiceOrgId(org.id);
+    setError('');
+    setToast('');
+    try {
+      await updatePlatformOrganizationAiVoice(org.id, {
+        liveVoiceEnabled: draft.enabled,
+        liveVoiceMaxSessionMinutes: minutes,
+        reason: draft.enabled
+          ? `Enabled Live Voice Co-Plan (${minutes} min max session)`
+          : 'Disabled Live Voice Co-Plan',
+      });
+      setToast(
+        draft.enabled
+          ? t(
+              `Live Voice enabled for ${org.name} (max ${minutes} min/session, audit logged).`,
+              `Vocal en direct activé pour ${org.name} (max ${minutes} min/session, journalisé).`,
+            )
+          : t(
+              `Live Voice disabled for ${org.name} (audit logged).`,
+              `Vocal en direct désactivé pour ${org.name} (journalisé).`,
+            ),
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('Voice settings update failed.', 'Échec.'));
+    } finally {
+      setBusyVoiceOrgId(null);
+    }
+  };
 
   const handleToggleOrgStatus = async (org: PlatformOrganizationItem) => {
     const nextStatus = org.status === 'active' ? 'suspended' : 'active';
@@ -229,6 +296,14 @@ export function PlatformGovernanceHub() {
               label: t(`Organizations (${orgs.length})`, `Organisations (${orgs.length})`),
             },
             {
+              id: 'ai' as const,
+              icon: Coins,
+              label: t(
+                `AI Controls & Tokens ($${(aiUsage?.totals.estimatedCostUsd ?? 0).toFixed(2)})`,
+                `IA & Jetons ($${(aiUsage?.totals.estimatedCostUsd ?? 0).toFixed(2)})`,
+              ),
+            },
+            {
               id: 'audit' as const,
               icon: FileSearch,
               label: t(
@@ -308,64 +383,142 @@ export function PlatformGovernanceHub() {
                 {orgs.map((o) => {
                   const isPlatform = o.type === 'platform';
                   const isActive = o.status === 'active';
+                  const vDraft = voiceDrafts[o.id] ?? {
+                    enabled: o.liveVoiceEnabled,
+                    maxMinutes: o.liveVoiceMaxSessionMinutes,
+                  };
+                  const voiceDirty =
+                    vDraft.enabled !== o.liveVoiceEnabled ||
+                    Number(vDraft.maxMinutes) !== Number(o.liveVoiceMaxSessionMinutes);
                   return (
                     <div
                       key={o.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 p-4"
+                      className="space-y-3 rounded-xl border border-border bg-surface-2 p-4"
+                      data-testid={`gov-org-${o.id}`}
                     >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-extrabold text-foreground">{o.name}</span>
-                          <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-info/40 bg-info/15 px-2.5 py-0.5 text-[11px] font-bold leading-tight text-info">
-                            {orgTypeLabel(o.type, fr)}
-                          </span>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold text-foreground">{o.name}</span>
+                            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-info/40 bg-info/15 px-2.5 py-0.5 text-[11px] font-bold leading-tight text-info">
+                              {orgTypeLabel(o.type, fr)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-muted">
+                            {o.country ?? 'WeCA'} · {o.defaultCurrency ?? 'NGN'} · {o.memberCount}{' '}
+                            {t('members', 'membres')}
+                            {o.type === 'media_partner'
+                              ? ` · ${o.listedSiteCount}/${o.siteCount} ${t('sites listed', 'sites publiés')}`
+                              : o.campaignCount > 0
+                                ? ` · ${o.campaignCount} ${t('campaigns', 'campagnes')}`
+                                : ''}
+                          </p>
                         </div>
-                        <p className="text-xs text-muted">
-                          {o.country ?? 'WeCA'} · {o.defaultCurrency ?? 'NGN'} · {o.memberCount}{' '}
-                          {t('members', 'membres')}
-                          {o.type === 'media_partner'
-                            ? ` · ${o.listedSiteCount}/${o.siteCount} ${t('sites listed', 'sites publiés')}`
-                            : o.campaignCount > 0
-                              ? ` · ${o.campaignCount} ${t('campaigns', 'campagnes')}`
-                              : ''}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2.5">
-                        <span
-                          className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-bold leading-tight ${
-                            isPlatform
-                              ? 'border-info/40 bg-info/15 text-info'
-                              : isActive
-                                ? 'border-success/40 bg-success/15 text-success'
-                                : 'border-error/40 bg-error/15 text-error'
-                          }`}
-                        >
-                          {isPlatform
-                            ? t('Protected', 'Protégé')
-                            : isActive
-                              ? t('Active', 'Actif')
-                              : t('Suspended', 'Suspendu')}
-                        </span>
-                        {!isPlatform && (
-                          <button
-                            type="button"
-                            disabled={busyOrgId === o.id}
-                            onClick={() => void handleToggleOrgStatus(o)}
-                            className={`inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg border px-3 text-xs font-bold transition disabled:opacity-50 ${
-                              isActive
-                                ? 'border-warning/50 bg-warning/15 text-warning hover:bg-warning/25'
-                                : 'border-success/50 bg-success/15 text-success hover:bg-success/25'
+                        <div className="flex shrink-0 items-center gap-2.5">
+                          <span
+                            className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-bold leading-tight ${
+                              isPlatform
+                                ? 'border-info/40 bg-info/15 text-info'
+                                : isActive
+                                  ? 'border-success/40 bg-success/15 text-success'
+                                  : 'border-error/40 bg-error/15 text-error'
                             }`}
                           >
-                            {busyOrgId === o.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : isActive ? (
-                              t('Suspend', 'Suspendre')
+                            {isPlatform
+                              ? t('Protected', 'Protégé')
+                              : isActive
+                                ? t('Active', 'Actif')
+                                : t('Suspended', 'Suspendu')}
+                          </span>
+                          {!isPlatform && (
+                            <button
+                              type="button"
+                              disabled={busyOrgId === o.id}
+                              onClick={() => void handleToggleOrgStatus(o)}
+                              className={`inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg border px-3 text-xs font-bold transition disabled:opacity-50 ${
+                                isActive
+                                  ? 'border-warning/50 bg-warning/15 text-warning hover:bg-warning/25'
+                                  : 'border-success/50 bg-success/15 text-success hover:bg-success/25'
+                              }`}
+                            >
+                              {busyOrgId === o.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : isActive ? (
+                                t('Suspend', 'Suspendre')
+                              ) : (
+                                t('Activate', 'Réactiver')
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Per-account Live Voice Co-Plan toggle & session duration */}
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border/60 pt-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={vDraft.enabled}
+                            data-testid={`gov-voice-toggle-${o.id}`}
+                            onClick={() =>
+                              setVoiceDrafts((prev) => ({
+                                ...prev,
+                                [o.id]: { ...vDraft, enabled: !vDraft.enabled },
+                              }))
+                            }
+                            className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-bold transition ${
+                              vDraft.enabled
+                                ? 'border-success/50 bg-success/15 text-success'
+                                : 'border-border bg-surface text-muted'
+                            }`}
+                          >
+                            {vDraft.enabled ? (
+                              <Mic className="h-3 w-3" />
                             ) : (
-                              t('Activate', 'Réactiver')
+                              <MicOff className="h-3 w-3" />
                             )}
+                            {vDraft.enabled
+                              ? t('Live Voice: ON', 'Vocal live : ACTIVÉ')
+                              : t('Live Voice: OFF (Hidden)', 'Vocal live : DÉSACTIVÉ')}
                           </button>
-                        )}
+
+                          <label className="inline-flex items-center gap-1.5 text-xs text-muted">
+                            <span>{t('Session cap:', 'Durée max :')}</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              value={vDraft.maxMinutes}
+                              data-testid={`gov-voice-minutes-${o.id}`}
+                              onChange={(e) =>
+                                setVoiceDrafts((prev) => ({
+                                  ...prev,
+                                  [o.id]: {
+                                    ...vDraft,
+                                    maxMinutes: Math.max(1, Math.min(60, Number(e.target.value) || 1)),
+                                  },
+                                }))
+                              }
+                              className="h-7 w-16 rounded-md border border-border bg-background px-2 text-center text-xs font-bold tabular-nums text-foreground outline-none focus:border-primary"
+                            />
+                            <span>{t('min', 'min')}</span>
+                          </label>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={busyVoiceOrgId === o.id || !voiceDirty}
+                          data-testid={`gov-voice-save-${o.id}`}
+                          onClick={() => void handleSaveOrgVoice(o)}
+                          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 text-[11px] font-bold text-white transition hover:bg-primary-hover disabled:opacity-40"
+                        >
+                          {busyVoiceOrgId === o.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            t('Save Voice Policy', 'Enregistrer')
+                          )}
+                        </button>
                       </div>
                     </div>
                   );
@@ -639,6 +792,178 @@ export function PlatformGovernanceHub() {
               </button>
             </form>
           </aside>
+        </div>
+      )}
+
+      {/* TAB 4: AI CONTROLS & TOKEN ACCOUNTING */}
+      {tab === 'ai' && (
+        <div className="space-y-6" data-testid="gov-ai-usage-panel">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-extrabold text-foreground">
+                {t('Platform AI Token Accounting & Estimated Spend', 'Comptabilité des jetons IA et coût estimé')}
+              </h2>
+              <p className="text-xs text-muted">
+                {t(
+                  'Content-free token ledger across Brief Planner, Text Assistant, and Live Voice Co-Plan.',
+                  'Registre de jetons sans contenu pour le Planificateur, l’Assistant texte et Co-Plan vocal.',
+                )}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 p-1">
+              {([7, 30, 90] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setAiWindowDays(d)}
+                  className={`rounded-md px-3 py-1 text-xs font-bold transition ${
+                    aiWindowDays === d
+                      ? 'bg-primary text-white'
+                      : 'text-muted hover:text-foreground'
+                  }`}
+                >
+                  {d}d
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-border bg-surface p-4">
+              <p className="text-xs font-bold uppercase tracking-wider text-muted">
+                {t('Estimated AI Cost', 'Coût IA estimé')}
+              </p>
+              <p className="mt-1.5 text-2xl font-extrabold tabular-nums text-foreground">
+                ${(aiUsage?.totals.estimatedCostUsd ?? 0).toFixed(4)}
+              </p>
+              <p className="mt-0.5 text-xs text-muted">
+                {t(`Last ${aiWindowDays} days (USD)`, `${aiWindowDays} derniers jours (USD)`)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-border bg-surface p-4">
+              <p className="text-xs font-bold uppercase tracking-wider text-muted">
+                {t('Total Tokens', 'Jetons totaux')}
+              </p>
+              <p className="mt-1.5 text-2xl font-extrabold tabular-nums text-foreground">
+                {(aiUsage?.totals.totalTokens ?? 0).toLocaleString()}
+              </p>
+              <p className="mt-0.5 text-xs text-muted">
+                {(aiUsage?.totals.eventCount ?? 0).toLocaleString()} {t('AI turns recorded', 'appels IA')}
+              </p>
+            </div>
+            <div className="rounded-xl border border-border bg-surface p-4">
+              <p className="text-xs font-bold uppercase tracking-wider text-muted">
+                {t('Audio Tokens (In / Out)', 'Jetons audio (E / S)')}
+              </p>
+              <p className="mt-1.5 text-2xl font-extrabold tabular-nums text-foreground">
+                {(aiUsage?.totals.inputAudioTokens ?? 0).toLocaleString()} /{' '}
+                {(aiUsage?.totals.outputAudioTokens ?? 0).toLocaleString()}
+              </p>
+              <p className="mt-0.5 text-xs text-muted">
+                {aiUsage?.totals.voiceSessionCount ?? 0} {t('live voice sessions', 'sessions vocales')}
+              </p>
+            </div>
+            <div className="rounded-xl border border-border bg-surface p-4">
+              <p className="text-xs font-bold uppercase tracking-wider text-muted">
+                {t('Text Tokens (In / Out)', 'Jetons texte (E / S)')}
+              </p>
+              <p className="mt-1.5 text-2xl font-extrabold tabular-nums text-foreground">
+                {(aiUsage?.totals.inputTextTokens ?? 0).toLocaleString()} /{' '}
+                {(aiUsage?.totals.outputTextTokens ?? 0).toLocaleString()}
+              </p>
+              <p className="mt-0.5 text-xs text-muted">
+                {(aiUsage?.totals.cachedInputTextTokens ?? 0).toLocaleString()} {t('cached', 'en cache')}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-12">
+            <section className="space-y-3 rounded-xl border border-border bg-surface p-5 lg:col-span-5">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
+                {t('Usage by AI Feature', 'Utilisation par fonctionnalité IA')}
+              </h3>
+              {(aiUsage?.byFeature.length ?? 0) === 0 ? (
+                <p className="text-xs text-muted">
+                  {t('No AI token events recorded in this window yet.', 'Aucun jeton IA enregistré sur cette période.')}
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {aiUsage!.byFeature.map((f) => (
+                    <div
+                      key={f.feature}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 p-3.5"
+                    >
+                      <div>
+                        <p className="text-sm font-extrabold text-foreground">
+                          {f.feature === 'live_voice'
+                            ? t('Live Voice Co-Plan', 'Co-Plan vocal live')
+                            : f.feature === 'text_assistant'
+                              ? t('Text Planning Assistant', 'Assistant de planification')
+                              : t('Brief / Plan Optimizer', 'Optimiseur de brief')}
+                        </p>
+                        <p className="text-xs text-muted">
+                          {f.eventCount} {t('turns', 'tours')} · {f.totalTokens.toLocaleString()}{' '}
+                          {t('tokens', 'jetons')}
+                        </p>
+                      </div>
+                      <span className="text-sm font-extrabold tabular-nums text-primary">
+                        ${f.estimatedCostUsd.toFixed(4)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="space-y-3 rounded-xl border border-border bg-surface p-5 lg:col-span-7">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-muted">
+                {t('Per-Account Token Usage & Voice Policy', 'Jetons par compte et politique vocale')}
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border text-[11px] uppercase text-muted">
+                      <th className="py-2 pr-3 font-bold">{t('Organization', 'Organisation')}</th>
+                      <th className="py-2 pr-3 font-bold">{t('Live Voice', 'Vocal')}</th>
+                      <th className="py-2 pr-3 font-bold text-right">{t('Tokens', 'Jetons')}</th>
+                      <th className="py-2 font-bold text-right">{t('Est. USD', 'USD est.')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {(aiUsage?.byOrganization ?? []).map((row) => (
+                      <tr key={row.organizationId}>
+                        <td className="py-2.5 pr-3">
+                          <span className="font-bold text-foreground">{row.organizationName}</span>
+                          <span className="ml-2 text-[11px] text-muted">
+                            ({orgTypeLabel(row.organizationType, fr)})
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <span
+                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                              row.liveVoiceEnabled
+                                ? 'border-success/40 bg-success/15 text-success'
+                                : 'border-border bg-surface-2 text-muted'
+                            }`}
+                          >
+                            {row.liveVoiceEnabled
+                              ? `${t('ON', 'ON')} · ${row.liveVoiceMaxSessionMinutes}m`
+                              : t('OFF', 'OFF')}
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-semibold tabular-nums text-foreground">
+                          {row.totalTokens.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 text-right font-extrabold tabular-nums text-foreground">
+                          ${row.estimatedCostUsd.toFixed(4)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
         </div>
       )}
     </div>

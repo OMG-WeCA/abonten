@@ -9,6 +9,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { AiUsageService, parseOpenAiUsage } from '../common/ai-usage.service';
 import {
   PLANNING_ADVICE_CODES,
   PLANNING_QUESTION_CODES,
@@ -146,6 +147,7 @@ export class OpenAiPlannerProvider {
   constructor(
     private readonly config: ConfigService,
     @Optional() @Inject(PLANNER_RUNTIME) runtime?: PlannerRuntime,
+    @Optional() private readonly aiUsage?: AiUsageService,
   ) {
     this.runtime = runtime ?? {
       fetch: globalThis.fetch.bind(globalThis),
@@ -431,6 +433,21 @@ export class OpenAiPlannerProvider {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
       if (!admission) token.release();
+      if (this.aiUsage && usage) {
+        const parsed = parseOpenAiUsage(usage);
+        if (parsed.totalTokens > 0) {
+          void this.aiUsage.recordUsage({
+            organizationId: scope.orgId,
+            userId: scope.userId,
+            feature: 'brief_planner',
+            model: PLANNER_MODEL,
+            requestId: token.requestId ?? planningRequestId(),
+            providerResponseId: typeof providerRequestId === 'string' ? providerRequestId : null,
+            usage: parsed,
+            status: outcome === 'success' ? 'succeeded' : 'failed',
+          });
+        }
+      }
       emitPlanningTelemetry(
         {
           event: 'agency_planner.provider',

@@ -5,6 +5,7 @@ import type {
   PoiStrategyResponse,
   RealtimeToolCallRequest,
   RealtimeToolCallResponse,
+  RealtimeUsageReportRequest,
   RealtimeVoiceSessionRequest,
   RealtimeVoiceSessionResponse,
 } from '@abonten/contracts/poi-strategy';
@@ -22,6 +23,7 @@ export interface PlanningAgentStatusResponse {
   model: string | null;
   realtimeAvailable: boolean;
   realtimeModel: string | null;
+  realtimeMaxSessionSeconds: number | null;
 }
 
 export async function fetchPoiCategories(
@@ -134,6 +136,18 @@ export async function executeRealtimeTool(
     signal,
     timeoutMs: 30_000,
   });
+}
+
+export async function reportRealtimeUsage(
+  orgId: string,
+  payload: RealtimeUsageReportRequest,
+): Promise<void> {
+  await apiFetch('/api/planning/v1/agent/realtime-usage', {
+    method: 'POST',
+    headers: { 'X-Org-Id': orgId, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    timeoutMs: 10_000,
+  }).catch(() => undefined);
 }
 
 /**

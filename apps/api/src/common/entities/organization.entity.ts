@@ -13,6 +13,9 @@ export class OrganizationEntity {
   @Column({ default: 'active' }) status!: string;
   @Column({ name: 'billing_ref', nullable: true }) billingRef?: string;
   @Column('simple-array', { name: 'allowed_email_domains', nullable: true }) allowedEmailDomains?: string[];
+  @Column({ name: 'live_voice_enabled', default: false }) liveVoiceEnabled!: boolean;
+  @Column({ name: 'live_voice_max_session_minutes', type: 'int', default: 15 })
+  liveVoiceMaxSessionMinutes!: number;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' }) updatedAt!: Date;

@@ -3,11 +3,13 @@ import type {
   AdminBillboardListResponse,
   BulkModerateBillboardsInput,
   ModerateBillboardStatusInput,
+  PlatformAiUsageSummaryResponse,
   PlatformAuditLogListResponse,
   PlatformMarketsAndFxResponse,
   PlatformOrganizationItem,
   PlatformOverviewResponse,
   UpdateAdminBillboardInput,
+  UpdateOrganizationAiVoiceInput,
 } from '@abonten/contracts/platform-admin';
 import { apiFetch } from './api';
 
@@ -177,4 +179,26 @@ export async function createPlatformMarket(input: {
     body: JSON.stringify(input),
   });
   return readJson<{ id: string; name: string; country: string; createdAt: string }>(res);
+}
+
+export async function updatePlatformOrganizationAiVoice(
+  orgId: string,
+  input: UpdateOrganizationAiVoiceInput,
+): Promise<{ id: string; liveVoiceEnabled: boolean; liveVoiceMaxSessionMinutes: number }> {
+  const res = await apiFetch(
+    `/api/platform-admin/organizations/${encodeURIComponent(orgId)}/ai-voice`,
+    {
+      method: 'PATCH',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    },
+  );
+  return readJson<{ id: string; liveVoiceEnabled: boolean; liveVoiceMaxSessionMinutes: number }>(res);
+}
+
+export async function getPlatformAiUsage(days = 30): Promise<PlatformAiUsageSummaryResponse> {
+  const res = await apiFetch(`/api/platform-admin/ai-usage?days=${encodeURIComponent(String(days))}`, {
+    method: 'GET',
+  });
+  return readJson<PlatformAiUsageSummaryResponse>(res);
 }

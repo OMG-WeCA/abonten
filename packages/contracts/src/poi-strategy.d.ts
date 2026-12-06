@@ -177,9 +177,18 @@ export interface RealtimeVoiceSessionResponse {
   model: string;
   voice: string;
   leaseSeconds: number;
+  maxSessionSeconds: number;
+  sessionDeadlineAt: number;
   realtimeUrl: string;
   instructions: string;
   tools: Record<string, unknown>[];
+}
+
+export interface RealtimeUsageReportRequest {
+  sessionId: string;
+  providerResponseId: string;
+  usage: Record<string, unknown>;
+  durationSeconds?: number;
 }
 
 export type RealtimeUiAction =

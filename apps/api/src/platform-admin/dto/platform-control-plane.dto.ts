@@ -4,6 +4,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
@@ -208,4 +209,28 @@ export class CreateAdminMarketDto {
   @MinLength(2)
   @MaxLength(80)
   country!: string;
+}
+
+export class UpdateOrganizationAiVoiceDto {
+  @ApiProperty({ description: 'Enable or disable live bidirectional voice co-planning for this organization' })
+  @IsBoolean()
+  liveVoiceEnabled!: boolean;
+
+  @ApiProperty({
+    description: 'Maximum duration of a single live voice session in minutes (1 to 60)',
+    minimum: 1,
+    maximum: 60,
+    default: 15,
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(60)
+  liveVoiceMaxSessionMinutes!: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  reason?: string;
 }

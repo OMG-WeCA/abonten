@@ -3,6 +3,7 @@ import { SiteCaptureRequirements1760000008000 } from './migrations/1760000008000
 import { InventoryImports1760000009000 } from './migrations/1760000009000-InventoryImports';
 import 'reflect-metadata';
 import { PopulationDemographics1760000011000 } from './migrations/1760000011000-PopulationDemographics';
+import { AiVoiceControlsAndTokenAccounting1760000012000 } from './migrations/1760000012000-AiVoiceControlsAndTokenAccounting';
 import { InviteOnlyAdmission1760000007000 } from './migrations/1760000007000-InviteOnlyAdmission';
 import { DataSource } from 'typeorm';
 import { ENTITIES } from './common/entities';
@@ -55,6 +56,7 @@ export const AppDataSource = new DataSource({
     InventoryImports1760000009000,
     FacePlanningProfile1760000010000,
     PopulationDemographics1760000011000,
+    AiVoiceControlsAndTokenAccounting1760000012000,
   ],
   migrationsRun: false,
   logging: ['error', 'migration'],
