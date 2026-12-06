@@ -8,8 +8,6 @@ import {
   MicOff,
   PhoneOff,
   Scale,
-  Sparkles,
-  Volume2,
   X,
 } from 'lucide-react';
 import type {
@@ -22,15 +20,9 @@ import {
   executeRealtimeTool,
 } from '../../lib/poi-strategy-api';
 import { formatMoney } from '../../lib/number-format';
+import { VoicePlasmaBlob, type PlasmaVoicePhase } from './VoicePlasmaBlob';
 
-type VoicePhase =
-  | 'connecting'
-  | 'listening'
-  | 'thinking'
-  | 'speaking'
-  | 'tool_running'
-  | 'fallback'
-  | 'error';
+type VoicePhase = PlasmaVoicePhase;
 
 interface VoiceToolChip {
   id: string;
@@ -84,9 +76,10 @@ export function LiveVoiceCoPlanner({
   );
   const [errorDetail, setErrorDetail] = useState('');
   const [toolChips, setToolChips] = useState<VoiceToolChip[]>([]);
-  const [levels, setLevels] = useState<number[]>([0.2, 0.35, 0.5, 0.35, 0.25, 0.4, 0.3]);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const inputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
   const activeStreamRef = useRef<MediaStream | null>(null);
@@ -129,7 +122,6 @@ export function LiveVoiceCoPlanner({
     let attemptPc: RTCPeerConnection | null = null;
     let attemptDc: RTCDataChannel | null = null;
     let attemptAudioCtx: AudioContext | null = null;
-    let attemptRaf: number | null = null;
     let connectTimer: ReturnType<typeof setTimeout> | null = null;
     const abort = new AbortController();
 
@@ -145,10 +137,8 @@ export function LiveVoiceCoPlanner({
         clearTimeout(connectTimer);
         connectTimer = null;
       }
-      if (attemptRaf !== null) {
-        cancelAnimationFrame(attemptRaf);
-        attemptRaf = null;
-      }
+      inputAnalyserRef.current = null;
+      outputAnalyserRef.current = null;
       try {
         attemptDc?.close();
       } catch {
@@ -266,7 +256,7 @@ export function LiveVoiceCoPlanner({
         attemptStream = localStream;
         activeStreamRef.current = localStream;
 
-        // Live WebAudio level meter for subtle reactive Voice Orb waveform
+        // Attach live WebAudio AnalyserNode to mic stream (feeds VoicePlasmaBlob at 60fps with zero React re-renders)
         try {
           const AudioCtx =
             window.AudioContext ||
@@ -276,30 +266,35 @@ export function LiveVoiceCoPlanner({
             attemptAudioCtx = ctx;
             const src = ctx.createMediaStreamSource(localStream);
             const analyser = ctx.createAnalyser();
-            analyser.fftSize = 32;
+            analyser.fftSize = 128;
+            analyser.smoothingTimeConstant = 0.78;
             src.connect(analyser);
-            const bins = new Uint8Array(analyser.frequencyBinCount);
-            const tick = () => {
-              if (attemptCancelled) return;
-              analyser.getByteFrequencyData(bins);
-              const sampled = [0, 1, 2, 3, 4, 5, 6].map((idx) =>
-                Math.max(0.16, Math.min(1, (bins[idx] ?? 0) / 170)),
-              );
-              setLevels(sampled);
-              attemptRaf = requestAnimationFrame(tick);
-            };
-            attemptRaf = requestAnimationFrame(tick);
+            inputAnalyserRef.current = analyser;
           }
         } catch {
-          // Visual meter is optional; never block WebRTC
+          // Visual analyser is optional; never block WebRTC
         }
 
         const pc = new RTCPeerConnection();
         attemptPc = pc;
 
         pc.ontrack = (event) => {
-          if (audioElRef.current && event.streams[0]) {
-            audioElRef.current.srcObject = event.streams[0];
+          const remoteStream = event.streams[0];
+          if (audioElRef.current && remoteStream) {
+            audioElRef.current.srcObject = remoteStream;
+          }
+          // Attach second AnalyserNode to Co-Plan's outgoing voice so Liquid Plasma dances to AI speech too
+          if (remoteStream && attemptAudioCtx && !attemptCancelled) {
+            try {
+              const remoteSrc = attemptAudioCtx.createMediaStreamSource(remoteStream);
+              const outAnalyser = attemptAudioCtx.createAnalyser();
+              outAnalyser.fftSize = 128;
+              outAnalyser.smoothingTimeConstant = 0.76;
+              remoteSrc.connect(outAnalyser);
+              outputAnalyserRef.current = outAnalyser;
+            } catch {
+              // ignore if remote track cannot be tapped
+            }
           }
         };
 
@@ -613,16 +608,14 @@ export function LiveVoiceCoPlanner({
         data-testid="live-voice-dock"
       >
         <div className="jarvis-dock-main">
-          <div className={`jarvis-orb is-${phase}`} aria-hidden="true">
-            {phase === 'speaking' ? (
-              <Volume2 size={18} />
-            ) : phase === 'tool_running' ? (
-              <Sparkles size={18} />
-            ) : muted ? (
-              <MicOff size={18} />
-            ) : (
-              <Mic size={18} />
-            )}
+          <div className="coplan-plasma-slot" aria-hidden="true">
+            <VoicePlasmaBlob
+              phase={phase}
+              muted={muted}
+              size={64}
+              inputAnalyserRef={inputAnalyserRef}
+              outputAnalyserRef={outputAnalyserRef}
+            />
           </div>
 
           <div className="jarvis-dock-copy">
@@ -633,24 +626,17 @@ export function LiveVoiceCoPlanner({
                   : phase === 'listening'
                     ? muted
                       ? t('Muted', 'Micro coupé')
-                      : t('Live · Listening', 'En direct · À l’écoute')
+                      : t('Co-Plan · Listening', 'Co-Plan · À l’écoute')
                     : phase === 'thinking'
-                      ? t('Reasoning…', 'Réflexion…')
+                      ? t('Co-Plan · Reasoning…', 'Co-Plan · Réflexion…')
                       : phase === 'tool_running'
                         ? t('Updating Map & Data…', 'Mise à jour carte…')
                         : phase === 'speaking'
-                          ? t('Co-Planner Speaking', 'Co-Planificateur parle')
+                          ? t('Co-Plan · Speaking', 'Co-Plan · Parle')
                           : phase === 'fallback'
                             ? t('Mic Unavailable', 'Micro indisponible')
                             : t('Voice Error', 'Erreur vocale')}
               </span>
-              {(phase === 'listening' || phase === 'speaking') && !muted && (
-                <div className="jarvis-waveform" aria-hidden="true">
-                  {levels.map((lvl, idx) => (
-                    <span key={idx} style={{ transform: `scaleY(${lvl})` }} />
-                  ))}
-                </div>
-              )}
             </div>
             <p className="jarvis-caption">{errorDetail || caption}</p>
             {toolChips.length > 0 && (
