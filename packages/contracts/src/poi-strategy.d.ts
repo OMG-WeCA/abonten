@@ -167,7 +167,7 @@ export interface RealtimeVoiceSessionRequest {
   city?: string;
   budget?: number;
   currency?: string;
-  voice?: 'alloy' | 'ash' | 'ballad' | 'coral' | 'echo' | 'marin' | 'sage' | 'shimmer' | 'verse';
+  voice?: 'alloy' | 'ash' | 'ballad' | 'cedar' | 'coral' | 'echo' | 'marin' | 'sage' | 'shimmer' | 'verse';
 }
 
 export interface RealtimeVoiceSessionResponse {

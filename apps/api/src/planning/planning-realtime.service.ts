@@ -72,11 +72,12 @@ interface StoredSessionStrategy {
 }
 
 const DEFAULT_REALTIME_MODEL = 'gpt-realtime';
-const DEFAULT_VOICE = 'marin';
+const DEFAULT_VOICE = 'cedar';
 const ALLOWED_VOICES = new Set([
   'alloy',
   'ash',
   'ballad',
+  'cedar',
   'coral',
   'echo',
   'marin',
@@ -419,8 +420,13 @@ export class PlanningRealtimeService {
     const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Partial<RealtimeVoiceSessionRequest>;
     const locale: 'en' | 'fr' = body.locale === 'fr' ? 'fr' : 'en';
     const contextKey = asString(body.contextKey, 2000) ?? `planner:${actor.orgId}`;
-    const requestedVoice = asString(body.voice, 32)?.toLowerCase() ?? DEFAULT_VOICE;
-    const voice = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : DEFAULT_VOICE;
+    const configuredDefaultVoice =
+      (this.config.get<string>('OPENAI_REALTIME_VOICE') ?? DEFAULT_VOICE).trim().toLowerCase();
+    const fallbackVoice = ALLOWED_VOICES.has(configuredDefaultVoice)
+      ? configuredDefaultVoice
+      : DEFAULT_VOICE;
+    const requestedVoice = asString(body.voice, 32)?.toLowerCase() ?? fallbackVoice;
+    const voice = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : fallbackVoice;
 
     // Reserve session slot BEFORE calling OpenAI to prevent concurrent minting races (rollback on error)
     const sessionId = randomUUID();
