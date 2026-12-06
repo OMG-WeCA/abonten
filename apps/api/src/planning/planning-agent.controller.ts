@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Optional, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import type { AuthenticatedUser } from '../auth/authenticated-user';
@@ -7,6 +7,7 @@ import { CapabilitiesGuard } from '../capabilities/capabilities.guard';
 import { Capability } from '../capabilities/capability.enum';
 import { RequireCapabilities } from '../capabilities/require-capabilities.decorator';
 import { PlanningAgentService } from './planning-agent.service';
+import { PlanningRealtimeService } from './planning-realtime.service';
 
 @ApiTags('planning-agent-v1')
 @ApiBearerAuth()
@@ -14,11 +15,73 @@ import { PlanningAgentService } from './planning-agent.service';
 @RequireCapabilities(Capability.CAMPAIGN_CREATE, Capability.MARKETPLACE_VIEW)
 @Controller('planning/v1/agent')
 export class PlanningAgentController {
-  constructor(private readonly agent: PlanningAgentService) {}
+  constructor(
+    private readonly agent: PlanningAgentService,
+    @Optional() private readonly realtime?: PlanningRealtimeService,
+  ) {}
   @Get('status')
-  @ApiOperation({ summary: 'Read platform agent availability without making a provider request' })
+  @ApiOperation({ summary: 'Read platform agent and live voice availability without making a provider request' })
   status() {
-    return this.agent.status();
+    return {
+      ...this.agent.status(),
+      ...(this.realtime
+        ? this.realtime.status()
+        : { realtimeAvailable: false, realtimeModel: null }),
+    };
+  }
+
+  @Post('realtime-session')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({
+    summary: 'Mint a short-lived OpenAI Realtime ephemeral client secret for live bidirectional voice co-planning',
+  })
+  async createRealtimeSession(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body() body: unknown,
+  ) {
+    const orgId =
+      typeof req.headers['x-org-id'] === 'string'
+        ? req.headers['x-org-id']
+        : (req.user.activeOrgId ?? '');
+    if (!this.realtime) {
+      return { realtimeAvailable: false };
+    }
+    return this.realtime.createSession({ user: req.user, orgId }, body);
+  }
+
+  @Delete('realtime-session/:sessionId')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Release an active live voice session lease' })
+  async endRealtimeSession(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('sessionId') sessionId: string,
+  ) {
+    const orgId =
+      typeof req.headers['x-org-id'] === 'string'
+        ? req.headers['x-org-id']
+        : (req.user.activeOrgId ?? '');
+    if (!this.realtime) return { ended: true };
+    return this.realtime.endSession({ user: req.user, orgId }, sessionId);
+  }
+
+  @Post('realtime-tool')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Execute a grounded server-side tool invoked by the live voice co-planner over WebRTC',
+  })
+  async executeRealtimeTool(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body() body: unknown,
+  ) {
+    const orgId =
+      typeof req.headers['x-org-id'] === 'string'
+        ? req.headers['x-org-id']
+        : (req.user.activeOrgId ?? '');
+    if (!this.realtime) {
+      throw new Error('Realtime voice service is not configured.');
+    }
+    return this.realtime.executeTool({ user: req.user, orgId }, body);
   }
 
   @Post('turns')

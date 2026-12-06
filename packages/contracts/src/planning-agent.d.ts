@@ -1,5 +1,6 @@
 import type { AgencyPlanningDraftV1, SavedAgencyPlanningDraft } from './planning-draft';
 import type { PlanningStudyJob } from './planning-study';
+import type { PoiStrategyResponse } from './poi-strategy';
 
 export interface PlanningAgentSecCoverage {
   status: 'modeled' | 'unavailable';
@@ -97,6 +98,7 @@ export interface PlanningAgentTurnResult {
   study?: PlanningAgentStudy;
   faces?: PlanningAgentFace[];
   alternatives?: SavedAgencyPlanningDraft[];
+  poiStrategy?: PoiStrategyResponse;
   error?: { code: string; message: string };
 }
 

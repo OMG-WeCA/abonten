@@ -12,6 +12,9 @@ import { PlanningAgentController } from './planning-agent.controller';
 import { PlanningAgentService } from './planning-agent.service';
 import { PlanningAgentTools } from './planning-agent.tools';
 import { PlanningAgentProvider } from './planning-agent.provider';
+import { PoiStrategyController } from './poi-strategy.controller';
+import { PoiStrategyService } from './poi-strategy.service';
+import { PlanningRealtimeService } from './planning-realtime.service';
 
 @Module({
   imports: [InventoryModule, MarketplaceModule, PlanningModule],
@@ -20,12 +23,15 @@ import { PlanningAgentProvider } from './planning-agent.provider';
     PlanningCampaignController,
     TravelDemandController,
     PlanningAgentController,
+    PoiStrategyController,
   ],
   providers: [
     PlanningStudyService,
     PlanningBudgetSplitService,
     MapboxDirectionsProvider,
     TravelDemandService,
+    PoiStrategyService,
+    PlanningRealtimeService,
     PlanningAgentService,
     PlanningAgentTools,
     PlanningAgentProvider,

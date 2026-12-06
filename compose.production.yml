@@ -33,6 +33,10 @@ services:
       AZURE_AD_CLIENT_ID: ${AZURE_AD_CLIENT_ID:-}
       AZURE_AD_CLIENT_SECRET: ${AZURE_AD_CLIENT_SECRET:-}
       AZURE_AD_REDIRECT_URL: ${AZURE_AD_REDIRECT_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_PLANNER_MODEL: ${OPENAI_PLANNER_MODEL:-}
+      OPENAI_REALTIME_MODEL: ${OPENAI_REALTIME_MODEL:-gpt-realtime}
+      OPENAI_REALTIME_ENABLED: ${OPENAI_REALTIME_ENABLED:-true}
     volumes:
       - abonten_enrichment:/app/var/enrichment
     ports:

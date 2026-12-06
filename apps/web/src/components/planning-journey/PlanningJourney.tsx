@@ -13,6 +13,7 @@ import {
   Layers,
   Map as MapIcon,
   MessageSquare,
+  Mic,
   Monitor,
   Moon,
   Plus,
@@ -20,6 +21,7 @@ import {
   Search,
   Sparkles,
   Sun,
+  Target,
   X,
 } from 'lucide-react';
 import { AccountLoading, AccountRecovery } from '../account/WorkspaceFrame';
@@ -72,8 +74,24 @@ import { JourneyAssistant } from './JourneyAssistant';
 import { CampaignBriefBar } from './CampaignBriefBar';
 import { BoardInspector } from './BoardInspector';
 import { PlanCart } from './PlanCart';
+import { StrategyPanel, type StrategyConfigState } from './StrategyPanel';
+import { ScenarioSandboxModal } from './ScenarioSandboxModal';
+import { LiveVoiceCoPlanner } from './LiveVoiceCoPlanner';
 import { useJourneyDraft } from './useJourneyDraft';
 import { useJourneyBoardFacts, useJourneyInventory } from './useJourneyInventory';
+import {
+  downloadStrategyExport,
+  evaluatePoiStrategy,
+  fetchAgentStatus,
+  fetchPoiCategories,
+} from '../../lib/poi-strategy-api';
+import type {
+  PoiCategoryMeta,
+  PoiStrategyRequest,
+  PoiStrategyResponse,
+  RealtimeUiAction,
+  StrategyScenarioId,
+} from '@abonten/contracts/poi-strategy';
 import './planning-journey.css';
 
 interface JourneyIntent {
@@ -83,7 +101,7 @@ interface JourneyIntent {
   focus: string | null;
 }
 
-type RailTab = 'inventory' | 'models' | 'plan';
+type RailTab = 'inventory' | 'strategy' | 'models' | 'plan';
 type CatalogFilter = 'partner' | 'all' | 'demo' | 'research';
 
 const DEFAULT_AUDIENCE: {
@@ -284,7 +302,13 @@ function Workspace({
   const { draft, setDraft } = work;
 
   const [railTab, setRailTab] = useState<RailTab>(
-    intent.view === 'review' ? 'plan' : intent.view === 'models' ? 'models' : 'inventory',
+    intent.view === 'review'
+      ? 'plan'
+      : intent.view === 'models'
+        ? 'models'
+        : intent.view === 'strategy'
+          ? 'strategy'
+          : 'inventory',
   );
   const [catalog, setCatalog] = useState<CatalogFilter>('partner');
   const [briefOpen, setBriefOpen] = useState(
@@ -292,6 +316,36 @@ function Workspace({
   );
   const [compareOpen, setCompareOpen] = useState(intent.view === 'compare');
   const [chatOpen, setChatOpen] = useState(intent.view === 'assistant');
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [realtimeAvailable, setRealtimeAvailable] = useState(false);
+  const [poiCategories, setPoiCategories] = useState<PoiCategoryMeta[]>([]);
+  const [poiCategoriesLoading, setPoiCategoriesLoading] = useState(false);
+  const [strategyConfig, setStrategyConfig] = useState<StrategyConfigState>({
+    categories: ['supermarkets'],
+    chainQuery: '',
+    radiusMeters: 500,
+    includeFloorReserve: true,
+    activeScenario: 'poi_proximity',
+    poiWeight: 0.6,
+    customPins: [],
+    focusCorridor: '',
+  });
+  const [poiStrategy, setPoiStrategy] = useState<PoiStrategyResponse | null>(null);
+  const [strategyLoading, setStrategyLoading] = useState(false);
+  const [strategyError, setStrategyError] = useState('');
+  const [sandboxOpen, setSandboxOpen] = useState(false);
+  const [exportingStrategy, setExportingStrategy] = useState<'pdf' | 'csv' | null>(null);
+  const [flyToTarget, setFlyToTarget] = useState<{
+    latitude: number;
+    longitude: number;
+    zoom?: number;
+    version: number;
+  } | null>(null);
+  const autoStrategyLoadedRef = useRef<string>('');
+  const strategyAbortRef = useRef<AbortController | null>(null);
+  const strategyReqGenRef = useRef(0);
+  const lastStrategyRequestRef = useRef<PoiStrategyRequest | null>(null);
   const [mobilePane, setMobilePane] = useState<'rail' | 'map'>('rail');
   const [inspectedSiteId, setInspectedSiteId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
@@ -963,6 +1017,253 @@ function Workspace({
     [draft.faces],
   );
 
+  const selectedFaceIdSet = useMemo(
+    () => new Set(draft.faces.map((f) => f.faceId)),
+    [draft.faces],
+  );
+
+  const strategyCountry = market?.labels.en ?? draft.country ?? 'Nigeria';
+  const strategyCity = activeLocation?.name || (country === 'NG' ? 'Lagos' : undefined);
+
+  const projectStrategyScenario = (
+    source: PoiStrategyResponse,
+    scenarioId: StrategyScenarioId,
+  ): PoiStrategyResponse => {
+    const sc = source.scenarios.find((s) => s.id === scenarioId) ?? source.scenarios[0];
+    if (!sc) return source;
+    const faceSet = new Set(sc.selectedFaceIds);
+    const faces = source.faces.map((f) => ({
+      ...f,
+      selectedInActiveScenario: faceSet.has(f.faceId),
+    }));
+    const activeFaces = faces.filter((f) => f.selectedInActiveScenario);
+    const gapCount = source.pois.filter((p) => p.coverageStatus === 'no_listed_inventory').length;
+    const perGapReserve =
+      sc.floorActivationReserve > 0 && gapCount > 0
+        ? Math.floor(sc.floorActivationReserve / gapCount)
+        : 0;
+    const pois = source.pois.map((poi) => {
+      const covering = activeFaces.filter((f) => f.coveredPoiIds.includes(poi.id));
+      const coverageStatus =
+        covering.length > 0
+          ? ('covered' as const)
+          : poi.coverageStatus === 'no_listed_inventory'
+            ? ('no_listed_inventory' as const)
+            : ('unselected_or_unavailable' as const);
+      return {
+        ...poi,
+        coverageStatus,
+        coveringFaceIds: covering.map((f) => f.faceId),
+        recommendedFloorReserve:
+          coverageStatus === 'no_listed_inventory' ? perGapReserve : 0,
+      };
+    });
+    return {
+      ...source,
+      activeScenarioId: sc.id,
+      faces,
+      pois,
+    };
+  };
+
+  const buildPoiStrategyPayload = (
+    overrides?: Partial<StrategyConfigState>,
+  ): PoiStrategyRequest => {
+    const cfg = { ...strategyConfig, ...(overrides ?? {}) };
+    const effectiveBudget = activeLocationBudget ?? parseAmount(draft.budget);
+    return {
+      country: strategyCountry,
+      city: strategyCity,
+      categories: cfg.categories.length > 0 ? cfg.categories : ['supermarkets'],
+      chainQuery: cfg.chainQuery.trim() || undefined,
+      customPins: cfg.customPins.length > 0 ? cfg.customPins : undefined,
+      radiusMeters: cfg.radiusMeters,
+      budget: effectiveBudget && effectiveBudget > 0 ? effectiveBudget : 15_000_000,
+      currency: draft.currency || 'NGN',
+      startDate: draft.window.startDate,
+      endDate: draft.window.endDate,
+      activeScenario: cfg.activeScenario,
+      poiWeight: cfg.poiWeight,
+      includeFloorReserve: cfg.includeFloorReserve,
+      focusCorridor: cfg.focusCorridor.trim() || undefined,
+    };
+  };
+
+  async function runPoiStrategy(overrides?: Partial<StrategyConfigState>) {
+    strategyAbortRef.current?.abort();
+    const controller = new AbortController();
+    strategyAbortRef.current = controller;
+    const reqGen = ++strategyReqGenRef.current;
+    const payload = buildPoiStrategyPayload(overrides);
+
+    setStrategyLoading(true);
+    setStrategyError('');
+    try {
+      const result = await evaluatePoiStrategy(orgId, payload, controller.signal);
+      if (controller.signal.aborted || reqGen !== strategyReqGenRef.current) return;
+      lastStrategyRequestRef.current = payload;
+      setPoiStrategy(result);
+      if (result.mapBounds) {
+        setFlyToTarget((prev) => ({
+          latitude: result.mapBounds!.centerLat,
+          longitude: result.mapBounds!.centerLng,
+          zoom: 12,
+          version: (prev?.version ?? 0) + 1,
+        }));
+      }
+    } catch (err) {
+      if (controller.signal.aborted || reqGen !== strategyReqGenRef.current) return;
+      setStrategyError(
+        err instanceof Error
+          ? err.message
+          : t('Could not evaluate POI strategy.', 'Impossible d’évaluer la stratégie POI.'),
+      );
+    } finally {
+      if (reqGen === strategyReqGenRef.current) {
+        setStrategyLoading(false);
+      }
+    }
+  }
+
+  function applyStrategyScenario(scenarioId: StrategyScenarioId, sourceStrategy?: PoiStrategyResponse) {
+    const current = sourceStrategy ?? poiStrategy;
+    if (!current || !canPlan) return;
+    const projected = projectStrategyScenario(current, scenarioId);
+    const sc = projected.scenarios.find((s) => s.id === scenarioId);
+    if (!sc || sc.selectedFaceIds.length === 0) return;
+    const selectedSet = new Set(sc.selectedFaceIds);
+    const nextFaces: AgencyDraftFace[] = projected.faces
+      .filter((f) => selectedSet.has(f.faceId))
+      .slice(0, MAX_DRAFT_FACES)
+      .map((f) => ({ siteId: f.siteId, faceId: f.faceId }));
+    if (nextFaces.length === 0) return;
+    setDraft((prev) => ({ ...prev, faces: nextFaces }));
+    setStrategyConfig((prev) => ({ ...prev, activeScenario: scenarioId }));
+    setPoiStrategy(projected);
+  }
+
+  function toggleStrategyFace(siteId: string, faceId: string) {
+    if (!canPlan) return;
+    setDraft((prev) => {
+      const exists = prev.faces.some((f) => f.faceId === faceId);
+      if (exists) {
+        return { ...prev, faces: prev.faces.filter((f) => f.faceId !== faceId) };
+      }
+      if (prev.faces.length >= MAX_DRAFT_FACES) return prev;
+      return { ...prev, faces: [...prev.faces, { siteId, faceId }] };
+    });
+  }
+
+  async function handleExportStrategy(format: 'pdf' | 'csv') {
+    setExportingStrategy(format);
+    setActionError('');
+    try {
+      const baseReq = lastStrategyRequestRef.current ?? buildPoiStrategyPayload();
+      const exportReq: PoiStrategyRequest = {
+        ...baseReq,
+        activeScenario: poiStrategy?.activeScenarioId ?? baseReq.activeScenario,
+      };
+      await downloadStrategyExport(orgId, exportReq, format);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : t('Could not export strategy file.', 'Impossible d’exporter le fichier.'),
+      );
+    } finally {
+      setExportingStrategy(null);
+    }
+  }
+
+  function handleRealtimeUiAction(action: RealtimeUiAction) {
+    if (action.type === 'plot_poi_strategy') {
+      const st = action.strategy;
+      setPoiStrategy(st);
+      const cats = Array.from(new Set(st.pois.map((p) => p.category)));
+      const snapshotReq: PoiStrategyRequest = {
+        country: st.country,
+        city: st.city ?? undefined,
+        categories: cats.length > 0 ? cats : ['supermarkets'],
+        radiusMeters: st.radiusMeters,
+        budget: st.budget,
+        currency: st.currency,
+        startDate: draft.window.startDate,
+        endDate: draft.window.endDate,
+        activeScenario: st.activeScenarioId,
+        poiWeight: st.poiWeight,
+        includeFloorReserve: st.includeFloorReserve,
+      };
+      lastStrategyRequestRef.current = snapshotReq;
+      setStrategyConfig((prev) => ({
+        ...prev,
+        categories: cats.length > 0 ? cats : prev.categories,
+        radiusMeters: st.radiusMeters,
+        activeScenario: st.activeScenarioId,
+        poiWeight: st.poiWeight,
+        includeFloorReserve: st.includeFloorReserve,
+      }));
+    } else if (action.type === 'select_scenario') {
+      setStrategyConfig((prev) => ({ ...prev, activeScenario: action.scenarioId }));
+      setPoiStrategy((prev) => (prev ? projectStrategyScenario(prev, action.scenarioId) : prev));
+    } else if (action.type === 'fly_to') {
+      setFlyToTarget((prev) => ({
+        latitude: action.latitude,
+        longitude: action.longitude,
+        zoom: action.zoom ?? 13,
+        version: (prev?.version ?? 0) + 1,
+      }));
+    } else if (action.type === 'apply_faces_to_plan') {
+      if (canPlan && action.faces.length > 0) {
+        setDraft((prev) => ({
+          ...prev,
+          faces: action.faces.slice(0, MAX_DRAFT_FACES),
+        }));
+      }
+    } else if (action.type === 'open_tradeoff_drawer') {
+      setSandboxOpen(action.open);
+    }
+  }
+
+  // Probe agent & OpenAI Realtime voice availability once per org
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchAgentStatus(orgId, controller.signal).then(
+      (st) => setRealtimeAvailable(Boolean(st.realtimeAvailable)),
+      () => setRealtimeAvailable(false),
+    );
+    return () => controller.abort();
+  }, [orgId]);
+
+  // Load real OSM POI categories & run default Strategy evaluation when Strategy tab opens
+  useEffect(() => {
+    if (railTab !== 'strategy') return;
+    const controller = new AbortController();
+    setPoiCategoriesLoading(true);
+    void fetchPoiCategories(orgId, strategyCountry, strategyCity, controller.signal)
+      .then((res) => setPoiCategories(res.categories))
+      .catch(() => undefined)
+      .finally(() => setPoiCategoriesLoading(false));
+
+    const autoKey = `${orgId}:${strategyCountry}:${strategyCity ?? ''}`;
+    if (autoStrategyLoadedRef.current !== autoKey && !poiStrategy && !strategyLoading) {
+      autoStrategyLoadedRef.current = autoKey;
+      void runPoiStrategy();
+    }
+    return () => controller.abort();
+  }, [railTab, orgId, strategyCountry, strategyCity]);
+
+  const activePoiScenario =
+    poiStrategy?.scenarios.find((s) => s.id === poiStrategy.activeScenarioId) ??
+    poiStrategy?.scenarios[0] ??
+    null;
+
+  const briefPoiSummary = activePoiScenario
+    ? t(
+        `POIs · ${poiStrategy!.radiusMeters}m · ${activePoiScenario.poisCovered}/${activePoiScenario.totalPois}`,
+        `POI · ${poiStrategy!.radiusMeters} m · ${activePoiScenario.poisCovered}/${activePoiScenario.totalPois}`,
+      )
+    : null;
+
   useUnsavedNavigation(
     work.saveState === 'saving' ||
       (work.status === 'ready' && !work.tabSaved && hasRecoverableTabWork(draft, work.meta)),
@@ -1059,6 +1360,27 @@ function Workspace({
         </label>
         <button
           type="button"
+          className={`journey-button journey-toolbar-voice${voiceOpen ? ' is-live-voice' : ''}`}
+          aria-pressed={voiceOpen}
+          aria-label={t('Live Voice Co-Planner', 'Co-Planificateur vocal en direct')}
+          data-testid="toolbar-live-voice-btn"
+          onClick={() => {
+            setVoiceOpen((open) => {
+              const next = !open;
+              setRailCollapsed(next);
+              if (next) {
+                setChatOpen(false);
+                setMobilePane('map');
+              }
+              return next;
+            });
+          }}
+        >
+          <Mic size={15} />
+          <span>{voiceOpen ? t('Voice Live', 'Vocal actif') : t('Live Voice', 'Vocal live')}</span>
+        </button>
+        <button
+          type="button"
           className={`journey-button journey-toolbar-assistant${chatOpen ? ' is-active-btn' : ''}`}
           aria-pressed={chatOpen}
           aria-label={t('Assistant', 'Assistant')}
@@ -1096,6 +1418,13 @@ function Workspace({
         threshold={threshold}
         open={briefOpen}
         onToggle={() => setBriefOpen((open) => !open)}
+        poiSummary={briefPoiSummary}
+        onOpenStrategy={() => {
+          setRailCollapsed(false);
+          setInspectedSiteId(null);
+          setRailTab('strategy');
+          setMobilePane('rail');
+        }}
       />
 
       {briefOpen && (
@@ -1152,9 +1481,10 @@ function Workspace({
 
       <section
         ref={stageRef}
-        className={`buyer-stage agency-map-stage${chatOpen ? ' has-assistant' : ''}`}
+        className={`buyer-stage agency-map-stage${chatOpen ? ' has-assistant' : ''}${railCollapsed ? ' is-rail-collapsed' : ''}`}
         data-mobile-pane={mobilePane}
       >
+        {!railCollapsed && (
         <aside className="buyer-rail" data-map-panel="rail" aria-label={t('Buying workspace', 'Espace d’achat')}>
           {inspectedSiteId ? (
             <BoardInspector
@@ -1206,6 +1536,18 @@ function Workspace({
                   <Layers size={15} aria-hidden="true" />
                   <span>{t('Inventory', 'Inventaire')}</span>
                   <small>{filteredInventory.total}</small>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={railTab === 'strategy'}
+                  className={railTab === 'strategy' ? 'is-active' : ''}
+                  data-testid="rail-tab-strategy"
+                  onClick={() => setRailTab('strategy')}
+                >
+                  <Target size={15} aria-hidden="true" />
+                  <span>{t('Strategy', 'Stratégie')}</span>
+                  {poiStrategy && <span className="tab-live-dot" aria-hidden="true" />}
                 </button>
                 <button
                   type="button"
@@ -1457,6 +1799,64 @@ function Workspace({
                   </div>
                 )}
 
+                {railTab === 'strategy' && (
+                  <StrategyPanel
+                    locale={locale}
+                    country={strategyCountry}
+                    city={strategyCity}
+                    categories={poiCategories}
+                    categoriesLoading={poiCategoriesLoading}
+                    config={strategyConfig}
+                    onConfigChange={(patch) => {
+                      const next = { ...strategyConfig, ...patch };
+                      setStrategyConfig(next);
+                      if (
+                        poiStrategy &&
+                        patch.activeScenario &&
+                        Object.keys(patch).length === 1
+                      ) {
+                        setPoiStrategy((prev) =>
+                          prev ? projectStrategyScenario(prev, patch.activeScenario!) : prev,
+                        );
+                      } else if (
+                        patch.radiusMeters !== undefined ||
+                        patch.includeFloorReserve !== undefined ||
+                        patch.categories !== undefined ||
+                        patch.customPins !== undefined
+                      ) {
+                        void runPoiStrategy(patch);
+                      }
+                    }}
+                    strategy={poiStrategy}
+                    loading={strategyLoading}
+                    error={strategyError}
+                    onEvaluate={() => void runPoiStrategy()}
+                    onOpenSandbox={() => setSandboxOpen(true)}
+                    onApplyScenario={(scenarioId) => applyStrategyScenario(scenarioId)}
+                    onExport={(fmt) => void handleExportStrategy(fmt)}
+                    exporting={exportingStrategy}
+                    onInspectSite={(siteId) => setInspectedSiteId(siteId)}
+                    onFlyToPoi={(latitude, longitude) =>
+                      setFlyToTarget((prev) => ({
+                        latitude,
+                        longitude,
+                        zoom: 14,
+                        version: (prev?.version ?? 0) + 1,
+                      }))
+                    }
+                    onToggleFace={toggleStrategyFace}
+                    selectedFaceIds={selectedFaceIdSet}
+                    canPlan={canPlan}
+                    realtimeAvailable={realtimeAvailable}
+                    onStartVoice={() => {
+                      setVoiceOpen(true);
+                      setRailCollapsed(true);
+                      setChatOpen(false);
+                      setMobilePane('map');
+                    }}
+                  />
+                )}
+
                 {railTab === 'models' && (
                   <JourneyModel
                     locale={locale}
@@ -1527,16 +1927,31 @@ function Workspace({
             </>
           )}
         </aside>
+        )}
 
         <div className="buyer-map-shell">
+          {railCollapsed && (
+            <button
+              type="button"
+              className="jarvis-expand-rail-btn"
+              onClick={() => setRailCollapsed(false)}
+            >
+              <ChevronRight size={14} aria-hidden="true" />
+              <span>{t('Show workspace', 'Afficher panneau')}</span>
+            </button>
+          )}
           <AgencyMap
             sites={mapSites}
             selectedId={inspectedSiteId}
             shortlistIds={shortlistSiteIds}
             recommendedIds={recommendedSiteIds}
             studyArea={studyAreaOverlay}
+            pois={poiStrategy?.pois}
+            poiRadiusMeters={poiStrategy?.radiusMeters ?? strategyConfig.radiusMeters}
+            flyToTarget={flyToTarget}
             onSelect={(siteId) => {
               setInspectedSiteId(siteId);
+              setRailCollapsed(false);
               setMobilePane('rail');
             }}
             locale={locale}
@@ -1550,7 +1965,7 @@ function Workspace({
             }
             routes={routes}
             showUntiled
-            panelLayout={`${railTab}:${Boolean(inspectedSiteId)}:${chatOpen}:${routes.length}`}
+            panelLayout={`${railTab}:${Boolean(inspectedSiteId)}:${chatOpen}:${railCollapsed}:${routes.length}`}
           />
 
           <div className="map-top-overlay">
@@ -1600,6 +2015,39 @@ function Workspace({
               </button>
             </div>
           )}
+
+          {voiceOpen && (
+            <LiveVoiceCoPlanner
+              orgId={orgId}
+              locale={locale}
+              contextKey={`planner:${orgId}:${draft.country}:${activeLocation?.id ?? ''}:${draft.window.startDate}:${draft.window.endDate}:${draft.budget}:${draft.faces.map((f) => f.faceId).sort().join(',')}`}
+              country={strategyCountry}
+              city={strategyCity}
+              budget={(activeLocationBudget ?? parseAmount(draft.budget)) ?? undefined}
+              currency={draft.currency || 'NGN'}
+              startDate={draft.window.startDate}
+              endDate={draft.window.endDate}
+              selectedFaceIds={draft.faces.map((f) => f.faceId)}
+              strategy={poiStrategy}
+              onUiAction={handleRealtimeUiAction}
+              onOpenChat={() => {
+                setVoiceOpen(false);
+                setRailCollapsed(false);
+                setChatOpen(true);
+              }}
+              onOpenSandbox={() => {
+                if (poiStrategy) setSandboxOpen(true);
+                else {
+                  setRailCollapsed(false);
+                  setRailTab('strategy');
+                }
+              }}
+              onClose={() => {
+                setVoiceOpen(false);
+                setRailCollapsed(false);
+              }}
+            />
+          )}
         </div>
 
         {chatOpen && (
@@ -1635,6 +2083,22 @@ function Workspace({
                 onApply={(result) => {
                   work.acceptAgent(result);
                   setThresholdEdit(null);
+                  if (result.poiStrategy) {
+                    setPoiStrategy(result.poiStrategy);
+                    setStrategyConfig((prev) => ({
+                      ...prev,
+                      radiusMeters: result.poiStrategy!.radiusMeters,
+                      activeScenario: result.poiStrategy!.activeScenarioId,
+                    }));
+                    if (result.poiStrategy.mapBounds) {
+                      setFlyToTarget((prev) => ({
+                        latitude: result.poiStrategy!.mapBounds!.centerLat,
+                        longitude: result.poiStrategy!.mapBounds!.centerLng,
+                        zoom: 12,
+                        version: (prev?.version ?? 0) + 1,
+                      }));
+                    }
+                  }
                 }}
                 minimumOpportunities={threshold}
                 onOpenPlan={openSavedPlan}
@@ -1667,6 +2131,27 @@ function Workspace({
           </button>
         </div>
       </section>
+
+      {sandboxOpen && poiStrategy && (
+        <ScenarioSandboxModal
+          locale={locale}
+          strategy={poiStrategy}
+          poiWeight={strategyConfig.poiWeight}
+          onPoiWeightChange={(nextWeight) => {
+            setStrategyConfig((prev) => ({ ...prev, poiWeight: nextWeight }));
+            void runPoiStrategy({ poiWeight: nextWeight, activeScenario: 'blended' });
+          }}
+          onPreviewScenario={(scenarioId) => {
+            setStrategyConfig((prev) => ({ ...prev, activeScenario: scenarioId }));
+            setPoiStrategy((prev) => (prev ? projectStrategyScenario(prev, scenarioId) : prev));
+          }}
+          onApplyScenario={(scenarioId) => applyStrategyScenario(scenarioId)}
+          onExport={(fmt) => void handleExportStrategy(fmt)}
+          exporting={exportingStrategy}
+          canPlan={canPlan}
+          onClose={() => setSandboxOpen(false)}
+        />
+      )}
 
       {compareOpen && (
         <div className="buyer-modal-backdrop" role="dialog" aria-modal="true" aria-label={t('Compare plans', 'Comparer les plans')}>

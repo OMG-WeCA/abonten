@@ -23,12 +23,16 @@ export function CampaignBriefBar({
   threshold,
   open,
   onToggle,
+  poiSummary,
+  onOpenStrategy,
 }: {
   locale: 'en' | 'fr';
   draft: AgencyDraft;
   threshold: string;
   open: boolean;
   onToggle: () => void;
+  poiSummary?: string | null;
+  onOpenStrategy?: () => void;
 }) {
   const t = (en: string, fr: string) => (locale === 'fr' ? fr : en);
   const flightDays = planningDays(draft.window);
@@ -110,6 +114,18 @@ export function CampaignBriefBar({
             {hasSecondary ? ` · +1 ${t('secondary', 'secondaire')}` : ''}
           </span>
         </button>
+
+        {onOpenStrategy && (
+          <button
+            type="button"
+            className={`brief-pill brief-pill--poi${poiSummary ? ' is-poi-active' : ''}`}
+            onClick={onOpenStrategy}
+            data-testid="brief-poi-pill"
+          >
+            <Target size={13} aria-hidden="true" />
+            <span>{poiSummary || t('Target POIs · 500m', 'POI cibles · 500m')}</span>
+          </button>
+        )}
       </div>
 
       <button

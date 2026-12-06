@@ -323,6 +323,7 @@ export class PlanningAgentService {
       ...(state.study ? { study: compactAgentStudy(state.study) } : {}),
       ...(state.faces.size ? { faces: [...state.faces.values()] } : {}),
       ...(state.alternatives.length ? { alternatives: state.alternatives } : {}),
+      ...(state.poiStrategy ? { poiStrategy: state.poiStrategy } : {}),
       ...(failure ? { error: failure } : {}),
     };
   }

@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { isUUID } from 'class-validator';
 import type {
@@ -12,6 +12,11 @@ import type {
   PlanningAgentTurnRequest,
 } from '@abonten/contracts/planning-agent';
 import type { PlanningStudyJob, PlanningStudyResult } from '@abonten/contracts/planning-study';
+import type {
+  PoiCategoryId,
+  PoiStrategyResponse,
+  StrategyScenarioId,
+} from '@abonten/contracts/poi-strategy';
 import { MarketplaceService } from '../marketplace/marketplace.service';
 import type { SiteFaceEntity, RateCardEntity } from '../common/entities';
 import { findMarket } from '../common/supported-markets';
@@ -19,6 +24,7 @@ import { PlanningDraftsService, type PlanningDraftActor } from './planning-draft
 import { normalizePlanningDraft } from './planning-drafts.validation';
 import { PlanningStudyService } from './planning-study.service';
 import { PlanningService } from './planning.service';
+import { PoiStrategyService } from './poi-strategy.service';
 import {
   estimateFaceCost,
   parsePlanningAmount,
@@ -131,6 +137,42 @@ export const PLANNING_AGENT_TOOLS = [
     'Save a separate alternative without replacing the current plan. Optional JSON merge patch uses the same draft fields as edit_current_plan.',
     { name: string, changesJson: nullableString },
   ),
+  tool(
+    'list_poi_categories',
+    'List real map-sourced OpenStreetMap POI categories and counts (supermarkets, malls, open_markets, education, banks, healthcare, food_and_drink, fuel_and_transit, religious) for a country and optional city.',
+    { country: nullableString, city: nullableString },
+  ),
+  tool(
+    'evaluate_poi_strategy',
+    'Evaluate a map-sourced POI retail-intercept OOH strategy against listed inventory, plot POI trade-zone rings and uncovered retail floor activation gaps on the live map, and compare Shop-Lift Proximity, Broad City Reach, and Blended scenarios. Modeled proximity scores are not measured POS sales lift.',
+    {
+      country: nullableString,
+      city: nullableString,
+      categories: {
+        type: 'array',
+        items: {
+          type: 'string',
+          enum: [
+            'supermarkets',
+            'malls',
+            'open_markets',
+            'education',
+            'banks',
+            'healthcare',
+            'food_and_drink',
+            'fuel_and_transit',
+            'religious',
+          ],
+        },
+        maxItems: 5,
+      },
+      chainQuery: nullableString,
+      radiusMeters: { type: 'integer', enum: [250, 500, 1000] },
+      activeScenario: { type: 'string', enum: ['poi_proximity', 'city_reach', 'blended'] },
+      includeFloorReserve: { type: 'boolean' },
+      focusCorridor: nullableString,
+    },
+  ),
 ];
 
 export interface PlanningAgentState {
@@ -142,6 +184,7 @@ export interface PlanningAgentState {
   study?: PlanningStudyJob;
   faces: Map<string, PlanningAgentFace>;
   alternatives: SavedAgencyPlanningDraft[];
+  poiStrategy?: PoiStrategyResponse;
   events: PlanningAgentEvent[];
 }
 function object(value: unknown): Record<string, unknown> {
@@ -329,6 +372,7 @@ export class PlanningAgentTools {
     private readonly marketplace: MarketplaceService,
     private readonly planning: PlanningService,
     private readonly studies: PlanningStudyService,
+    @Optional() private readonly poiStrategy?: PoiStrategyService,
   ) {}
 
   async authorize(actor: PlanningDraftActor) {
@@ -861,6 +905,118 @@ export class PlanningAgentTools {
           applied: true,
           facts: { alternativeId: saved.id, revision: saved.revision },
           output: saved,
+        };
+      }
+      case 'list_poi_categories': {
+        if (!this.poiStrategy) {
+          throw new BadRequestException('POI strategy service is not available.');
+        }
+        const country = args.country === null ? (state.draft.country || 'Nigeria') : text(args.country, 80);
+        const city = args.city === null ? undefined : text(args.city, 80, true) || undefined;
+        const result = await this.poiStrategy.listCategories(
+          {
+            user: {
+              userId: state.actor.userId,
+              email: '',
+              activeOrgId: state.actor.organizationId,
+              role: 'planner',
+            },
+            orgId: state.actor.organizationId,
+          },
+          country,
+          city,
+        );
+        return {
+          label: 'POI categories',
+          facts: {
+            categories: result.categories.length,
+            totalPois: result.categories.reduce((s, c) => s + c.count, 0),
+          },
+          output: { country: result.country, city: city ?? null, categories: result.categories },
+        };
+      }
+      case 'evaluate_poi_strategy': {
+        if (!this.poiStrategy) {
+          throw new BadRequestException('POI strategy service is not available.');
+        }
+        const country = args.country === null ? (state.draft.country || 'Nigeria') : text(args.country, 80);
+        const city = args.city === null ? undefined : text(args.city, 80, true) || undefined;
+        const categories = Array.isArray(args.categories) && args.categories.length > 0
+          ? (args.categories as PoiCategoryId[])
+          : (['supermarkets'] as PoiCategoryId[]);
+        const radiusRaw = Number(args.radiusMeters);
+        const radiusMeters: 250 | 500 | 1000 =
+          radiusRaw === 250 || radiusRaw === 1000 ? radiusRaw : 500;
+        const activeScenario: StrategyScenarioId =
+          args.activeScenario === 'city_reach' || args.activeScenario === 'blended'
+            ? args.activeScenario
+            : 'poi_proximity';
+        const budget = parsePlanningAmount(state.draft.budget) ?? 15_000_000;
+        const result = await this.poiStrategy.evaluateStrategy(
+          {
+            user: {
+              userId: state.actor.userId,
+              email: '',
+              activeOrgId: state.actor.organizationId,
+              role: 'planner',
+            },
+            orgId: state.actor.organizationId,
+          },
+          {
+            country,
+            city,
+            categories,
+            chainQuery: args.chainQuery === null ? undefined : text(args.chainQuery, 200, true) || undefined,
+            radiusMeters,
+            budget,
+            currency: state.draft.currency || 'NGN',
+            startDate: state.draft.window.startDate,
+            endDate: state.draft.window.endDate,
+            activeScenario,
+            includeFloorReserve: args.includeFloorReserve !== false,
+            focusCorridor: args.focusCorridor === null ? undefined : text(args.focusCorridor, 100, true) || undefined,
+          },
+        );
+        state.poiStrategy = result;
+        const active = result.scenarios.find((s) => s.id === result.activeScenarioId) ?? result.scenarios[0];
+        return {
+          label: `POI strategy (${active.poisCovered}/${active.totalPois} covered)`,
+          applied: true,
+          facts: {
+            pois: active.totalPois,
+            covered: active.poisCovered,
+            gaps: active.uncoveredGapCount,
+            faces: active.faceCount,
+          },
+          output: {
+            country: result.country,
+            city: result.city,
+            radiusMeters: result.radiusMeters,
+            activeScenarioId: result.activeScenarioId,
+            scenarios: result.scenarios,
+            topSelectedFaces: result.faces
+              .filter((f) => f.selectedInActiveScenario)
+              .slice(0, 8)
+              .map((f) => ({
+                siteId: f.siteId,
+                faceId: f.faceId,
+                siteCode: f.siteCode,
+                siteName: f.siteName,
+                poiCountInRadius: f.poiCountInRadius,
+                nearestPoiName: f.nearestPoiName,
+                nearestPoiDistanceMeters: f.nearestPoiDistanceMeters,
+                flightCost: f.flightCost,
+                currency: f.currency,
+              })),
+            topFloorGaps: result.pois
+              .filter((p) => p.coverageStatus === 'no_listed_inventory')
+              .slice(0, 8)
+              .map((p) => ({
+                name: p.name,
+                recommendedFloorReserve: p.recommendedFloorReserve,
+              })),
+            honestyDisclosure: result.provenance.honestyDisclosure,
+          },
         };
       }
       default:

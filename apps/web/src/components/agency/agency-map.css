@@ -486,3 +486,90 @@
     animation: none;
   }
 }
+
+/* Slice 7: Map-Sourced POI markers & trade-zone radius rings */
+.agency-map-poi-ring.is-covered {
+  stroke: var(--color-success);
+  fill: var(--color-success);
+}
+.agency-map-poi-ring.is-gap {
+  stroke: var(--color-warning);
+  fill: var(--color-warning);
+}
+.agency-map-poi-ring.is-unselected {
+  stroke: var(--color-muted);
+  fill: var(--color-muted);
+}
+.agency-map-poi-marker {
+  background: transparent;
+  border: 0;
+}
+.agency-map-poi-pin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-background) 92%, transparent);
+  border: 2px solid var(--color-muted);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--color-background) 70%, transparent);
+  transition: transform 0.14s ease;
+}
+.agency-map-poi-pin.is-covered {
+  border-color: var(--color-success);
+}
+.agency-map-poi-pin.is-gap {
+  border-color: var(--color-warning);
+}
+.agency-map-poi-pin.is-unselected {
+  border-color: var(--color-muted);
+  opacity: 0.78;
+}
+.agency-map-poi-pin-core {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-muted);
+}
+.agency-map-poi-pin.is-covered .agency-map-poi-pin-core {
+  background: var(--color-success);
+}
+.agency-map-poi-pin.is-gap .agency-map-poi-pin-core {
+  background: var(--color-warning);
+}
+.agency-map-poi-marker:hover .agency-map-poi-pin {
+  transform: scale(1.2);
+}
+.agency-map-poi-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--color-foreground);
+}
+.agency-map-poi-tip strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.agency-map-poi-tip span {
+  color: var(--color-muted);
+}
+.agency-map-legend-poi {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px dashed var(--color-muted);
+}
+.agency-map-legend-poi.is-covered {
+  border-color: var(--color-success);
+  background: color-mix(in srgb, var(--color-success) 30%, transparent);
+}
+.agency-map-legend-poi.is-gap {
+  border-color: var(--color-warning);
+  background: color-mix(in srgb, var(--color-warning) 30%, transparent);
+}

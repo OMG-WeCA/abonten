@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LayerGroup, Map as LeafletMap, Marker, TileLayer } from 'leaflet';
 import { Compass, LocateFixed, MapPin, Minus, Plus, RotateCw } from 'lucide-react';
+import type { StrategyPoiFeature } from '@abonten/contracts/poi-strategy';
 import { displayNumber } from '../../lib/locale-format';
 import { straightLineDistanceKm } from '../../lib/agency-planning';
 import {
@@ -34,6 +35,9 @@ export interface AgencyMapProps {
   focusVersion?: number;
   center?: readonly [number, number];
   routes?: readonly AgencyMapRoute[];
+  pois?: readonly StrategyPoiFeature[];
+  poiRadiusMeters?: number;
+  flyToTarget?: { latitude: number; longitude: number; zoom?: number; version: number } | null;
   showUntiled?: boolean;
   panelLayout?: string;
 }
@@ -147,6 +151,9 @@ export function AgencyMap({
   focusVersion = 0,
   center = DEFAULT_CENTER,
   routes,
+  pois,
+  poiRadiusMeters = 500,
+  flyToTarget = null,
   showUntiled = false,
   panelLayout,
 }: AgencyMapProps) {
@@ -688,6 +695,106 @@ export function AgencyMap({
     };
   }, [ready, mapVersion, routes]);
 
+  // Slice 7: Map-Sourced POI markers & trade-zone radius rings
+  useEffect(() => {
+    const map = mapRef.current;
+    const L = leafletRef.current;
+    if (!ready || !map || !L || !pois || pois.length === 0) return;
+
+    const group = L.layerGroup().addTo(map);
+    const validPois = pois.filter(
+      (poi) =>
+        Number.isFinite(poi.latitude) &&
+        Number.isFinite(poi.longitude) &&
+        Math.abs(poi.latitude) <= 90 &&
+        Math.abs(poi.longitude) <= 180,
+    );
+
+    for (const poi of validPois) {
+      const statusClass =
+        poi.coverageStatus === 'covered'
+          ? 'is-covered'
+          : poi.coverageStatus === 'no_listed_inventory'
+            ? 'is-gap'
+            : 'is-unselected';
+
+      // Trade-zone radius ring
+      L.circle([poi.latitude, poi.longitude], {
+        radius: poiRadiusMeters,
+        className: `agency-map-poi-ring ${statusClass}`,
+        weight: poi.coverageStatus === 'covered' ? 1.8 : 1.5,
+        dashArray: poi.coverageStatus === 'no_listed_inventory' ? '5 5' : '6 4',
+        fillOpacity: poi.coverageStatus === 'covered' ? 0.11 : poi.coverageStatus === 'no_listed_inventory' ? 0.13 : 0.06,
+        interactive: false,
+      }).addTo(group);
+
+      // Safe DOM-built POI pin icon (never uses innerHTML on untrusted names)
+      const pinEl = document.createElement('span');
+      pinEl.className = `agency-map-poi-pin ${statusClass}`;
+      const coreEl = document.createElement('span');
+      coreEl.className = 'agency-map-poi-pin-core';
+      pinEl.append(coreEl);
+
+      const tooltipEl = document.createElement('div');
+      tooltipEl.className = 'agency-map-poi-tip';
+      const titleEl = document.createElement('strong');
+      titleEl.textContent = poi.name;
+      const metaEl = document.createElement('span');
+      if (poi.coverageStatus === 'covered') {
+        metaEl.textContent = fr
+          ? `Couvert · ${poi.nearestFaceCode ?? 'Panneau'} (${poi.nearestFaceDistanceMeters ?? '—'} m)`
+          : `Covered · ${poi.nearestFaceCode ?? 'Board'} (${poi.nearestFaceDistanceMeters ?? '—'} m)`;
+      } else if (poi.coverageStatus === 'no_listed_inventory') {
+        metaEl.textContent = fr
+          ? `Écart magasin · 0 panneau listé à ${poiRadiusMeters} m`
+          : `Floor gap · 0 listed boards in ${poiRadiusMeters} m`;
+      } else {
+        metaEl.textContent = fr
+          ? `Hors budget / non sélectionné · ${poi.nearbyEligibleFaceCount} panneau(x) à proximité`
+          : `Unselected · ${poi.nearbyEligibleFaceCount} nearby board(s) outside active mix`;
+      }
+      tooltipEl.append(titleEl, metaEl);
+
+      const marker = L.marker([poi.latitude, poi.longitude], {
+        pane: 'markerPane',
+        icon: L.divIcon({
+          html: pinEl,
+          className: `agency-map-poi-marker ${statusClass}`,
+          iconSize: [22, 22],
+          iconAnchor: [11, 11],
+        }),
+      }).addTo(group);
+
+      marker.bindTooltip(tooltipEl, {
+        direction: 'top',
+        offset: [0, -10],
+        opacity: 0.96,
+      });
+    }
+
+    return () => {
+      group.remove();
+    };
+  }, [ready, mapVersion, pois, poiRadiusMeters, fr]);
+
+  // Live camera flyTo from Strategy panel or Live Voice Co-Planner
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map || !flyToTarget) return;
+    if (
+      !Number.isFinite(flyToTarget.latitude) ||
+      !Number.isFinite(flyToTarget.longitude) ||
+      Math.abs(flyToTarget.latitude) > 90 ||
+      Math.abs(flyToTarget.longitude) > 180
+    ) {
+      return;
+    }
+    map.flyTo([flyToTarget.latitude, flyToTarget.longitude], flyToTarget.zoom ?? 13, {
+      animate: motionAllowed(),
+      duration: 0.65,
+    });
+  }, [ready, mapVersion, flyToTarget]);
+
   const unavailable = !SITE_MAP_ENABLED || failed;
   return (
     <div
@@ -807,6 +914,24 @@ export function AgencyMap({
                   ? `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km bassin`
                   : `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km feeder`}
               </span>
+            )}
+            {pois && pois.length > 0 && (
+              <>
+                <span>
+                  <i className="agency-map-legend-poi is-covered" aria-hidden="true" />
+                  {fr ? `POI couvert (${poiRadiusMeters} m)` : `Covered POI (${poiRadiusMeters}m)`}
+                </span>
+                <span>
+                  <i className="agency-map-legend-poi is-gap" aria-hidden="true" />
+                  {fr ? 'Écart magasin' : 'Floor gap'}
+                </span>
+                {pois.some((p) => p.coverageStatus === 'unselected_or_unavailable') && (
+                  <span>
+                    <i className="agency-map-legend-poi" aria-hidden="true" />
+                    {fr ? 'Hors mix / indisponible' : 'Unselected / busy'}
+                  </span>
+                )}
+              </>
             )}
           </div>
         </>
