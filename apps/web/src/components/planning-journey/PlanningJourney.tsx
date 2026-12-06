@@ -1212,7 +1212,7 @@ function Workspace({
         zoom: action.zoom ?? 13,
         version: (prev?.version ?? 0) + 1,
       }));
-    } else if (action.type === 'apply_faces_to_plan') {
+    } else if (action.type === 'apply_faces_to_plan' || action.type === 'apply_acs_recommendation') {
       if (canPlan && action.faces.length > 0) {
         setDraft((prev) => ({
           ...prev,
@@ -1221,6 +1221,51 @@ function Workspace({
       }
     } else if (action.type === 'open_tradeoff_drawer') {
       setSandboxOpen(action.open);
+    } else if (action.type === 'sync_study') {
+      setDraft((prev) => ({
+        ...prev,
+        ...(action.budget && !prev.budget ? { budget: action.budget } : {}),
+        modelControls: {
+          ...(prev.modelControls ?? DEFAULT_MODEL_CONTROLS),
+          ...(action.center ? { center: action.center } : {}),
+          ...(action.radiusKm ? { radiusKm: action.radiusKm } : {}),
+          studyId: action.studyId,
+        },
+      }));
+      if (action.openForecast) {
+        setRailCollapsed(false);
+        setInspectedSiteId(null);
+        setRailTab('models');
+      }
+    } else if (action.type === 'set_daypart') {
+      setDaypart(action.daypart);
+    } else if (action.type === 'open_tab') {
+      setRailCollapsed(false);
+      setInspectedSiteId(null);
+      setRailTab(action.tab);
+    } else if (action.type === 'update_plan_brief') {
+      setDraft((prev) => ({
+        ...prev,
+        ...(action.budget ? { budget: action.budget } : {}),
+        ...(action.currency ? { currency: action.currency } : {}),
+        ...(action.startDate || action.endDate
+          ? {
+              window: {
+                startDate: action.startDate ?? prev.window.startDate,
+                endDate: action.endDate ?? prev.window.endDate,
+              },
+            }
+          : {}),
+        ...(action.objective
+          ? {
+              audiencePlan: {
+                ...DEFAULT_AUDIENCE,
+                ...prev.audiencePlan,
+                objective: action.objective,
+              },
+            }
+          : {}),
+      }));
     }
   }
 
@@ -2033,6 +2078,13 @@ function Workspace({
               startDate={draft.window.startDate}
               endDate={draft.window.endDate}
               selectedFaceIds={draft.faces.map((f) => f.faceId)}
+              studyId={draft.modelControls?.studyId}
+              center={activeCenter}
+              radiusKm={modelControls.radiusKm}
+              candidates={candidates}
+              objective={audience.objective}
+              minimumOpportunities={Math.max(1, Number(threshold) || 4)}
+              target={(draft.planning?.targetGroup.criteria ?? modelControls.target ?? {}) as Record<string, unknown>}
               strategy={poiStrategy}
               onUiAction={handleRealtimeUiAction}
               onOpenChat={() => {

@@ -44,6 +44,13 @@ export function LiveVoiceCoPlanner({
   startDate,
   endDate,
   selectedFaceIds,
+  studyId,
+  center,
+  radiusKm,
+  candidates,
+  objective,
+  minimumOpportunities,
+  target,
   strategy,
   onUiAction,
   onOpenChat,
@@ -60,6 +67,13 @@ export function LiveVoiceCoPlanner({
   startDate: string;
   endDate: string;
   selectedFaceIds: string[];
+  studyId?: string;
+  center?: { latitude: number; longitude: number } | null;
+  radiusKm?: number;
+  candidates?: { siteId: string; faceId: string }[];
+  objective?: 'reach' | 'frequency' | 'reach_and_frequency';
+  minimumOpportunities?: number;
+  target?: Record<string, unknown>;
   strategy: PoiStrategyResponse | null;
   onUiAction: (action: RealtimeUiAction) => void;
   onOpenChat: () => void;
@@ -95,6 +109,13 @@ export function LiveVoiceCoPlanner({
     startDate,
     endDate,
     selectedFaceIds,
+    studyId,
+    center,
+    radiusKm,
+    candidates,
+    objective,
+    minimumOpportunities,
+    target,
     contextKey,
   });
   planSnapshotRef.current = {
@@ -105,6 +126,13 @@ export function LiveVoiceCoPlanner({
     startDate,
     endDate,
     selectedFaceIds,
+    studyId,
+    center,
+    radiusKm,
+    candidates,
+    objective,
+    minimumOpportunities,
+    target,
     contextKey,
   };
   const onUiActionRef = useRef(onUiAction);
@@ -477,6 +505,15 @@ export function LiveVoiceCoPlanner({
                         startDate: sentSnap.startDate,
                         endDate: sentSnap.endDate,
                         selectedFaceIds: sentSnap.selectedFaceIds,
+                        ...(sentSnap.studyId ? { studyId: sentSnap.studyId } : {}),
+                        ...(sentSnap.center ? { center: sentSnap.center } : {}),
+                        ...(sentSnap.radiusKm ? { radiusKm: sentSnap.radiusKm } : {}),
+                        ...(sentSnap.candidates?.length ? { candidates: sentSnap.candidates } : {}),
+                        ...(sentSnap.objective ? { objective: sentSnap.objective } : {}),
+                        ...(sentSnap.minimumOpportunities
+                          ? { minimumOpportunities: sentSnap.minimumOpportunities }
+                          : {}),
+                        ...(sentSnap.target ? { target: sentSnap.target } : {}),
                       },
                     },
                     abort.signal,
@@ -487,7 +524,11 @@ export function LiveVoiceCoPlanner({
                   if (!result.deduplicated) {
                     const draftChanged = planSnapshotRef.current.contextKey !== sentSnap.contextKey;
                     for (const action of result.uiActions) {
-                      if (action.type === 'apply_faces_to_plan' && draftChanged) {
+                      if (
+                        (action.type === 'apply_faces_to_plan' ||
+                          action.type === 'apply_acs_recommendation') &&
+                        draftChanged
+                      ) {
                         outputForModel = {
                           ...result.output,
                           appliedToPlan: false,

@@ -196,7 +196,35 @@ export type RealtimeUiAction =
   | { type: 'select_scenario'; scenarioId: StrategyScenarioId }
   | { type: 'fly_to'; latitude: number; longitude: number; zoom?: number; label?: string }
   | { type: 'apply_faces_to_plan'; faces: { siteId: string; faceId: string }[]; reserveNote?: string }
-  | { type: 'open_tradeoff_drawer'; open: boolean };
+  | { type: 'open_tradeoff_drawer'; open: boolean }
+  | {
+      type: 'sync_study';
+      studyId: string;
+      center?: { latitude: number; longitude: number };
+      radiusKm?: number;
+      budget?: string;
+      openForecast?: boolean;
+    }
+  | {
+      type: 'set_daypart';
+      daypart:
+        | 'weekday_morning'
+        | 'weekday_afternoon'
+        | 'weekday_evening'
+        | 'weekend_morning'
+        | 'weekend_afternoon'
+        | 'weekend_evening';
+    }
+  | { type: 'open_tab'; tab: 'inventory' | 'strategy' | 'models' | 'plan' }
+  | { type: 'apply_acs_recommendation'; faces: { siteId: string; faceId: string }[] }
+  | {
+      type: 'update_plan_brief';
+      budget?: string;
+      currency?: string;
+      startDate?: string;
+      endDate?: string;
+      objective?: 'reach' | 'frequency' | 'reach_and_frequency';
+    };
 
 export interface RealtimeToolCallRequest {
   sessionId: string;
@@ -213,6 +241,13 @@ export interface RealtimeToolCallRequest {
     startDate?: string;
     endDate?: string;
     selectedFaceIds?: string[];
+    studyId?: string;
+    center?: { latitude: number; longitude: number };
+    radiusKm?: number;
+    candidates?: { siteId: string; faceId: string }[];
+    objective?: 'reach' | 'frequency' | 'reach_and_frequency';
+    minimumOpportunities?: number;
+    target?: Record<string, unknown>;
   };
 }
 

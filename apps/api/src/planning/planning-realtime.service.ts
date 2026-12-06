@@ -27,9 +27,14 @@ import type { AuthenticatedUser } from '../auth/authenticated-user';
 import { AiUsageService, parseOpenAiUsage } from '../common/ai-usage.service';
 import { DatabaseService } from '../common/database.service';
 import { RedisService } from '../common/redis.service';
+import { findMarket } from '../common/supported-markets';
 import { MarketplaceService } from '../marketplace/marketplace.service';
+import { BUSINESS_CAMPAIGN_PERIODS } from './planning-brief-fields';
 import { PlanningDraftsService } from './planning-drafts.service';
+import { PlanningStudyService } from './planning-study.service';
+import { normalizeStudy } from './planning-study.validation';
 import { PoiStrategyService } from './poi-strategy.service';
+import type { PlanningStudyJob } from '@abonten/contracts/planning-study';
 
 export const REALTIME_RUNTIME = Symbol('REALTIME_RUNTIME');
 export interface RealtimeRuntime {
@@ -296,6 +301,142 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
       required: ['open'],
     },
   },
+  {
+    type: 'function',
+    name: 'run_adtm_acs_study',
+    description:
+      'Run the ADTM (Abonten Directional Traffic Model), AAM (Audience Model), and ACS (Abonten Composite Score) forecast study for the current campaign corridor so directional traffic flow arrows and gold ACS billboard recommendations render live on the map.',
+    parameters: {
+      type: 'object',
+      properties: {
+        corridor: {
+          type: 'string',
+          description: 'Optional corridor or city name to center the study (e.g. Ikeja, Lekki, Victoria Island, Lagos, Accra).',
+        },
+        latitude: { type: 'number' },
+        longitude: { type: 'number' },
+        radiusKm: {
+          type: 'number',
+          description: 'Local corridor study radius in km (1 to 15, default 6).',
+        },
+        budget: { type: 'number', description: 'Campaign budget amount if not already set in the brief.' },
+        currency: { type: 'string', description: 'Currency code (NGN, GHS, XAF, XOF, USD, EUR).' },
+        objective: {
+          type: 'string',
+          enum: ['reach', 'frequency', 'reach_and_frequency'],
+          description: 'Campaign optimization objective for ACS.',
+        },
+        minimumOpportunities: {
+          type: 'integer',
+          description: 'Minimum OTS frequency threshold N+ (e.g. 3 or 4).',
+        },
+        daypart: {
+          type: 'string',
+          enum: [
+            'weekday_morning',
+            'weekday_afternoon',
+            'weekday_evening',
+            'weekend_morning',
+            'weekend_afternoon',
+            'weekend_evening',
+          ],
+          description: 'Optional daypart to highlight immediately on the live ADTM flow map.',
+        },
+        openForecastPanel: {
+          type: 'boolean',
+          description: 'Set true to open the Forecast rail panel alongside the map.',
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'inspect_adtm_acs_study',
+    description:
+      'Read live progress or completed results from the current ADTM / AAM / ACS study, including directional traffic demand per top board, modeled target population, 1+ reach, N+ reach, average frequency, and ACS recommended faces + cost.',
+    parameters: {
+      type: 'object',
+      properties: {
+        studyId: { type: 'string', description: 'Optional study UUID; defaults to the active study.' },
+        daypart: {
+          type: 'string',
+          enum: [
+            'weekday_morning',
+            'weekday_afternoon',
+            'weekday_evening',
+            'weekend_morning',
+            'weekend_afternoon',
+            'weekend_evening',
+          ],
+          description: 'Optional daypart to inspect and display on the map.',
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'apply_acs_recommendation',
+    description:
+      'Apply the completed ADTM/AAM/ACS study’s recommended ACS billboard faces directly into the planner’s working campaign plan.',
+    parameters: {
+      type: 'object',
+      properties: {
+        studyId: { type: 'string', description: 'Optional study UUID; defaults to the active study.' },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'set_map_daypart',
+    description:
+      'Switch the live map’s ADTM directional traffic flow overlay to a specific daypart (weekday/weekend morning, afternoon, or evening).',
+    parameters: {
+      type: 'object',
+      properties: {
+        daypart: {
+          type: 'string',
+          enum: [
+            'weekday_morning',
+            'weekday_afternoon',
+            'weekday_evening',
+            'weekend_morning',
+            'weekend_afternoon',
+            'weekend_evening',
+          ],
+        },
+      },
+      required: ['daypart'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'open_workspace_tab',
+    description:
+      'Open one of the /planner workspace panels (inventory, strategy for POI intelligence, models for ADTM/AAM/ACS Forecast, or plan for the campaign cart).',
+    parameters: {
+      type: 'object',
+      properties: {
+        tab: { type: 'string', enum: ['inventory', 'strategy', 'models', 'plan'] },
+      },
+      required: ['tab'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'update_campaign_brief',
+    description:
+      'Update the working campaign brief budget, currency, flight dates, or reach/frequency objective live in the workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        budget: { type: 'number' },
+        currency: { type: 'string' },
+        startDate: { type: 'string', description: 'YYYY-MM-DD' },
+        endDate: { type: 'string', description: 'YYYY-MM-DD (exclusive end date or day after last campaign day)' },
+        objective: { type: 'string', enum: ['reach', 'frequency', 'reach_and_frequency'] },
+      },
+    },
+  },
 ];
 
 function buildRealtimeInstructions(locale: 'en' | 'fr', contextHint: {
@@ -323,8 +464,8 @@ function buildRealtimeInstructions(locale: 'en' | 'fr', contextHint: {
     langRule,
     contextLine ? `Current workspace context: ${contextLine}.` : '',
     'Sound like a real human partner sitting beside them — warm, quick-witted, and comfortable with light banter, greetings, small talk, or thinking out loud about a client brief before touching the map. You do not need to fire a tool if they are just saying hello, joking around, or chatting through an idea.',
-    'When the conversation turns to places, retail chains, POIs, budgets, corridors, or trade-offs, use your map and strategy tools seamlessly so the canvas updates live as you talk. Keep spoken turns natural and punchy (a couple of sentences unless they want a deeper dive) — give the real insight, the trade-off, and a smart next move instead of reading out raw lists or IDs.',
-    'Keep the facts honest: rely on tool outputs for store counts, board names, coverage, and spend rather than inventing figures. Treat POI proximity and intercept scores as modeled spatial indicators rather than measured POS sales lift, distinguish advisory retail floor reserves from bookable partner OOH quotes, and leave final booking or payment actions to the user.',
+    'When the conversation turns to places, retail chains, POIs, ADTM traffic flows, AAM audience reach, ACS composite picks, budgets, corridors, dayparts, or trade-offs, use your map, POI strategy, and ADTM/AAM/ACS forecast tools seamlessly so the canvas updates live as you talk. Keep spoken turns natural and punchy (a couple of sentences unless they want a deeper dive) — give the real insight, the trade-off, and a smart next move instead of reading out raw lists or IDs.',
+    'Keep the facts honest: rely on tool outputs for store counts, board names, ADTM demand, AAM reach/frequency, ACS picks, and spend rather than inventing figures. Treat POI proximity and intercept scores as modeled spatial indicators rather than measured POS sales lift, distinguish advisory retail floor reserves from bookable partner OOH quotes, remember that a queued/running ADTM study is not completed yet until inspect_adtm_acs_study returns completed results, and leave final booking or payment actions to the user.',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -369,6 +510,7 @@ export class PlanningRealtimeService {
     @Optional() @Inject(REALTIME_RUNTIME) runtime?: RealtimeRuntime,
     @Optional() private readonly db?: DatabaseService,
     @Optional() private readonly aiUsage?: AiUsageService,
+    @Optional() private readonly studies?: PlanningStudyService,
   ) {
     this.runtime = runtime ?? { fetch: globalThis.fetch.bind(globalThis), timeoutMs: 20_000 };
   }
@@ -1058,6 +1200,336 @@ export class PlanningRealtimeService {
           break;
         }
 
+        case 'run_adtm_acs_study': {
+          if (!this.studies) {
+            throw new ServiceUnavailableException('ADTM / AAM / ACS study engine is unavailable.');
+          }
+          const market = findMarket(plan.country ?? 'NG') ?? findMarket('NG')!;
+          const corridor = asString(args.corridor, 80);
+          const preset = corridor ? KNOWN_CORRIDORS[corridor.toLowerCase()] : undefined;
+          const center = {
+            latitude:
+              asNumber(args.latitude) ??
+              preset?.latitude ??
+              plan.center?.latitude ??
+              market.center[1],
+            longitude:
+              asNumber(args.longitude) ??
+              preset?.longitude ??
+              plan.center?.longitude ??
+              market.center[0],
+          };
+          const radiusKm = Math.min(
+            15,
+            Math.max(1, Number(asNumber(args.radiusKm) ?? plan.radiusKm ?? 6)),
+          );
+          const budgetAmount = asNumber(args.budget) ?? plan.budget ?? 15_000_000;
+          const currency = asString(args.currency, 8) ?? plan.currency ?? market.currency;
+          const objectiveRaw = asString(args.objective, 32) ?? plan.objective ?? 'reach';
+          const objective =
+            objectiveRaw === 'frequency' || objectiveRaw === 'reach_and_frequency'
+              ? objectiveRaw
+              : 'reach';
+          const minimumOpportunities = Math.max(
+            1,
+            Math.round(asNumber(args.minimumOpportunities) ?? plan.minimumOpportunities ?? 4),
+          );
+          const daypartRaw = asString(args.daypart, 32);
+          const validDayparts = [
+            'weekday_morning',
+            'weekday_afternoon',
+            'weekday_evening',
+            'weekend_morning',
+            'weekend_afternoon',
+            'weekend_evening',
+          ] as const;
+          const selectedDaypart = validDayparts.find((d) => d === daypartRaw);
+
+          const candidateFaces =
+            Array.isArray(plan.candidates) && plan.candidates.length > 0
+              ? plan.candidates.slice(0, 120)
+              : [];
+          const selectedIds = Array.isArray(plan.selectedFaceIds) ? plan.selectedFaceIds : [];
+
+          const studyInput = normalizeStudy({
+            countryCode: market.code,
+            center,
+            radiusKm,
+            timeZone: market.timezone,
+            flight: {
+              startDate: plan.startDate ?? defaults.startDate,
+              endDate: plan.endDate ?? defaults.endDate,
+            },
+            budget: { amount: budgetAmount, currency },
+            objective,
+            minimumOpportunities,
+            faces: candidateFaces,
+            selectedFaceIds: selectedIds.filter((fid) =>
+              candidateFaces.some((c) => c.faceId === fid),
+            ),
+            dayparts: [...BUSINESS_CAMPAIGN_PERIODS],
+            sampling: { mode: 'recommended', directedPairs: 34 },
+            target:
+              plan.target && typeof plan.target === 'object' && !Array.isArray(plan.target)
+                ? plan.target
+                : {},
+            confirmPublicRoadTransfer: true,
+          });
+
+          const studyActor = { userId: actor.user.userId, organizationId: actor.orgId };
+          let job = await this.studies.create(studyActor, studyInput);
+
+          // Wait briefly (up to 6s) so fast studies return live ADTM/AAM/ACS metrics right away
+          const waitUntil = Date.now() + 6000;
+          while ((job.status === 'queued' || job.status === 'running') && Date.now() < waitUntil) {
+            await new Promise((r) => setTimeout(r, 750));
+            job = await this.studies.get(studyActor, job.id);
+          }
+
+          await this.redis.instance.set(
+            `realtime:v1:study:${sessionId}`,
+            job.id,
+            'EX',
+            LEASE_TTL_SECONDS,
+          );
+
+          const uiActions: RealtimeUiAction[] = [
+            {
+              type: 'sync_study',
+              studyId: job.id,
+              center,
+              radiusKm,
+              ...(plan.budget ? {} : { budget: String(budgetAmount) }),
+              openForecast: args.openForecastPanel === true,
+            },
+            {
+              type: 'fly_to',
+              latitude: center.latitude,
+              longitude: center.longitude,
+              zoom: radiusKm <= 4 ? 13 : 12,
+              label: preset?.label ?? corridor ?? market.labels.en,
+            },
+          ];
+          if (selectedDaypart) {
+            uiActions.push({ type: 'set_daypart', daypart: selectedDaypart });
+          }
+          if (args.openForecastPanel === true) {
+            uiActions.push({ type: 'open_tab', tab: 'models' });
+          }
+
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label:
+              job.status === 'ready'
+                ? `ADTM & ACS ready (${job.result?.composite.selectedFaceIds.length ?? 0} picks)`
+                : `ADTM / ACS running (${job.progress.completed}/${job.progress.total})`,
+            output: summarizeStudyForVoice(job, selectedDaypart),
+            uiActions,
+          };
+          break;
+        }
+
+        case 'inspect_adtm_acs_study': {
+          if (!this.studies) {
+            throw new ServiceUnavailableException('ADTM / AAM / ACS study engine is unavailable.');
+          }
+          const storedStudyId = await this.redis.instance.get(`realtime:v1:study:${sessionId}`);
+          const targetStudyId =
+            asString(args.studyId, 80) ?? plan.studyId ?? storedStudyId ?? undefined;
+          if (!targetStudyId) {
+            throw new BadRequestException(
+              'No ADTM / ACS study has been run yet. Call run_adtm_acs_study first.',
+            );
+          }
+          const job = await this.studies.get(
+            { userId: actor.user.userId, organizationId: actor.orgId },
+            targetStudyId,
+          );
+          const daypartRaw = asString(args.daypart, 32);
+          const validDayparts = [
+            'weekday_morning',
+            'weekday_afternoon',
+            'weekday_evening',
+            'weekend_morning',
+            'weekend_afternoon',
+            'weekend_evening',
+          ] as const;
+          const selectedDaypart = validDayparts.find((d) => d === daypartRaw);
+
+          const uiActions: RealtimeUiAction[] = [
+            { type: 'sync_study', studyId: job.id },
+          ];
+          if (selectedDaypart) {
+            uiActions.push({ type: 'set_daypart', daypart: selectedDaypart });
+          }
+
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label:
+              job.status === 'ready'
+                ? `ADTM & ACS results (${job.result?.composite.selectedFaceIds.length ?? 0} picks)`
+                : `Study ${job.status} (${job.progress.completed}/${job.progress.total})`,
+            output: summarizeStudyForVoice(job, selectedDaypart),
+            uiActions,
+          };
+          break;
+        }
+
+        case 'apply_acs_recommendation': {
+          if (!this.studies) {
+            throw new ServiceUnavailableException('ADTM / AAM / ACS study engine is unavailable.');
+          }
+          const storedStudyId = await this.redis.instance.get(`realtime:v1:study:${sessionId}`);
+          const targetStudyId =
+            asString(args.studyId, 80) ?? plan.studyId ?? storedStudyId ?? undefined;
+          if (!targetStudyId) {
+            throw new BadRequestException(
+              'No ADTM / ACS study found. Run run_adtm_acs_study first.',
+            );
+          }
+          const job = await this.studies.get(
+            { userId: actor.user.userId, organizationId: actor.orgId },
+            targetStudyId,
+          );
+          if (job.status !== 'ready' || !job.result) {
+            response = {
+              sessionId,
+              callId,
+              contextKey,
+              toolName,
+              status: 'succeeded',
+              label: `Study still ${job.status}`,
+              output: {
+                applied: false,
+                status: job.status,
+                progress: job.progress,
+                message: 'The ADTM/ACS study has not finished yet. Check again in a moment.',
+              },
+              uiActions: [],
+            };
+            break;
+          }
+          const recIds = new Set(job.result.composite.selectedFaceIds);
+          const recFaces = job.result.faces
+            .filter((f) => recIds.has(f.faceId))
+            .map((f) => ({ siteId: f.siteId, faceId: f.faceId }));
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: `Applied ${recFaces.length} ACS picks`,
+            output: {
+              applied: recFaces.length > 0,
+              appliedFaceCount: recFaces.length,
+              totalCost: job.result.composite.totalCost,
+              currency: job.result.composite.currency,
+            },
+            uiActions:
+              recFaces.length > 0
+                ? [{ type: 'apply_acs_recommendation', faces: recFaces }]
+                : [],
+          };
+          break;
+        }
+
+        case 'set_map_daypart': {
+          const dp = asString(args.daypart, 32);
+          const validDayparts = [
+            'weekday_morning',
+            'weekday_afternoon',
+            'weekday_evening',
+            'weekend_morning',
+            'weekend_afternoon',
+            'weekend_evening',
+          ] as const;
+          const match = validDayparts.find((d) => d === dp);
+          if (!match) {
+            throw new BadRequestException('Choose a valid weekday or weekend daypart.');
+          }
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: `Daypart: ${match.replace(/_/g, ' ')}`,
+            output: { daypart: match },
+            uiActions: [{ type: 'set_daypart', daypart: match }],
+          };
+          break;
+        }
+
+        case 'open_workspace_tab': {
+          const tabRaw = asString(args.tab, 20);
+          const tab =
+            tabRaw === 'inventory' ||
+            tabRaw === 'strategy' ||
+            tabRaw === 'models' ||
+            tabRaw === 'plan'
+              ? tabRaw
+              : null;
+          if (!tab) throw new BadRequestException('Choose inventory, strategy, models, or plan.');
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: `Opened ${tab === 'models' ? 'Forecast (ADTM/ACS)' : tab} tab`,
+            output: { tab },
+            uiActions: [{ type: 'open_tab', tab }],
+          };
+          break;
+        }
+
+        case 'update_campaign_brief': {
+          const budgetNum = asNumber(args.budget);
+          const currency = asString(args.currency, 8)?.toUpperCase();
+          const startDate = asString(args.startDate, 12);
+          const endDate = asString(args.endDate, 12);
+          const objRaw = asString(args.objective, 32);
+          const objective =
+            objRaw === 'reach' || objRaw === 'frequency' || objRaw === 'reach_and_frequency'
+              ? objRaw
+              : undefined;
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: 'Updated campaign brief',
+            output: {
+              budget: budgetNum ?? null,
+              currency: currency ?? null,
+              startDate: startDate ?? null,
+              endDate: endDate ?? null,
+              objective: objective ?? null,
+            },
+            uiActions: [
+              {
+                type: 'update_plan_brief',
+                ...(budgetNum && budgetNum > 0 ? { budget: String(Math.round(budgetNum)) } : {}),
+                ...(currency ? { currency } : {}),
+                ...(startDate ? { startDate } : {}),
+                ...(endDate ? { endDate } : {}),
+                ...(objective ? { objective } : {}),
+              },
+            ],
+          };
+          break;
+        }
+
         default:
           throw new BadRequestException(`Unknown voice co-planner tool: ${toolName}`);
       }
@@ -1082,7 +1554,10 @@ export class PlanningRealtimeService {
     const compactReceipt: RealtimeToolCallResponse = {
       ...response,
       uiActions: response.uiActions.filter(
-        (a) => a.type !== 'plot_poi_strategy' && a.type !== 'apply_faces_to_plan',
+        (a) =>
+          a.type !== 'plot_poi_strategy' &&
+          a.type !== 'apply_faces_to_plan' &&
+          a.type !== 'apply_acs_recommendation',
       ),
     };
     await this.redis.instance.set(
@@ -1147,5 +1622,61 @@ function summarizeStrategyForVoice(strategy: PoiStrategyResponse): Record<string
     topSelectedFaces: topFaces,
     topUncoveredFloorGaps: topGaps,
     honestyDisclosure: strategy.provenance.honestyDisclosure,
+  };
+}
+
+function summarizeStudyForVoice(
+  job: PlanningStudyJob,
+  daypartId?: string,
+): Record<string, unknown> {
+  const result = job.result;
+  if (!result) {
+    return {
+      studyId: job.id,
+      status: job.status,
+      progress: job.progress,
+      error: job.error,
+      note:
+        job.status === 'running' || job.status === 'queued'
+          ? 'The ADTM traffic routing and AAM/ACS forecast study is running now; the map will automatically light up with flow lines and ACS picks as soon as it completes, or call inspect_adtm_acs_study in a few seconds.'
+          : undefined,
+    };
+  }
+  const base = result.audience.scenarios.find((s) => s.id === 'base');
+  const activeDaypart = daypartId ?? 'weekday_morning';
+  const topAdtmFaces = result.faces
+    .map((f) => {
+      const p = f.periods.find((row) => row.daypartId === activeDaypart) ?? f.periods[0];
+      return {
+        faceId: f.faceId,
+        siteName: f.siteName,
+        faceLabel: f.faceLabel,
+        directionalDemand: p?.directionalDemand ?? null,
+        viewabilityFit: p?.viewabilityFit ?? null,
+        acsPicked: result.composite.selectedFaceIds.includes(f.faceId),
+      };
+    })
+    .sort((a, b) => (b.directionalDemand ?? -1) - (a.directionalDemand ?? -1))
+    .slice(0, 6);
+
+  return {
+    studyId: job.id,
+    status: job.status,
+    resultStatus: result.status,
+    adtmRoutesComputed: result.routes.length,
+    daypart: activeDaypart,
+    aamTargetingStatus: result.targeting.status,
+    targetPopulation: result.targeting.population,
+    reach1Plus: base?.reach1Plus ?? null,
+    reachNPlus: base?.reachNPlus ?? null,
+    averageFrequency: base?.averageOtsFrequency ?? null,
+    acsStatus: result.composite.status,
+    acsObjective: result.composite.objective,
+    acsRecommendedCount: result.composite.selectedFaceIds.length,
+    acsTotalCost: result.composite.totalCost,
+    acsRemainingBudget: result.composite.remainingBudget,
+    currency: result.composite.currency,
+    topAdtmFaces,
+    warnings: result.warnings.slice(0, 4),
   };
 }
