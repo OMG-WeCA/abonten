@@ -186,6 +186,16 @@ export interface MonitoringFaceCard {
   openIssueCount: number;
 }
 
+export interface CampaignCommercialValueSummary {
+  currency: string;
+  rackSubtotal: number;
+  negotiatedSubtotal: number;
+  agencySavings: number;
+  savingsPct: number;
+  negotiatedQuoteCount: number;
+  totalQuoteCount: number;
+}
+
 export interface MonitoringCampaignSummary {
   id: string;
   name: string;
@@ -200,6 +210,7 @@ export interface MonitoringCampaignSummary {
   intactFaces: number;
   openIssueCount: number;
   latestProofAt: string | null;
+  commercialValue?: CampaignCommercialValueSummary | null;
 }
 
 export interface MonitoringOverviewResponse {

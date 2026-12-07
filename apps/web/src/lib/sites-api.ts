@@ -186,12 +186,23 @@ export interface RateCard {
   id: string;
   siteId: string;
   faceId?: string | null;
+  agencyOrgId?: string | null;
+  agencyOrgName?: string | null;
+  rateTier?: 'rack' | 'agency_negotiated' | string;
+  notes?: string | null;
   minBookingDays?: number | null;
   currency: string;
   rates: { perDay?: number; perWeek?: number; perMonth?: number };
   seasonalRules?: Record<string, unknown> | null;
   effectiveFrom: string;
   effectiveTo?: string | null;
+}
+
+export interface AgencyOrganizationOption {
+  id: string;
+  name: string;
+  country: string | null;
+  defaultCurrency: string;
 }
 
 export interface SiteDraftInput {
@@ -551,11 +562,19 @@ export function deleteAsset(
 }
 
 // -------------------------------------------------------------- rate cards
+export function listAgencyOrganizations(
+  orgId: string | undefined,
+): Promise<AgencyOrganizationOption[]> {
+  return request('/agencies', { method: 'GET' }, orgId);
+}
+
 export function addRateCard(
   orgId: string | undefined,
   siteId: string,
   card: {
     faceId?: string;
+    agencyOrgId?: string | null;
+    notes?: string | null;
     minBookingDays?: number;
     currency: string;
     rates: { perDay?: number; perWeek?: number; perMonth?: number };

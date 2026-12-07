@@ -30,6 +30,7 @@ import {
   CreateCampaignFromPlanDto,
   CreateCreativeDto,
   GrantHoldDto,
+  MarkQuotePaidDto,
   PartnerRequestsQueryDto,
   ReviewCreativeDto,
 } from './dto/booking.dto';
@@ -186,17 +187,61 @@ export class BookingController {
 
   @Get('campaigns/:id/quote.pdf')
   @RequireCapabilities(Capability.CAMPAIGN_VIEW)
-  @ApiOperation({ summary: 'Download FX-locked executive Media Buying Quote / Purchase Order PDF' })
+  @ApiOperation({ summary: 'Download FX-locked executive Media Buying Quote / Agency Value PDF' })
   async downloadQuotePdf(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id', ParseUUIDPipe) id: string,
     @Res() res: Response,
   ) {
-    const { filename, buffer } = await this.service.generateCampaignQuotePdf(this.actor(req), id);
+    const { filename, buffer } = await this.service.generateCampaignQuotePdf(
+      this.actor(req),
+      id,
+      'quote',
+    );
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Content-Length', String(buffer.length));
     res.send(buffer);
+  }
+
+  @Get('campaigns/:id/invoice.pdf')
+  @RequireCapabilities(Capability.CAMPAIGN_VIEW)
+  @ApiOperation({ summary: 'Download FX-locked Commercial Invoice PDF showing Rack vs Agency Savings' })
+  async downloadInvoicePdf(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { filename, buffer } = await this.service.generateCampaignQuotePdf(
+      this.actor(req),
+      id,
+      'invoice',
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.send(buffer);
+  }
+
+  @Post('campaigns/:id/invoice')
+  @RequireCapabilities(Capability.CAMPAIGN_EDIT)
+  @ApiOperation({ summary: 'Issue a formal commercial invoice (issued -> invoiced) for confirmed campaign quotes' })
+  issueCampaignInvoice(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.issueCampaignInvoice(this.actor(req), id);
+  }
+
+  @Post('quotes/:quoteId/mark-paid')
+  @RequireCapabilities(Capability.CAMPAIGN_EDIT)
+  @ApiOperation({ summary: 'Record payment settlement on an invoiced quote (invoiced -> paid)' })
+  markQuotePaid(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('quoteId', ParseUUIDPipe) quoteId: string,
+    @Body() dto: MarkQuotePaidDto,
+  ) {
+    return this.service.markQuotePaid(this.actor(req), quoteId, dto);
   }
 
   @Post('campaigns/:campaignId/creatives/upload')

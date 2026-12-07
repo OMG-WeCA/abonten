@@ -12,7 +12,28 @@ export class QuoteEntity {
   @Column({ type: 'double precision', nullable: true }) subtotal?: number;
   @Column({ type: 'double precision', nullable: true }) taxes?: number;
   @Column({ type: 'double precision', nullable: true }) total?: number;
+  @Column({ name: 'rack_subtotal', type: 'double precision', nullable: true })
+  rackSubtotal?: number | null;
+  @Column({ name: 'rack_taxes', type: 'double precision', nullable: true })
+  rackTaxes?: number | null;
+  @Column({ name: 'rack_total', type: 'double precision', nullable: true })
+  rackTotal?: number | null;
+  @Column({ name: 'negotiated_savings', type: 'double precision', nullable: true })
+  negotiatedSavings?: number | null;
+  @Column({ name: 'discount_pct', type: 'double precision', nullable: true })
+  discountPct?: number | null;
+  /** 'rack' | 'agency_negotiated' */
+  @Column({ name: 'rate_tier', type: 'varchar', default: 'rack' }) rateTier!: string;
+  @Column({ name: 'invoice_number', type: 'varchar', nullable: true })
+  invoiceNumber?: string | null;
+  @Column({ name: 'invoiced_at', type: 'timestamptz', nullable: true })
+  invoicedAt?: Date | null;
+  @Column({ name: 'paid_at', type: 'timestamptz', nullable: true })
+  paidAt?: Date | null;
+  @Column({ name: 'payment_reference', type: 'varchar', nullable: true })
+  paymentReference?: string | null;
   @Column({ name: 'fx_rate_ref', type: 'double precision', nullable: true }) fxRateRef?: number;
+  /** 'draft' | 'issued' | 'invoiced' | 'paid' | 'void' */
   @Column({ default: 'draft' }) status!: string;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' }) createdAt!: Date;

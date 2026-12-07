@@ -52,6 +52,16 @@ export class InventoryController {
 
   @UseGuards(JwtAuthGuard, CapabilitiesGuard)
   @RequireCapabilities(Capability.INVENTORY_VIEW)
+  @Get('agencies')
+  @ApiOperation({
+    summary: 'List active agency organizations so media partners can configure Agency Negotiated Rate Cards',
+  })
+  async listAgencyOrganizations() {
+    return this.service.listAgencyOrganizations();
+  }
+
+  @UseGuards(JwtAuthGuard, CapabilitiesGuard)
+  @RequireCapabilities(Capability.INVENTORY_VIEW)
   @Get('faces/:faceId/blackouts')
   @ApiOperation({ summary: 'List Partner-owned unavailable dates for a face' })
   async listBlackouts(@Req() req: AuthReq, @Param('faceId', ParseUUIDPipe) faceId: string) {

@@ -30,8 +30,11 @@ import {
   cancelBooking,
   confirmBooking,
   deleteCampaignCreative,
+  downloadCampaignInvoicePdf,
   downloadCampaignQuotePdf,
+  issueCampaignInvoice,
   listAgencyCampaigns,
+  markQuotePaid,
   openCreativeFile,
   uploadCampaignCreative,
 } from '../../lib/booking-api';
@@ -74,6 +77,7 @@ export function AgencyCampaignsHub() {
   const [amendReason, setAmendReason] = useState('');
   const [amendSubmitting, setAmendSubmitting] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [invoicingBusy, setInvoicingBusy] = useState(false);
 
   // Creative assignment form state
   const [creativeFormOpen, setCreativeFormOpen] = useState(false);
@@ -207,21 +211,91 @@ export function AgencyCampaignsHub() {
     }
   }
 
-  async function handleDownloadQuotePdf() {
+  async function handleDownloadQuotePdf(mode: 'quote' | 'invoice' = 'quote') {
     if (!selectedCampaign) return;
     setDownloadingPdf(true);
     setError(null);
     try {
       const slug = selectedCampaign.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
-      await downloadCampaignQuotePdf(selectedCampaign.id, `abonten-quote-${slug || 'campaign'}.pdf`);
+      if (mode === 'invoice') {
+        await downloadCampaignInvoicePdf(
+          selectedCampaign.id,
+          `abonten-invoice-${slug || 'campaign'}.pdf`,
+        );
+      } else {
+        await downloadCampaignQuotePdf(
+          selectedCampaign.id,
+          `abonten-quote-${slug || 'campaign'}.pdf`,
+        );
+      }
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : t('Could not download quote PDF.', 'Impossible de télécharger le devis PDF.'),
+          : t('Could not download PDF.', 'Impossible de télécharger le PDF.'),
       );
     } finally {
       setDownloadingPdf(false);
+    }
+  }
+
+  async function handleIssueInvoice() {
+    if (!selectedCampaign) return;
+    setInvoicingBusy(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      const res = await issueCampaignInvoice(selectedCampaign.id);
+      setActionMessage(
+        t(
+          `Invoice ${res.invoiceNumber} issued (${formatMoney(res.total, res.currency, locale)}).`,
+          `Facture ${res.invoiceNumber} émise (${formatMoney(res.total, res.currency, locale)}).`,
+        ),
+      );
+      await load();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Could not issue invoice.', 'Impossible d’émettre la facture.'),
+      );
+    } finally {
+      setInvoicingBusy(false);
+    }
+  }
+
+  async function handleMarkPaid() {
+    if (!selectedCampaign) return;
+    const target = selectedCampaign.quotes.find(
+      (q) => q.status === 'invoiced' || q.status === 'issued',
+    );
+    if (!target) return;
+    const ref =
+      window.prompt(
+        t('Payment reference (e.g. WIRE-NGN-2026-08421):', 'Référence de paiement :'),
+        'WIRE-SETTLED',
+      ) ?? undefined;
+    if (ref === undefined) return;
+    setInvoicingBusy(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      const res = await markQuotePaid(target.id, ref.trim() || undefined);
+      setActionMessage(
+        t(
+          `Payment settled${res.invoiceNumber ? ` for ${res.invoiceNumber}` : ''}.`,
+          `Paiement enregistré${res.invoiceNumber ? ` pour ${res.invoiceNumber}` : ''}.`,
+        ),
+      );
+      await load();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Could not mark invoice paid.', 'Impossible de marquer comme payé.'),
+      );
+    } finally {
+      setInvoicingBusy(false);
     }
   }
 
@@ -311,15 +385,28 @@ export function AgencyCampaignsHub() {
   const committedEntries = Object.entries(summary?.committedSpendByCurrency ?? {});
   const nextHoldLabel = formatHoldCountdown(summary?.nextHoldExpiry, locale);
 
-  // Quote totals for selected campaign
+  // Quote totals for selected campaign (Rack default vs Agency Negotiated savings + Invoicing)
   const issuedQuotes = (selectedCampaign?.quotes ?? []).filter(
-    (q) => q.status === 'issued' || q.status === 'paid',
+    (q) => q.status === 'issued' || q.status === 'invoiced' || q.status === 'paid',
   );
   const draftQuotes = (selectedCampaign?.quotes ?? []).filter((q) => q.status === 'draft');
+  const activeQuotes = (selectedCampaign?.quotes ?? []).filter((q) => q.status !== 'void');
   const confirmedSubtotal = issuedQuotes.reduce((s, q) => s + q.subtotal, 0);
   const confirmedTaxes = issuedQuotes.reduce((s, q) => s + q.taxes, 0);
   const confirmedTotal = issuedQuotes.reduce((s, q) => s + q.total, 0);
   const pendingPipeline = draftQuotes.reduce((s, q) => s + q.subtotal, 0);
+  const totalRackSubtotal = activeQuotes.reduce((s, q) => s + (q.rackSubtotal ?? q.subtotal), 0);
+  const totalNetSubtotal = activeQuotes.reduce((s, q) => s + q.subtotal, 0);
+  const totalAgencySavings = Math.max(0, Math.round((totalRackSubtotal - totalNetSubtotal) * 100) / 100);
+  const totalSavingsPct =
+    totalRackSubtotal > 0 && totalAgencySavings > 0
+      ? Math.round((totalAgencySavings / totalRackSubtotal) * 1000) / 10
+      : 0;
+  const activeInvoiceNumber =
+    activeQuotes.find((q) => q.invoiceNumber)?.invoiceNumber ?? null;
+  const hasIssuableQuote = activeQuotes.some((q) => q.status === 'issued');
+  const hasPayableInvoice = activeQuotes.some((q) => q.status === 'invoiced');
+  const allFirmPaid = issuedQuotes.length > 0 && issuedQuotes.every((q) => q.status === 'paid');
   const sampleFxRef = selectedCampaign?.quotes.find((q) => q.fxRateRef)?.fxRateRef ?? null;
 
   return (
@@ -659,6 +746,29 @@ export function AgencyCampaignsHub() {
                   </div>
 
                   <dl className="space-y-2 text-xs">
+                    {totalAgencySavings > 0 && (
+                      <>
+                        <div className="flex justify-between">
+                          <dt className="text-muted">
+                            {t('Standard Rack Value', 'Valeur tarif public (Rack)')}
+                          </dt>
+                          <dd className="tabular-nums line-through text-muted">
+                            {formatMoney(totalRackSubtotal, selectedCampaign.currency, locale)}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between">
+                          <dt className="font-semibold text-success">
+                            {t(
+                              `Agency Negotiated Savings (-${totalSavingsPct}%)`,
+                              `Économie négociée agence (-${totalSavingsPct}%)`,
+                            )}
+                          </dt>
+                          <dd className="font-bold tabular-nums text-success">
+                            -{formatMoney(totalAgencySavings, selectedCampaign.currency, locale)}
+                          </dd>
+                        </div>
+                      </>
+                    )}
                     <div className="flex justify-between">
                       <dt className="text-muted">{t('Confirmed Subtotal', 'Sous-total confirmé')}</dt>
                       <dd className="font-bold tabular-nums text-foreground">
@@ -687,6 +797,18 @@ export function AgencyCampaignsHub() {
                     </div>
                   </dl>
 
+                  {activeInvoiceNumber && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info/30 bg-info/10 px-3 py-2 text-xs">
+                      <span className="font-bold text-info">
+                        {t('Invoice:', 'Facture :')} {activeInvoiceNumber}
+                      </span>
+                      <BookingStatusBadge
+                        status={allFirmPaid ? 'paid' : 'invoiced'}
+                        locale={locale}
+                      />
+                    </div>
+                  )}
+
                   <p className="text-[11px] text-info">
                     {sampleFxRef
                       ? t(
@@ -700,25 +822,50 @@ export function AgencyCampaignsHub() {
                   </p>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-                    <span className="text-[11px] text-muted">
-                      {(selectedCampaign.amendments ?? []).length > 0
-                        ? t(
-                            `${(selectedCampaign.amendments ?? []).length} amendment(s) logged`,
-                            `${(selectedCampaign.amendments ?? []).length} avenant(s) journalisé(s)`,
-                          )
-                        : t('Executive PO / Quote PDF ready', 'Devis / Bon de commande PDF prêt')}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={downloadingPdf}
-                      onClick={() => void handleDownloadQuotePdf()}
-                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-bold text-foreground transition hover:border-primary/50 hover:text-primary disabled:opacity-50"
-                    >
-                      <Download size={13} aria-hidden="true" />
-                      {downloadingPdf
-                        ? t('Generating PDF…', 'Génération PDF…')
-                        : t('Download Quote / PO PDF', 'Télécharger Devis PDF')}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEditCampaign && hasIssuableQuote && (
+                        <button
+                          type="button"
+                          disabled={invoicingBusy}
+                          onClick={() => void handleIssueInvoice()}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-bold text-white transition hover:bg-primary-hover disabled:opacity-50"
+                        >
+                          {t('Issue Invoice', 'Émettre facture')}
+                        </button>
+                      )}
+                      {canEditCampaign && hasPayableInvoice && (
+                        <button
+                          type="button"
+                          disabled={invoicingBusy}
+                          onClick={() => void handleMarkPaid()}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-success px-3 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                        >
+                          {t('Mark Paid', 'Marquer payée')}
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={downloadingPdf}
+                        onClick={() => void handleDownloadQuotePdf('quote')}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-bold text-foreground transition hover:border-primary/50 hover:text-primary disabled:opacity-50"
+                      >
+                        <Download size={13} aria-hidden="true" />
+                        {t('Quote PDF', 'Devis PDF')}
+                      </button>
+                      {activeInvoiceNumber && (
+                        <button
+                          type="button"
+                          disabled={downloadingPdf}
+                          onClick={() => void handleDownloadQuotePdf('invoice')}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-info/40 bg-info/10 px-3 text-xs font-bold text-info transition hover:bg-info/20 disabled:opacity-50"
+                        >
+                          <Download size={13} aria-hidden="true" />
+                          {t('Invoice PDF', 'Facture PDF')}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 

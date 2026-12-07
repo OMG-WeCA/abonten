@@ -257,6 +257,18 @@ export class RateCardRatesDto {
 
 export class CreateRateCardDto {
   @ApiPropertyOptional() @IsOptional() @IsUUID() faceId?: string;
+  @ApiPropertyOptional({
+    description: 'Null/omitted = public Rack Rate (default); UUID = private Agency Negotiated Rate',
+    nullable: true,
+  })
+  @IsOptional()
+  @IsUUID()
+  agencyOrgId?: string | null;
+  @ApiPropertyOptional({ maxLength: 300 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  notes?: string | null;
   @ApiPropertyOptional() @IsOptional() @IsInt() @Min(1) @Type(() => Number) minBookingDays?: number;
   @ApiProperty({ enum: INVENTORY_CURRENCIES }) @IsIn(INVENTORY_CURRENCIES) currency!: string;
   @ApiProperty({ type: RateCardRatesDto })

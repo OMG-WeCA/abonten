@@ -109,6 +109,19 @@ export function PlanCart({
   }, [handoffOpen, draft.targetLocations, draft.window.startDate, shortlist]);
   const budgetAmount = parseAmount(draft.budget);
   const sameCurrencyTotal = budgetSummary.totals[draft.currency] ?? 0;
+  const rackTotalsByCurrency = shortlist.reduce<Record<string, number>>((acc, item) => {
+    if (item.estimate?.status === 'ready') {
+      const rackVal = item.estimate.rackAmount ?? item.estimate.amount;
+      acc[item.estimate.currency] = (acc[item.estimate.currency] ?? 0) + rackVal;
+    }
+    return acc;
+  }, {});
+  const sameCurrencyRack = rackTotalsByCurrency[draft.currency] ?? sameCurrencyTotal;
+  const agencySavingsAmount = Math.max(0, Math.round((sameCurrencyRack - sameCurrencyTotal) * 100) / 100);
+  const agencySavingsPct =
+    sameCurrencyRack > 0 && agencySavingsAmount > 0
+      ? Math.round((agencySavingsAmount / sameCurrencyRack) * 1000) / 10
+      : 0;
   const knownBudget = budgetAmount !== null && budgetAmount > 0;
   const fitKnown = budgetSummary.fit !== 'unknown' && knownBudget;
   const utilizationPct =
@@ -245,6 +258,30 @@ export function PlanCart({
                   'Estimation incomplète — certaines faces ne permettent pas de confirmer le budget.',
                 )}
         </p>
+
+        {agencySavingsAmount > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-xs">
+            <div>
+              <span className="font-bold text-success">
+                {t('Agency Negotiated Value', 'Valeur négociée agence')}
+              </span>
+              <div className="mt-0.5 text-[11px] text-muted">
+                {t('Rack rate:', 'Tarif public :')}{' '}
+                <span className="line-through">
+                  {formatMoney(sameCurrencyRack, draft.currency, locale)}
+                </span>
+              </div>
+            </div>
+            <div className="text-right">
+              <strong className="font-extrabold text-success">
+                {t('Save', 'Économie')} {formatMoney(agencySavingsAmount, draft.currency, locale)}
+              </strong>
+              <div className="text-[11px] font-semibold text-success">
+                -{agencySavingsPct}% {t('off rack', 'vs tarif public')}
+              </div>
+            </div>
+          </div>
+        )}
 
         {baseAudience && shortlist.length > 0 && (
           <div className="plan-audience-wrap">

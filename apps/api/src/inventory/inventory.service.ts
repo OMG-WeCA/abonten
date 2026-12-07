@@ -1506,12 +1506,26 @@ export class InventoryService {
         if (!faces[0])
           throw new BadRequestException('The selected face does not belong to this site.');
       }
+      let agencyOrgId: string | null = null;
+      if (dto.agencyOrgId) {
+        const agencies = await manager.query<Array<{ id: string }>>(
+          `SELECT id::text AS id FROM organizations WHERE id = $1::uuid AND type = 'agency' AND status = 'active' LIMIT 1`,
+          [dto.agencyOrgId],
+        );
+        if (!agencies[0]) {
+          throw new BadRequestException('Selected agency organization was not found or is inactive.');
+        }
+        agencyOrgId = agencies[0].id;
+      }
       const repo = manager.getRepository(RateCardEntity);
       const card = await repo.save(
         repo.create({
           organizationId: orgId,
           siteId,
           faceId: dto.faceId,
+          agencyOrgId,
+          rateTier: agencyOrgId ? 'agency_negotiated' : 'rack',
+          notes: dto.notes?.trim() || null,
           minBookingDays: dto.minBookingDays,
           currency: dto.currency,
           rates: dto.rates,
@@ -1532,9 +1546,38 @@ export class InventoryService {
     });
   }
 
+  async listAgencyOrganizations() {
+    return this.db.transaction((manager) =>
+      manager.query<
+        Array<{ id: string; name: string; country: string | null; defaultCurrency: string }>
+      >(
+        `SELECT id::text AS id, name, country, default_currency AS "defaultCurrency"
+           FROM organizations
+          WHERE type = 'agency' AND status = 'active'
+          ORDER BY name ASC`,
+      ),
+    );
+  }
+
   async listRateCards(siteId: string) {
-    const repo = await this.db.repo(RateCardEntity);
-    return repo.find({ where: { siteId } });
+    return this.db.transaction(async (manager) => {
+      const cards = await manager.getRepository(RateCardEntity).find({ where: { siteId } });
+      const agencyIds = Array.from(
+        new Set(cards.map((c) => c.agencyOrgId).filter((v): v is string => Boolean(v))),
+      );
+      const agencyNames = new Map<string, string>();
+      if (agencyIds.length) {
+        const rows = await manager.query<Array<{ id: string; name: string }>>(
+          `SELECT id::text AS id, name FROM organizations WHERE id::text = ANY($1::text[])`,
+          [agencyIds],
+        );
+        for (const r of rows) agencyNames.set(r.id, r.name);
+      }
+      return cards.map((c) => ({
+        ...c,
+        agencyOrgName: c.agencyOrgId ? (agencyNames.get(c.agencyOrgId) ?? null) : null,
+      }));
+    });
   }
 
   async updateRateCard(

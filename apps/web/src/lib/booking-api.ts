@@ -190,3 +190,46 @@ export function reviewCampaignCreative(
     },
   );
 }
+
+export function issueCampaignInvoice(campaignId: string): Promise<{
+  invoiceNumber: string;
+  invoicedCount: number;
+  total: number;
+  currency: string;
+}> {
+  return apiJson(`/api/booking/campaigns/${encodeURIComponent(campaignId)}/invoice`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+  });
+}
+
+export function markQuotePaid(
+  quoteId: string,
+  paymentReference?: string,
+): Promise<{ id: string; status: string; invoiceNumber?: string | null }> {
+  return apiJson(`/api/booking/quotes/${encodeURIComponent(quoteId)}/mark-paid`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ ...(paymentReference ? { paymentReference } : {}) }),
+  });
+}
+
+export async function downloadCampaignInvoicePdf(
+  campaignId: string,
+  fallbackName = 'abonten-invoice.pdf',
+): Promise<void> {
+  const res = await apiFetch(
+    `/api/booking/campaigns/${encodeURIComponent(campaignId)}/invoice.pdf`,
+    { headers: { Accept: 'application/pdf' } },
+  );
+  if (!res.ok) {
+    throw new Error(`Could not download invoice PDF (${res.status}).`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fallbackName;
+  a.click();
+  URL.revokeObjectURL(url);
+}

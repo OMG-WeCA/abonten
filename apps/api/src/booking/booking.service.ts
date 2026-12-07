@@ -57,6 +57,7 @@ import type {
   CreateCampaignFromPlanDto,
   CreateCreativeDto,
   GrantHoldDto,
+  MarkQuotePaidDto,
   ReviewCreativeDto,
 } from './dto/booking.dto';
 
@@ -571,11 +572,16 @@ export class BookingService {
       const ratesBySite = new Map<string, PlanningRateCard[]>();
       for (const rc of rateCards) {
         if (!rc.siteId) continue;
+        // Tenant isolation: only Rack Rates (agencyOrgId == null) or THIS agency's negotiated rates
+        if (rc.agencyOrgId && rc.agencyOrgId !== actor.organizationId) continue;
         const list = ratesBySite.get(rc.siteId) ?? [];
         list.push({
           id: rc.id,
           siteId: rc.siteId,
           faceId: rc.faceId ?? null,
+          agencyOrgId: rc.agencyOrgId ?? null,
+          rateTier: rc.rateTier ?? (rc.agencyOrgId ? 'agency_negotiated' : 'rack'),
+          notes: rc.notes ?? null,
           currency: rc.currency,
           rates: rc.rates,
           minBookingDays: rc.minBookingDays ?? null,
@@ -585,7 +591,7 @@ export class BookingService {
         ratesBySite.set(rc.siteId, list);
       }
 
-      // Validate eligibility, conflicts, and compute authoritative quotes
+      // Validate eligibility, conflicts, and compute authoritative quotes (Rack default + Agency Negotiated savings)
       const pricedItems: Array<{
         face: SiteFaceEntity;
         site: BillboardSiteEntity;
@@ -594,6 +600,10 @@ export class BookingService {
         days: number;
         spotsPerLoop: number;
         amount: number;
+        rackAmount: number;
+        savingsAmount: number;
+        discountPct: number;
+        rateTier: 'rack' | 'agency_negotiated';
         currency: string;
         nativeAmount: number;
         nativeCurrency: string;
@@ -642,28 +652,52 @@ export class BookingService {
         let nativeAmount: number | null = null;
         let nativeCurrency = dto.currency;
         let convertedAmount: number | null = null;
+        let convertedRackAmount: number | null = null;
+        let rateTier: 'rack' | 'agency_negotiated' = 'rack';
         let fxRate = 1;
 
-        const direct = estimateFaceCost(siteObj, faceObj, window, dto.currency, {
-          status: 'available',
-        });
+        const direct = estimateFaceCost(
+          siteObj,
+          faceObj,
+          window,
+          dto.currency,
+          { status: 'available' },
+          actor.organizationId,
+        );
         if (direct.status === 'ready') {
           nativeAmount = direct.amount * item.spotsPerLoop;
           nativeCurrency = direct.currency;
           convertedAmount = roundMoney(nativeAmount, dto.currency);
+          convertedRackAmount = roundMoney(
+            (direct.rackAmount ?? direct.amount) * item.spotsPerLoop,
+            dto.currency,
+          );
+          rateTier = direct.rateTier ?? 'rack';
           const usdRate = fxSnapshot.rates[dto.currency];
           fxRate = typeof usdRate === 'number' && usdRate > 0 ? usdRate : 1;
         } else {
           // Try native currency rate cards + FX conversion
           const candidateCurrencies = [...new Set(siteRates.map((r) => r.currency))];
           for (const candidate of candidateCurrencies) {
-            const est = estimateFaceCost(siteObj, faceObj, window, candidate, {
-              status: 'available',
-            });
+            const est = estimateFaceCost(
+              siteObj,
+              faceObj,
+              window,
+              candidate,
+              { status: 'available' },
+              actor.organizationId,
+            );
             if (est.status === 'ready') {
               const rawNative = est.amount * item.spotsPerLoop;
+              const rawRack = (est.rackAmount ?? est.amount) * item.spotsPerLoop;
               const converted = this.fx.convert(
                 rawNative,
+                est.currency,
+                dto.currency,
+                fxSnapshot.rates,
+              );
+              const convertedRack = this.fx.convert(
+                rawRack,
                 est.currency,
                 dto.currency,
                 fxSnapshot.rates,
@@ -672,6 +706,8 @@ export class BookingService {
                 nativeAmount = roundMoney(rawNative, est.currency);
                 nativeCurrency = est.currency;
                 convertedAmount = converted;
+                convertedRackAmount = convertedRack ?? converted;
+                rateTier = est.rateTier ?? 'rack';
                 const fromR = fxSnapshot.rates[est.currency];
                 const toR = fxSnapshot.rates[dto.currency];
                 fxRate = fromR && toR ? Math.round((toR / fromR) * 10000) / 10000 : 1;
@@ -687,6 +723,13 @@ export class BookingService {
           );
         }
 
+        const rackAmount = Math.max(convertedAmount, convertedRackAmount ?? convertedAmount);
+        const savingsAmount = roundMoney(Math.max(0, rackAmount - convertedAmount), dto.currency);
+        const discountPct =
+          rackAmount > 0 && savingsAmount > 0
+            ? Math.round((savingsAmount / rackAmount) * 1000) / 10
+            : 0;
+
         pricedItems.push({
           face,
           site,
@@ -695,6 +738,10 @@ export class BookingService {
           days: item.days,
           spotsPerLoop: item.spotsPerLoop,
           amount: convertedAmount,
+          rackAmount,
+          savingsAmount,
+          discountPct,
+          rateTier,
           currency: dto.currency,
           nativeAmount,
           nativeCurrency,
@@ -756,6 +803,8 @@ export class BookingService {
         const vatRate = vatRateForCountry(p.site.country);
         const taxes = roundMoney(p.amount * vatRate, p.currency);
         const total = roundMoney(p.amount + taxes, p.currency);
+        const rackTaxes = roundMoney(p.rackAmount * vatRate, p.currency);
+        const rackTotal = roundMoney(p.rackAmount + rackTaxes, p.currency);
 
         await quoteRepo.save(
           quoteRepo.create({
@@ -765,6 +814,12 @@ export class BookingService {
             subtotal: p.amount,
             taxes,
             total,
+            rackSubtotal: p.rackAmount,
+            rackTaxes,
+            rackTotal,
+            negotiatedSavings: p.savingsAmount,
+            discountPct: p.discountPct,
+            rateTier: p.rateTier,
             fxRateRef: p.fxRate,
             status: 'draft',
             lineItems: {
@@ -900,6 +955,16 @@ export class BookingService {
         subtotal: number | null;
         taxes: number | null;
         total: number | null;
+        rackSubtotal: number | null;
+        rackTaxes: number | null;
+        rackTotal: number | null;
+        negotiatedSavings: number | null;
+        discountPct: number | null;
+        rateTier: string | null;
+        invoiceNumber: string | null;
+        invoicedAt: Date | string | null;
+        paidAt: Date | string | null;
+        paymentReference: string | null;
         fxRateRef: number | null;
         status: string;
         lineItems: Record<string, unknown> | null;
@@ -908,7 +973,12 @@ export class BookingService {
       }>
     >(
       `SELECT id::text AS id, campaign_id AS "campaignId", booking_id AS "bookingId",
-              currency, subtotal, taxes, total, fx_rate_ref AS "fxRateRef",
+              currency, subtotal, taxes, total,
+              rack_subtotal AS "rackSubtotal", rack_taxes AS "rackTaxes", rack_total AS "rackTotal",
+              negotiated_savings AS "negotiatedSavings", discount_pct AS "discountPct",
+              rate_tier AS "rateTier", invoice_number AS "invoiceNumber",
+              invoiced_at AS "invoicedAt", paid_at AS "paidAt",
+              payment_reference AS "paymentReference", fx_rate_ref AS "fxRateRef",
               status, line_items AS "lineItems", created_at AS "createdAt", updated_at AS "updatedAt"
        FROM quotes
        WHERE campaign_id = $1
@@ -1015,6 +1085,18 @@ export class BookingService {
         subtotal: Number(q.subtotal ?? 0),
         taxes: Number(q.taxes ?? 0),
         total: Number(q.total ?? 0),
+        rackSubtotal: q.rackSubtotal != null ? Number(q.rackSubtotal) : Number(q.subtotal ?? 0),
+        rackTaxes: q.rackTaxes != null ? Number(q.rackTaxes) : Number(q.taxes ?? 0),
+        rackTotal: q.rackTotal != null ? Number(q.rackTotal) : Number(q.total ?? 0),
+        negotiatedSavings: q.negotiatedSavings != null ? Number(q.negotiatedSavings) : 0,
+        discountPct: q.discountPct != null ? Number(q.discountPct) : 0,
+        rateTier: (q.rateTier === 'agency_negotiated' ? 'agency_negotiated' : 'rack') as
+          | 'rack'
+          | 'agency_negotiated',
+        invoiceNumber: q.invoiceNumber ?? null,
+        invoicedAt: q.invoicedAt ? new Date(q.invoicedAt).toISOString() : null,
+        paidAt: q.paidAt ? new Date(q.paidAt).toISOString() : null,
+        paymentReference: q.paymentReference ?? null,
         fxRateRef: q.fxRateRef,
         status: q.status as BookingQuoteSummary['status'],
         lineItems: q.lineItems ?? null,
@@ -2208,22 +2290,32 @@ export class BookingService {
     return { booking: tx.booking, amendment: tx.amendment };
   }
 
-  /** Generate a branded executive Quote / Purchase Order PDF for an agency campaign (SPEC §5.6). */
+  /** Generate a branded executive Quote / PO or Commercial Invoice PDF showcasing Rack vs Agency Negotiated savings (SPEC §5.6). */
   async generateCampaignQuotePdf(
     actor: BookingActor,
     campaignId: string,
+    mode: 'quote' | 'invoice' = 'quote',
   ): Promise<{ filename: string; buffer: Buffer }> {
     const { detail, orgName } = await this.db.transaction(async (manager) => {
       const auth = await this.authorize(
         manager,
         actor,
-        ['agency', 'platform'],
+        ['agency', 'brand', 'platform'],
         [Capability.CAMPAIGN_VIEW],
       );
       await this.expireStaleHolds(manager);
+      let ownerAgencyOrgId = actor.organizationId;
+      if (auth.orgType === 'brand') {
+        const [camp] = await manager.query<Array<{ agencyOrgId: string }>>(
+          `SELECT organization_id AS "agencyOrgId" FROM campaigns WHERE id = $1::uuid AND client_org_id = $2`,
+          [campaignId, actor.organizationId],
+        );
+        if (!camp) throw new NotFoundException('Campaign not found.');
+        ownerAgencyOrgId = camp.agencyOrgId;
+      }
       const campaignDetail = await this.loadAgencyCampaignDetail(
         manager,
-        actor.organizationId,
+        ownerAgencyOrgId,
         campaignId,
       );
       return { detail: campaignDetail, orgName: auth.orgName };
@@ -2232,63 +2324,258 @@ export class BookingService {
     const currency = detail.currency || 'NGN';
     const activeQuotes = detail.quotes.filter((q) => q.status !== 'void');
     const subtotal = activeQuotes.reduce((sum, q) => sum + Number(q.subtotal ?? 0), 0);
+    const rackSubtotal = activeQuotes.reduce(
+      (sum, q) => sum + Number(q.rackSubtotal ?? q.subtotal ?? 0),
+      0,
+    );
+    const totalSavings = Math.max(0, roundMoney(rackSubtotal - subtotal, currency));
+    const savingsPct =
+      rackSubtotal > 0 && totalSavings > 0
+        ? Math.round((totalSavings / rackSubtotal) * 1000) / 10
+        : 0;
     const taxes = activeQuotes.reduce((sum, q) => sum + Number(q.taxes ?? 0), 0);
     const grandTotal = activeQuotes.reduce((sum, q) => sum + Number(q.total ?? 0), 0);
     const fxRef = activeQuotes.find((q) => q.fxRateRef != null)?.fxRateRef;
-    const confirmedCount = detail.bookings.filter((b) =>
-      ['confirmed', 'live', 'completed'].includes(b.status),
-    ).length;
+    const invoiceNumber = activeQuotes.find((q) => q.invoiceNumber)?.invoiceNumber ?? null;
+    const paidRef = activeQuotes.find((q) => q.paymentReference)?.paymentReference ?? null;
+    const allPaid = activeQuotes.length > 0 && activeQuotes.every((q) => q.status === 'paid');
 
-    const fmt = (n: number) =>
-      `${currency} ${Math.round(n).toLocaleString('en-US')}`;
+    const fmt = (n: number) => `${currency} ${Math.round(n).toLocaleString('en-US')}`;
 
     const rows = detail.bookings.map((b) => {
       const q = detail.quotes.find((qt) => qt.bookingId === b.id && qt.status !== 'void');
+      const lineRack = q ? Number(q.rackSubtotal ?? q.subtotal ?? 0) : Number(b.rate ?? 0);
+      const lineNet = q ? Number(q.subtotal ?? 0) : Number(b.rate ?? 0);
+      const lineDisc = q?.discountPct && q.discountPct > 0 ? `-${q.discountPct}%` : 'Rack';
       return [
         `${b.siteCode} · ${b.siteName} (${b.faceLabel})`,
         `${b.startDate} to ${b.endDate}`,
-        b.status.toUpperCase(),
-        q ? q.status.toUpperCase() : 'DRAFT',
-        fmt(q ? q.total : Number(b.rate ?? 0)),
+        fmt(lineRack),
+        lineDisc,
+        fmt(lineNet),
       ];
     });
 
     const summaryLines = [
       `Campaign: ${detail.name} | Client: ${detail.clientName ?? 'Internal Agency Campaign'}`,
       `Flight Window: ${detail.flightStart ?? '-'} to ${detail.flightEnd ?? '-'} | Objective: ${detail.objective ?? 'OOH Campaign'}`,
-      `Subtotal: ${fmt(subtotal)} | VAT / Taxes: ${fmt(taxes)} | Grand Total: ${fmt(grandTotal)}`,
-      fxRef != null
-        ? `FX Reference Locked at Quote Time: ${Number(fxRef).toFixed(4)} vs USD`
-        : 'FX Reference: Native campaign currency',
-      `Amendments recorded: ${(detail.amendments ?? []).length} | Creatives attached: ${detail.creatives.length}`,
+      `Rack Rate Value: ${fmt(rackSubtotal)} | Agency Negotiated Value Saved: ${fmt(totalSavings)} (${savingsPct}%)`,
+      `Net Agency Subtotal: ${fmt(subtotal)} | VAT / Taxes: ${fmt(taxes)} | Grand Total: ${fmt(grandTotal)}`,
+      invoiceNumber
+        ? `Invoice #: ${invoiceNumber} | Payment Status: ${allPaid ? 'PAID' : 'INVOICED'}${paidRef ? ` (Ref: ${paidRef})` : ''}`
+        : fxRef != null
+          ? `FX Reference Locked at Quote Time: ${Number(fxRef).toFixed(4)} vs USD`
+          : 'FX Reference: Native campaign currency',
     ];
 
+    const isInvoice = mode === 'invoice';
     const buffer = buildExecutivePdf({
-      title: `Media Buying Quote & PO — ${detail.name}`,
+      title: isInvoice
+        ? `Commercial Invoice ${invoiceNumber ?? ''} — ${detail.name}`.trim()
+        : `Media Buying Quote & Agency Value — ${detail.name}`,
       subtitle: `${detail.clientName ?? 'Agency Direct'} · ${detail.flightStart ?? ''} to ${detail.flightEnd ?? ''}`,
       organizationName: orgName,
       generatedAtIso: new Date().toISOString(),
       kpis: [
-        { label: 'BOOKED FACES', value: String(detail.bookings.length), sublabel: `${confirmedCount} firm`, accent: 'blue' },
-        { label: 'SUBTOTAL', value: fmt(subtotal), sublabel: 'Excl. VAT', accent: 'amber' },
-        { label: 'VAT / TAXES', value: fmt(taxes), sublabel: 'Local market rate', accent: 'green' },
-        { label: 'QUOTE TOTAL', value: fmt(grandTotal), sublabel: 'FX locked', accent: 'red' },
+        { label: 'RACK RATE VALUE', value: fmt(rackSubtotal), sublabel: 'Standard public rate', accent: 'blue' },
+        {
+          label: 'AGENCY SAVINGS',
+          value: totalSavings > 0 ? `-${fmt(totalSavings)}` : fmt(0),
+          sublabel: totalSavings > 0 ? `${savingsPct}% negotiated discount` : 'Standard rack pricing',
+          accent: 'green',
+        },
+        { label: 'NET SUBTOTAL', value: fmt(subtotal), sublabel: `VAT: ${fmt(taxes)}`, accent: 'amber' },
+        {
+          label: isInvoice ? (allPaid ? 'PAID TOTAL' : 'INVOICE DUE') : 'QUOTE TOTAL',
+          value: fmt(grandTotal),
+          sublabel: invoiceNumber ?? 'FX locked',
+          accent: 'red',
+        },
       ],
-      sectionTitle: 'Itemized Face Schedule & Quote Status',
+      sectionTitle: 'Rack Rate vs. Agency Negotiated Rate Breakdown',
       columns: [
-        { header: 'Site & Face', width: 205, align: 'left' },
-        { header: 'Flight Window', width: 110, align: 'left' },
-        { header: 'Booking', width: 65, align: 'left' },
-        { header: 'Quote', width: 50, align: 'left' },
-        { header: 'Total', width: 85, align: 'right' },
+        { header: 'Site & Face', width: 195, align: 'left' },
+        { header: 'Flight Window', width: 105, align: 'left' },
+        { header: 'Rack Rate', width: 80, align: 'right' },
+        { header: 'Agency Tier', width: 55, align: 'right' },
+        { header: 'Net Rate', width: 80, align: 'right' },
       ],
       rows,
       summaryLines,
-      footerNote: 'Abonten Commercial Platform · Official FX-Locked Media Buying Quote / PO Summary',
+      footerNote: isInvoice
+        ? 'Abonten Commercial Platform · Official FX-Locked Commercial Invoice & Agency Value Statement'
+        : 'Abonten Commercial Platform · Official FX-Locked Media Buying Quote & Agency Value Statement',
     });
 
-    const safeSlug = detail.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'campaign';
-    return { filename: `abonten-quote-${safeSlug}.pdf`, buffer };
+    const safeSlug =
+      detail.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 48) || 'campaign';
+    return {
+      filename: isInvoice
+        ? `abonten-invoice-${invoiceNumber ?? safeSlug}.pdf`
+        : `abonten-quote-${safeSlug}.pdf`,
+      buffer,
+    };
+  }
+
+  /** Issue a formal commercial invoice (`issued -> invoiced`) for confirmed quotes on a campaign (SPEC §5.6). */
+  async issueCampaignInvoice(
+    actor: BookingActor,
+    campaignId: string,
+  ): Promise<{ invoiceNumber: string; invoicedCount: number; total: number; currency: string }> {
+    const tx = await this.db.transaction(async (manager) => {
+      await this.authorize(manager, actor, ['agency'], [Capability.CAMPAIGN_EDIT]);
+
+      const camp = await manager.getRepository(CampaignEntity).findOne({
+        where: { id: campaignId, organizationId: actor.organizationId },
+      });
+      if (!camp) throw new NotFoundException('Campaign not found.');
+
+      const quotes = await manager.getRepository(QuoteEntity).find({
+        where: { campaignId },
+      });
+      const eligible = quotes.filter((q) => q.status === 'issued');
+      if (!eligible.length) {
+        const existingInv = quotes.find((q) => q.status === 'invoiced' || q.status === 'paid');
+        if (existingInv?.invoiceNumber) {
+          throw new ConflictException(
+            `Campaign already invoiced under ${existingInv.invoiceNumber}.`,
+          );
+        }
+        throw new BadRequestException(
+          'Confirm at least one booking to issue a quote before generating an invoice.',
+        );
+      }
+
+      const year = new Date().getUTCFullYear();
+      const suffix = randomUUID().slice(0, 6).toUpperCase();
+      const invoiceNumber = `INV-${year}-${suffix}`;
+      const now = new Date();
+      let total = 0;
+
+      for (const q of eligible) {
+        q.status = 'invoiced';
+        q.invoiceNumber = invoiceNumber;
+        q.invoicedAt = now;
+        total += Number(q.total ?? 0);
+        await manager.getRepository(QuoteEntity).save(q);
+      }
+
+      await this.writeAudit(manager, actor, 'quote.invoiced', 'campaign', campaignId, null, {
+        invoiceNumber,
+        quoteIds: eligible.map((q) => q.id),
+        total: roundMoney(total, camp.currency ?? 'NGN'),
+        currency: camp.currency ?? 'NGN',
+      });
+
+      return {
+        invoiceNumber,
+        invoicedCount: eligible.length,
+        total: roundMoney(total, camp.currency ?? 'NGN'),
+        currency: camp.currency ?? 'NGN',
+        campaignName: camp.name,
+        clientOrgId: camp.clientOrgId ?? null,
+      };
+    });
+
+    if (this.notifications && tx.clientOrgId) {
+      await this.notifications.dispatchToOrganization({
+        organizationId: tx.clientOrgId,
+        category: 'booking',
+        eventType: 'quote.invoiced',
+        severity: 'info',
+        title: {
+          en: `Invoice Issued (${tx.invoiceNumber}) — ${tx.campaignName}`,
+          fr: `Facture émise (${tx.invoiceNumber}) — ${tx.campaignName}`,
+        },
+        body: {
+          en: `Invoice ${tx.invoiceNumber} (${tx.currency} ${tx.total.toLocaleString('en-US')}) with agency-negotiated pricing is ready for review.`,
+          fr: `La facture ${tx.invoiceNumber} (${tx.currency} ${tx.total.toLocaleString('fr-FR')}) incluant vos tarifs négociés est disponible.`,
+        },
+        deepLink: '/monitoring',
+        entityType: 'campaign',
+        entityId: campaignId,
+      });
+    }
+
+    return {
+      invoiceNumber: tx.invoiceNumber,
+      invoicedCount: tx.invoicedCount,
+      total: tx.total,
+      currency: tx.currency,
+    };
+  }
+
+  /** Record payment settlement on an invoiced quote (`invoiced -> paid`) with audit trail. */
+  async markQuotePaid(
+    actor: BookingActor,
+    quoteId: string,
+    dto: MarkQuotePaidDto,
+  ): Promise<BookingQuoteSummary> {
+    return this.db.transaction(async (manager) => {
+      await this.authorize(manager, actor, ['agency'], [Capability.CAMPAIGN_EDIT]);
+
+      const quoteRepo = manager.getRepository(QuoteEntity);
+      const quote = await quoteRepo.findOne({ where: { id: quoteId } });
+      if (!quote || !quote.campaignId) throw new NotFoundException('Quote not found.');
+
+      const camp = await manager.getRepository(CampaignEntity).findOne({
+        where: { id: quote.campaignId, organizationId: actor.organizationId },
+      });
+      if (!camp) throw new ForbiddenException('You do not have access to this quote.');
+
+      if (!['issued', 'invoiced'].includes(quote.status)) {
+        throw new BadRequestException(`Cannot mark a ${quote.status} quote as paid.`);
+      }
+
+      const before = { status: quote.status, paymentReference: quote.paymentReference ?? null };
+      const now = new Date();
+      if (!quote.invoiceNumber) {
+        quote.invoiceNumber = `INV-${now.getUTCFullYear()}-${randomUUID().slice(0, 6).toUpperCase()}`;
+        quote.invoicedAt = now;
+      }
+      quote.status = 'paid';
+      quote.paidAt = now;
+      quote.paymentReference = dto.paymentReference?.trim() || 'SETTLED';
+      const saved = await quoteRepo.save(quote);
+
+      await this.writeAudit(manager, actor, 'quote.paid', 'quote', saved.id, before, {
+        status: 'paid',
+        invoiceNumber: saved.invoiceNumber,
+        paymentReference: saved.paymentReference,
+        paidAt: now.toISOString(),
+      });
+
+      return {
+        id: saved.id,
+        campaignId: saved.campaignId ?? null,
+        bookingId: saved.bookingId ?? null,
+        currency: saved.currency ?? camp.currency ?? 'NGN',
+        subtotal: Number(saved.subtotal ?? 0),
+        taxes: Number(saved.taxes ?? 0),
+        total: Number(saved.total ?? 0),
+        rackSubtotal: saved.rackSubtotal != null ? Number(saved.rackSubtotal) : Number(saved.subtotal ?? 0),
+        rackTaxes: saved.rackTaxes != null ? Number(saved.rackTaxes) : Number(saved.taxes ?? 0),
+        rackTotal: saved.rackTotal != null ? Number(saved.rackTotal) : Number(saved.total ?? 0),
+        negotiatedSavings: saved.negotiatedSavings != null ? Number(saved.negotiatedSavings) : 0,
+        discountPct: saved.discountPct != null ? Number(saved.discountPct) : 0,
+        rateTier: (saved.rateTier === 'agency_negotiated' ? 'agency_negotiated' : 'rack') as
+          | 'rack'
+          | 'agency_negotiated',
+        invoiceNumber: saved.invoiceNumber ?? null,
+        invoicedAt: saved.invoicedAt ? saved.invoicedAt.toISOString() : null,
+        paidAt: saved.paidAt ? saved.paidAt.toISOString() : null,
+        paymentReference: saved.paymentReference ?? null,
+        fxRateRef: saved.fxRateRef ?? null,
+        status: 'paid',
+        lineItems: saved.lineItems ?? null,
+        createdAt: saved.createdAt.toISOString(),
+        updatedAt: saved.updatedAt.toISOString(),
+      };
+    });
   }
 
   /** Upload creative artwork binary to object storage (MinIO/S3) and notify partner(s) for review. */

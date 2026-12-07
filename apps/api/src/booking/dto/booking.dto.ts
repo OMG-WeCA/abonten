@@ -224,3 +224,11 @@ export class ReviewCreativeDto {
   @MaxLength(400)
   notes?: string;
 }
+
+export class MarkQuotePaidDto {
+  @ApiPropertyOptional({ example: 'WIRE-NGN-2026-08421' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  paymentReference?: string;
+}

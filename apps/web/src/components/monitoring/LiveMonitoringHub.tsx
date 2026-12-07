@@ -28,6 +28,8 @@ import {
   getMonitoringOverview,
   updateMonitoringIssueStatus,
 } from '../../lib/pop-monitoring-api';
+import { downloadCampaignQuotePdf } from '../../lib/booking-api';
+import { formatMoney } from '../../lib/number-format';
 import { useAuth } from '../auth/AuthProvider';
 import { useLocale } from '../LocaleProvider';
 import { BookingStatusBadge } from '../booking/BookingStatusBadge';
@@ -245,6 +247,11 @@ export function LiveMonitoringHub() {
   }
 
   const summary = data?.summary;
+  const viewerType = data?.viewerOrgType;
+  const selectedCampaign =
+    data?.campaigns.find((c) => c.id === (selectedCampaignId ?? data.selectedCampaignId)) ??
+    data?.campaigns[0] ??
+    null;
   const compliancePct =
     summary && summary.totalActiveFaces > 0
       ? Math.round((summary.verifiedFaces / summary.totalActiveFaces) * 100)
@@ -364,6 +371,64 @@ export function LiveMonitoringHub() {
           >
             {t('Inspect Issue →', 'Voir l’incident →')}
           </button>
+        </div>
+      )}
+
+      {/* Agency Buying Value Delivered — showcases Rack Rate vs Agency Negotiated savings to Client */}
+      {selectedCampaign?.commercialValue && selectedCampaign.commercialValue.agencySavings > 0 && (
+        <div
+          data-testid="client-agency-value-card"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-success/40 bg-success/10 px-5 py-4"
+        >
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-full border border-success/50 bg-success/15 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-success">
+                {t('Agency Buying Value', 'Valeur négociée par votre agence')}
+              </span>
+              <span className="text-xs font-semibold text-muted">
+                {selectedCampaign.agencyOrgName}
+              </span>
+            </div>
+            <p className="text-sm font-bold text-foreground">
+              {t(
+                `Saved ${formatMoney(selectedCampaign.commercialValue.agencySavings, selectedCampaign.commercialValue.currency, locale)} (${selectedCampaign.commercialValue.savingsPct}% below standard rack rate)`,
+                `${formatMoney(selectedCampaign.commercialValue.agencySavings, selectedCampaign.commercialValue.currency, locale)} économisés (-${selectedCampaign.commercialValue.savingsPct}% sur le tarif public)`,
+              )}
+            </p>
+            <p className="text-xs text-muted">
+              {t('Standard Rack Rate:', 'Tarif public (Rack) :')}{' '}
+              <span className="line-through">
+                {formatMoney(
+                  selectedCampaign.commercialValue.rackSubtotal,
+                  selectedCampaign.commercialValue.currency,
+                  locale,
+                )}
+              </span>{' '}
+              →{' '}
+              <strong className="text-foreground">
+                {t('Negotiated Media Spend:', 'Coût média négocié :')}{' '}
+                {formatMoney(
+                  selectedCampaign.commercialValue.negotiatedSubtotal,
+                  selectedCampaign.commercialValue.currency,
+                  locale,
+                )}
+              </strong>
+            </p>
+          </div>
+          {(viewerType === 'brand' || viewerType === 'agency') && (
+            <button
+              type="button"
+              onClick={() =>
+                void downloadCampaignQuotePdf(
+                  selectedCampaign.id,
+                  `abonten-value-statement-${selectedCampaign.id.slice(0, 8)}.pdf`,
+                )
+              }
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-success/50 bg-surface px-3.5 text-xs font-bold text-foreground transition hover:border-success hover:text-success"
+            >
+              {t('Download Value Statement PDF', 'Télécharger l’attestation PDF')}
+            </button>
+          )}
         </div>
       )}
 

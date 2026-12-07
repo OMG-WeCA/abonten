@@ -69,6 +69,7 @@ import {
   deleteAsset,
   endRateCard,
   getSite,
+  listAgencyOrganizations,
   listMarkets,
   removeFace,
   submitSite,
@@ -78,6 +79,7 @@ import {
   uploadSiteVideo,
   uploadBoardVideo,
   withdrawFutureRateCard,
+  type AgencyOrganizationOption,
   type Market,
   type RateCard,
   type SeasonalRule,
@@ -2182,13 +2184,22 @@ function RatesSection({
   run: (key: string, action: () => Promise<void>) => Promise<void>;
 }) {
   const [adding, setAdding] = useState(false);
+  const [agencies, setAgencies] = useState<AgencyOrganizationOption[]>([]);
   useEffect(() => {
     onUnsavedChange('rates', adding);
     return () => onUnsavedChange('rates', false);
   }, [adding, onUnsavedChange]);
+  useEffect(() => {
+    if (!editable || !orgId) return;
+    void listAgencyOrganizations(orgId)
+      .then(setAgencies)
+      .catch(() => setAgencies([]));
+  }, [editable, orgId]);
   const [form, setForm] = useState({
     currency: (findMarket(site.country)?.currency ?? 'NGN') as string,
     faceId: '',
+    agencyOrgId: '',
+    notes: '',
     minBookingDays: '1',
     perDay: '',
     perWeek: '',
@@ -2246,13 +2257,15 @@ function RatesSection({
     void run('rate', async () => {
       await addRateCard(orgId, site.id, {
         ...(form.faceId ? { faceId: form.faceId } : {}),
+        ...(form.agencyOrgId ? { agencyOrgId: form.agencyOrgId } : { agencyOrgId: null }),
+        ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
         minBookingDays,
         currency: form.currency,
         rates: parsed,
         effectiveFrom: form.effectiveFrom,
         ...(seasonal.length > 0 ? { seasonalRules: { rules: seasonal } } : {}),
       });
-      setForm({ ...form, perDay: '', perWeek: '', perMonth: '' });
+      setForm({ ...form, agencyOrgId: '', notes: '', perDay: '', perWeek: '', perMonth: '' });
       setSeasonal([]);
       setRateErrors({});
       setAdding(false);
@@ -2285,9 +2298,23 @@ function RatesSection({
           {site.rateCards.map((card: RateCard) => (
             <li key={card.id} className="rounded-lg border border-border bg-surface-2 px-3 py-2.5">
               <div className="flex items-center justify-between gap-3">
-                <p className="flex items-center gap-2 text-sm font-bold">
+                <p className="flex flex-wrap items-center gap-2 text-sm font-bold">
                   <Banknote className="h-4 w-4 text-primary" />
-                  {card.currency}
+                  <span>{card.currency}</span>
+                  {card.agencyOrgId ? (
+                    <span className="rounded-full border border-success/40 bg-success/15 px-2 py-0.5 text-[11px] font-bold text-success">
+                      {locale === 'fr' ? 'Tarif négocié agence' : 'Agency Negotiated'}
+                      {card.agencyOrgName
+                        ? ` · ${card.agencyOrgName}`
+                        : agencies.find((a) => a.id === card.agencyOrgId)?.name
+                          ? ` · ${agencies.find((a) => a.id === card.agencyOrgId)?.name}`
+                          : ''}
+                    </span>
+                  ) : (
+                    <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-muted">
+                      {locale === 'fr' ? 'Tarif public (Rack)' : 'Rack Rate (Default)'}
+                    </span>
+                  )}
                 </p>
                 {editable &&
                 card.effectiveFrom.slice(0, 10) > new Date().toISOString().slice(0, 10) ? (
@@ -2380,6 +2407,47 @@ function RatesSection({
           className="mt-4 space-y-3 rounded-lg border border-border bg-surface-2 p-3"
         >
           <div className="grid gap-3 sm:grid-cols-2">
+            <Field
+              label={locale === 'fr' ? 'Grille tarifaire (Rack vs Agence)' : 'Rate Tier (Rack vs Agency)'}
+              htmlFor="rateAgencyScope"
+            >
+              <select
+                id="rateAgencyScope"
+                value={form.agencyOrgId}
+                onChange={(event) => setForm({ ...form, agencyOrgId: event.target.value })}
+                className={inputClass}
+              >
+                <option value="">
+                  {locale === 'fr'
+                    ? 'Tarif public — Rack Rate (par défaut)'
+                    : 'Public Rack Rate (Default)'}
+                </option>
+                {agencies.map((ag) => (
+                  <option key={ag.id} value={ag.id}>
+                    {locale === 'fr' ? 'Tarif négocié · ' : 'Agency Negotiated · '}
+                    {ag.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field
+              label={locale === 'fr' ? 'Note tarifaire (optionnel)' : 'Rate note (optional)'}
+              htmlFor="rateNotes"
+            >
+              <input
+                id="rateNotes"
+                type="text"
+                maxLength={300}
+                value={form.notes}
+                onChange={(event) => setForm({ ...form, notes: event.target.value })}
+                placeholder={
+                  locale === 'fr'
+                    ? 'ex. Remise volume OMG 2026 (-18%)'
+                    : 'e.g. OMG WeCA 2026 Preferred Rate (-18%)'
+                }
+                className={inputClass}
+              />
+            </Field>
             <Field label={copy.detail.rateScope} htmlFor="rateFace">
               <select
                 id="rateFace"

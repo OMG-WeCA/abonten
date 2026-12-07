@@ -11,6 +11,9 @@ export interface PlanningRateCard {
   id: string;
   siteId: string;
   faceId?: string | null;
+  agencyOrgId?: string | null;
+  rateTier?: 'rack' | 'agency_negotiated' | string;
+  notes?: string | null;
   minBookingDays?: number | null;
   currency: string;
   rates: { perDay?: number; perWeek?: number; perMonth?: number };
@@ -94,6 +97,12 @@ export type FaceCostEstimate =
       days: number;
       window: PlanningWindow;
       rateCardId: string;
+      rateTier?: 'rack' | 'agency_negotiated';
+      rackAmount?: number;
+      rackRateCardId?: string;
+      savingsAmount?: number;
+      savingsPct?: number;
+      rateNotes?: string | null;
       basis: 'perDay' | 'perWeek';
       unitRate: number;
       quantity: number;
@@ -176,9 +185,76 @@ export function faceFlightEligibility(
 }
 
 /** Indicative published media price, never a quote or booking guarantee.
- * Face overrides suppress the default even when they cover only part of a flight.
- * Rate effectiveTo is inclusive, matching marketplace SQL's ::date comparison. */
+ * Rack rate (`agencyOrgId == null`) is the default baseline. When an active
+ * Agency Negotiated Rate card is present for the requesting agency, it is
+ * applied on top of Rack Rate and returns exact Rack vs Negotiated savings. */
 export function estimateFaceCost(
+  site: PlanningSite,
+  face: PlanningFace,
+  window: PlanningWindow,
+  requestedCurrency?: string,
+  availability?: PlanningAvailability,
+  agencyOrgId?: string | null,
+): FaceCostEstimate {
+  const rackCards = site.rateCards.filter((card) => !card.agencyOrgId);
+  const agencyCards = site.rateCards.filter((card) =>
+    agencyOrgId ? card.agencyOrgId === agencyOrgId : Boolean(card.agencyOrgId),
+  );
+
+  const rackEst = estimateFaceCostSingleTier(
+    { ...site, rateCards: rackCards.length ? rackCards : site.rateCards },
+    face,
+    window,
+    requestedCurrency,
+    availability,
+  );
+
+  if (agencyCards.length > 0) {
+    const negEst = estimateFaceCostSingleTier(
+      { ...site, rateCards: agencyCards },
+      face,
+      window,
+      requestedCurrency,
+      availability,
+    );
+    if (negEst.status === 'ready') {
+      const rackAmount =
+        rackEst.status === 'ready' && rackEst.currency === negEst.currency
+          ? rackEst.amount
+          : negEst.amount;
+      const savingsAmount =
+        rackAmount > negEst.amount ? Math.round((rackAmount - negEst.amount) * 100) / 100 : 0;
+      const savingsPct =
+        rackAmount > negEst.amount
+          ? Math.round(((rackAmount - negEst.amount) / rackAmount) * 1000) / 10
+          : 0;
+      const matchedCard = agencyCards.find((c) => c.id === negEst.rateCardId);
+      return {
+        ...negEst,
+        rateTier: 'agency_negotiated',
+        rackAmount,
+        rackRateCardId: rackEst.status === 'ready' ? rackEst.rateCardId : undefined,
+        savingsAmount,
+        savingsPct,
+        rateNotes: matchedCard?.notes ?? null,
+      };
+    }
+  }
+
+  if (rackEst.status === 'ready') {
+    return {
+      ...rackEst,
+      rateTier: 'rack',
+      rackAmount: rackEst.amount,
+      rackRateCardId: rackEst.rateCardId,
+      savingsAmount: 0,
+      savingsPct: 0,
+    };
+  }
+  return rackEst;
+}
+
+function estimateFaceCostSingleTier(
   site: PlanningSite,
   face: PlanningFace,
   window: PlanningWindow,

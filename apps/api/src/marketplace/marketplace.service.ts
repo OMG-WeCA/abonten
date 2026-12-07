@@ -358,7 +358,7 @@ export class MarketplaceService {
       checkDetailCancelled(signal);
       return read(repository);
     };
-    const [faces, assets, metadata, rateCards] = await Promise.all([
+    const [faces, assets, metadata, allRateCards] = await Promise.all([
       load(SiteFaceEntity, (r) => r.find({ where: { siteId } })),
       load(SiteAssetEntity, (r) => r.find({ where: { siteId } })),
       // Demo-class rows never reach the buyer detail surface (§1.4.1).
@@ -371,7 +371,11 @@ export class MarketplaceService {
       load(RateCardEntity, (r) => r.find({ where: { siteId } })),
     ]);
     checkDetailCancelled(signal);
-    const problems = publicationProblems(site, faces, rateCards, assets);
+    const rackRateCards = allRateCards.filter((card) => !card.agencyOrgId);
+    const rateCards = allRateCards.filter(
+      (card) => !card.agencyOrgId || (orgId != null && card.agencyOrgId === orgId),
+    );
+    const problems = publicationProblems(site, faces, rackRateCards, assets);
     if (problems.length) throw new NotFoundException('Site is not ready for the marketplace');
     return {
       ...site,

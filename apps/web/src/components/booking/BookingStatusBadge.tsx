@@ -72,6 +72,10 @@ export function BookingStatusBadge({
       label: fr ? 'Émis' : 'Issued',
       cls: 'border-success/40 bg-success/15 text-success',
     },
+    invoiced: {
+      label: fr ? 'Facturé' : 'Invoiced',
+      cls: 'border-info/40 bg-info/15 text-info',
+    },
     paid: {
       label: fr ? 'Payé' : 'Paid',
       cls: 'border-success/50 bg-success/20 text-success',

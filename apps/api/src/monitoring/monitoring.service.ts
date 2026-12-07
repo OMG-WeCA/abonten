@@ -476,6 +476,30 @@ export class MonitoringService {
           : [visibleCampaignIds];
       const allIssues = await this.loadIssues(manager, issueWhere, issueParams, proofMap);
 
+      const quoteStatsRows = await manager.query<
+        Array<{
+          campaignId: string;
+          currency: string | null;
+          rackSubtotal: number;
+          negotiatedSubtotal: number;
+          negotiatedQuoteCount: number;
+          totalQuoteCount: number;
+        }>
+      >(
+        `SELECT q.campaign_id AS "campaignId",
+                MAX(q.currency) AS currency,
+                COALESCE(SUM(COALESCE(q.rack_subtotal, q.subtotal, 0)), 0)::float8 AS "rackSubtotal",
+                COALESCE(SUM(COALESCE(q.subtotal, 0)), 0)::float8 AS "negotiatedSubtotal",
+                COUNT(*) FILTER (WHERE q.rate_tier = 'agency_negotiated' OR COALESCE(q.negotiated_savings, 0) > 0)::int AS "negotiatedQuoteCount",
+                COUNT(*)::int AS "totalQuoteCount"
+           FROM quotes q
+          WHERE q.campaign_id = ANY($1::text[])
+            AND q.status <> 'void'
+          GROUP BY q.campaign_id`,
+        [visibleCampaignIds],
+      );
+      const commercialByCampaign = new Map(quoteStatsRows.map((r) => [r.campaignId, r]));
+
       // Build per-campaign rollup summaries
       const campaigns: MonitoringCampaignSummary[] = rawCampaigns.map((c) => {
         const cBookings = allBookings.filter((b) => b.campaignId === c.id);
@@ -489,6 +513,14 @@ export class MonitoringService {
         }
         const verifiedFaces = latestByBooking.size;
         const intactFaces = [...latestByBooking.values()].filter((p) => p.status === 'intact').length;
+        const cv = commercialByCampaign.get(c.id);
+        const rackSub = cv ? Number(cv.rackSubtotal ?? 0) : 0;
+        const negSub = cv ? Number(cv.negotiatedSubtotal ?? 0) : 0;
+        const agencySavings = Math.max(0, Math.round((rackSub - negSub) * 100) / 100);
+        const savingsPct =
+          rackSub > 0 && agencySavings > 0
+            ? Math.round((agencySavings / rackSub) * 1000) / 10
+            : 0;
         return {
           id: c.id,
           name: c.name,
@@ -503,6 +535,18 @@ export class MonitoringService {
           intactFaces,
           openIssueCount: cIssues.length,
           latestProofAt: cProofs[0]?.capturedAt ?? null,
+          commercialValue:
+            cv && cv.totalQuoteCount > 0
+              ? {
+                  currency: cv.currency ?? 'NGN',
+                  rackSubtotal: rackSub,
+                  negotiatedSubtotal: negSub,
+                  agencySavings,
+                  savingsPct,
+                  negotiatedQuoteCount: Number(cv.negotiatedQuoteCount ?? 0),
+                  totalQuoteCount: Number(cv.totalQuoteCount ?? 0),
+                }
+              : null,
         };
       });
 

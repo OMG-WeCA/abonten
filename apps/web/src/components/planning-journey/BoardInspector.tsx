@@ -274,6 +274,22 @@ export function BoardInspector({
                       </small>
                     </div>
                     <div className="inspector-face-price">
+                      {estimate.status === 'ready' &&
+                        estimate.rateTier === 'agency_negotiated' &&
+                        (estimate.savingsAmount ?? 0) > 0 &&
+                        estimate.rackAmount && (
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 text-[11px]">
+                            <span className="line-through text-muted">
+                              {formatMoney(estimate.rackAmount, estimate.currency, locale)}
+                            </span>
+                            <span className="rounded-full border border-success/40 bg-success/15 px-1.5 py-0.5 text-[10px] font-bold text-success">
+                              {t(
+                                `Agency Rate · -${estimate.savingsPct ?? 0}%`,
+                                `Tarif agence · -${estimate.savingsPct ?? 0}%`,
+                              )}
+                            </span>
+                          </div>
+                        )}
                       <strong>
                         {estimate.status === 'ready'
                           ? formatMoney(estimate.amount, estimate.currency, locale)
@@ -284,6 +300,9 @@ export function BoardInspector({
                           {formatMoney(estimate.unitRate, estimate.currency, locale)}/
                           {estimate.basis === 'perDay' ? t('d', 'j') : t('wk', 'sem.')} ×{' '}
                           {num(estimate.quantity, 0)}
+                          {estimate.rateTier === 'agency_negotiated'
+                            ? ` · ${t('Negotiated', 'Négocié')}`
+                            : ` · ${t('Rack', 'Tarif public')}`}
                         </small>
                       )}
                       <small className={`availability-dot is-${availability.status}`}>

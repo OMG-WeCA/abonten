@@ -113,6 +113,9 @@ export async function seedBookings(ds: DataSource): Promise<void> {
     );
 
     const taxes = Math.round(row.rate * 0.075);
+    const rackSubtotal = Math.round(row.rate / 0.82); // Seeded OMG WeCA 18% negotiated discount off Rack Rate
+    const rackTaxes = Math.round(rackSubtotal * 0.075);
+    const negotiatedSavings = Math.max(0, rackSubtotal - row.rate);
     await quoteRepo.save(
       quoteRepo.create({
         id: row.quoteId,
@@ -122,6 +125,12 @@ export async function seedBookings(ds: DataSource): Promise<void> {
         subtotal: row.rate,
         taxes,
         total: row.rate + taxes,
+        rackSubtotal,
+        rackTaxes,
+        rackTotal: rackSubtotal + rackTaxes,
+        negotiatedSavings,
+        discountPct: 18,
+        rateTier: 'agency_negotiated',
         fxRateRef: 1550,
         status: row.quoteStatus,
         lineItems: {
