@@ -88,6 +88,10 @@ export function BookingStatusBadge({
       label: fr ? 'Approuvé' : 'Approved',
       cls: 'border-success/40 bg-success/15 text-success',
     },
+    rejected: {
+      label: fr ? 'Révision demandée' : 'Revision requested',
+      cls: 'border-error/40 bg-error/15 text-error',
+    },
   };
   const entry = map[status] ?? {
     label: status,

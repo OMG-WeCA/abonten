@@ -4,12 +4,15 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { isUUID } from 'class-validator';
 import type { EntityManager } from 'typeorm';
 import type {
   AgencyCampaignBookingDetail,
   AgencyCampaignsBookingListResponse,
+  BookingAmendmentSummary,
   BookingLineItem,
   BookingQuoteSummary,
   BookingWorkflowStatus,
@@ -29,6 +32,7 @@ import { DatabaseService } from '../common/database.service';
 import { AuditLogEntity } from '../common/entities/audit-log.entity';
 import { BillboardSiteEntity } from '../common/entities/billboard-site.entity';
 import { BookingEntity } from '../common/entities/booking.entity';
+import { BookingAmendmentEntity } from '../common/entities/booking-amendment.entity';
 import { CampaignEntity } from '../common/entities/campaign.entity';
 import { CampaignItemEntity } from '../common/entities/campaign-item.entity';
 import { CreativeEntity } from '../common/entities/creative.entity';
@@ -36,7 +40,10 @@ import { OrganizationEntity } from '../common/entities/organization.entity';
 import { QuoteEntity } from '../common/entities/quote.entity';
 import { RateCardEntity } from '../common/entities/rate-card.entity';
 import { SiteFaceEntity } from '../common/entities/site-face.entity';
+import { StorageService } from '../common/storage.service';
 import { ExchangeRatesService } from '../inventory/exchange-rates.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { buildExecutivePdf } from '../reporting/pdf-report.builder';
 import {
   estimateFaceCost,
   PLANNING_CURRENCIES,
@@ -44,11 +51,13 @@ import {
   type PlanningRateCard,
 } from '../planning/planning-math';
 import type {
+  AmendBookingDto,
   CancelBookingDto,
   ConfirmBookingDto,
   CreateCampaignFromPlanDto,
   CreateCreativeDto,
   GrantHoldDto,
+  ReviewCreativeDto,
 } from './dto/booking.dto';
 
 export interface BookingActor {
@@ -162,6 +171,8 @@ export class BookingService {
     private readonly db: DatabaseService,
     private readonly capabilities: CapabilityResolverService,
     private readonly fx: ExchangeRatesService,
+    @Optional() private readonly storage?: StorageService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   private async authorize(
@@ -489,7 +500,7 @@ export class BookingService {
 
     const fxSnapshot = await this.fx.getSnapshotOrFallback();
 
-    return this.db.transaction(async (manager) => {
+    const detail = await this.db.transaction(async (manager) => {
       await this.authorize(
         manager,
         actor,
@@ -808,6 +819,35 @@ export class BookingService {
 
       return this.loadAgencyCampaignDetail(manager, actor.organizationId, campaign.id);
     });
+
+    if (this.notifications) {
+      const partnerIds = Array.from(new Set(detail.bookings.map((b) => b.partnerOrgId)));
+      for (const partnerOrgId of partnerIds) {
+        const partnerBookings = detail.bookings.filter((b) => b.partnerOrgId === partnerOrgId);
+        const agencyName = partnerBookings[0]?.agencyOrgName ?? 'An agency';
+        const faceCount = partnerBookings.length;
+        await this.notifications.dispatchToOrganization({
+          organizationId: partnerOrgId,
+          category: 'booking',
+          eventType: 'booking.requested',
+          severity: 'info',
+          title: {
+            en: `New booking request — ${detail.name} (${faceCount} face${faceCount > 1 ? 's' : ''})`,
+            fr: `Nouvelle demande de réservation — ${detail.name} (${faceCount} face${faceCount > 1 ? 's' : ''})`,
+          },
+          body: {
+            en: `${agencyName} requested ${faceCount} face${faceCount > 1 ? 's' : ''} (${detail.flightStart} to ${detail.flightEnd}). Review and grant a 48h hold or confirm in Bookings.`,
+            fr: `${agencyName} a demandé ${faceCount} face${faceCount > 1 ? 's' : ''} (du ${detail.flightStart} au ${detail.flightEnd}). Accordez une option 48h ou confirmez dans Réservations.`,
+          },
+          deepLink: '/bookings',
+          entityType: 'campaign',
+          entityId: detail.id,
+          emailActionLabel: { en: 'Open Bookings Inbox', fr: 'Ouvrir les réservations' },
+        });
+      }
+    }
+
+    return detail;
   }
 
   private async loadAgencyCampaignDetail(
@@ -885,21 +925,70 @@ export class BookingService {
         siteName: string | null;
         name: string;
         fileRef: string | null;
+        storageRef: string | null;
+        mimeType: string | null;
+        fileSizeBytes: number | null;
         dimensions: string | null;
         status: string;
+        reviewNotes: string | null;
+        reviewedAt: Date | string | null;
         createdAt: Date | string;
         updatedAt: Date | string;
       }>
     >(
       `SELECT cr.id::text AS id, cr.campaign_id AS "campaignId", cr.face_id AS "faceId",
               f.face_label AS "faceLabel", s.name AS "siteName",
-              cr.name, cr.file_ref AS "fileRef", cr.dimensions, cr.status,
+              cr.name, cr.file_ref AS "fileRef", cr.storage_ref AS "storageRef",
+              cr.mime_type AS "mimeType", cr.file_size_bytes AS "fileSizeBytes",
+              cr.dimensions, cr.status, cr.review_notes AS "reviewNotes",
+              cr.reviewed_at AS "reviewedAt",
               cr.created_at AS "createdAt", cr.updated_at AS "updatedAt"
        FROM creatives cr
        LEFT JOIN site_faces f ON f.id::text = cr.face_id
        LEFT JOIN billboard_sites s ON s.id::text = f.site_id
        WHERE cr.campaign_id = $1
        ORDER BY cr.created_at DESC`,
+      [campaignId],
+    );
+
+    const amendments = await manager.query<
+      Array<{
+        id: string;
+        bookingId: string;
+        campaignId: string | null;
+        amendmentType: string;
+        status: string;
+        reason: string;
+        previousFaceId: string;
+        newFaceId: string;
+        previousFaceLabel: string | null;
+        newFaceLabel: string | null;
+        previousStartDate: Date | string;
+        newStartDate: Date | string;
+        previousEndDate: Date | string;
+        newEndDate: Date | string;
+        previousTotal: string | null;
+        newTotal: string | null;
+        currency: string | null;
+        createdAt: Date | string;
+      }>
+    >(
+      `SELECT a.id::text AS id, a.booking_id AS "bookingId", a.campaign_id AS "campaignId",
+              a.amendment_type AS "amendmentType", a.status, a.reason,
+              a.previous_face_id AS "previousFaceId", a.new_face_id AS "newFaceId",
+              CONCAT(ps.name, ' (', COALESCE(pf.face_label, 'A'), ')') AS "previousFaceLabel",
+              CONCAT(ns.name, ' (', COALESCE(nf.face_label, 'A'), ')') AS "newFaceLabel",
+              a.previous_start_date AS "previousStartDate", a.new_start_date AS "newStartDate",
+              a.previous_end_date AS "previousEndDate", a.new_end_date AS "newEndDate",
+              a.previous_total AS "previousTotal", a.new_total AS "newTotal",
+              a.currency, a.created_at AS "createdAt"
+       FROM booking_amendments a
+       LEFT JOIN site_faces pf ON pf.id::text = a.previous_face_id
+       LEFT JOIN billboard_sites ps ON ps.id::text = pf.site_id
+       LEFT JOIN site_faces nf ON nf.id::text = a.new_face_id
+       LEFT JOIN billboard_sites ns ON ns.id::text = nf.site_id
+       WHERE a.campaign_id = $1
+       ORDER BY a.created_at DESC`,
       [campaignId],
     );
 
@@ -940,10 +1029,35 @@ export class BookingService {
         siteName: cr.siteName,
         name: cr.name,
         fileRef: cr.fileRef,
+        storageRef: cr.storageRef,
+        mimeType: cr.mimeType,
+        fileSizeBytes: cr.fileSizeBytes,
         dimensions: cr.dimensions,
         status: cr.status as CreativeSummary['status'],
+        reviewNotes: cr.reviewNotes,
+        reviewedAt: cr.reviewedAt ? new Date(cr.reviewedAt).toISOString() : null,
         createdAt: new Date(cr.createdAt).toISOString(),
         updatedAt: new Date(cr.updatedAt).toISOString(),
+      })),
+      amendments: amendments.map((am) => ({
+        id: am.id,
+        bookingId: am.bookingId,
+        campaignId: am.campaignId,
+        amendmentType: am.amendmentType as BookingAmendmentSummary['amendmentType'],
+        status: am.status as BookingAmendmentSummary['status'],
+        reason: am.reason,
+        previousFaceId: am.previousFaceId,
+        newFaceId: am.newFaceId,
+        previousFaceLabel: am.previousFaceLabel,
+        newFaceLabel: am.newFaceLabel,
+        previousStartDate: new Date(am.previousStartDate).toISOString().slice(0, 10),
+        newStartDate: new Date(am.newStartDate).toISOString().slice(0, 10),
+        previousEndDate: new Date(am.previousEndDate).toISOString().slice(0, 10),
+        newEndDate: new Date(am.newEndDate).toISOString().slice(0, 10),
+        previousTotal: am.previousTotal !== null ? Number(am.previousTotal) : null,
+        newTotal: am.newTotal !== null ? Number(am.newTotal) : null,
+        currency: am.currency,
+        createdAt: new Date(am.createdAt).toISOString(),
       })),
     };
   }
@@ -1143,12 +1257,77 @@ export class BookingService {
         });
       }
 
+      const partnerCreatives = await manager.query<
+        Array<{
+          id: string;
+          campaignId: string;
+          campaignName: string | null;
+          faceId: string | null;
+          faceLabel: string | null;
+          siteName: string | null;
+          name: string;
+          fileRef: string | null;
+          storageRef: string | null;
+          mimeType: string | null;
+          fileSizeBytes: number | null;
+          dimensions: string | null;
+          status: string;
+          reviewNotes: string | null;
+          reviewedAt: Date | string | null;
+          createdAt: Date | string;
+          updatedAt: Date | string;
+        }>
+      >(
+        `SELECT DISTINCT cr.id::text AS id, cr.campaign_id AS "campaignId",
+                c.name AS "campaignName", cr.face_id AS "faceId",
+                f.face_label AS "faceLabel", s.name AS "siteName",
+                cr.name, cr.file_ref AS "fileRef", cr.storage_ref AS "storageRef",
+                cr.mime_type AS "mimeType", cr.file_size_bytes AS "fileSizeBytes",
+                cr.dimensions, cr.status, cr.review_notes AS "reviewNotes",
+                cr.reviewed_at AS "reviewedAt",
+                cr.created_at AS "createdAt", cr.updated_at AS "updatedAt"
+           FROM creatives cr
+           JOIN campaigns c ON c.id::text = cr.campaign_id
+           LEFT JOIN site_faces f ON f.id::text = cr.face_id
+           LEFT JOIN billboard_sites s ON s.id::text = f.site_id
+          WHERE s.organization_id = $1
+             OR (cr.face_id IS NULL AND EXISTS (
+               SELECT 1 FROM bookings b2
+               JOIN campaign_items ci2 ON ci2.id::text = b2.campaign_item_id
+               JOIN site_faces f2 ON f2.id::text = b2.face_id
+               JOIN billboard_sites s2 ON s2.id::text = f2.site_id
+               WHERE ci2.campaign_id = cr.campaign_id AND s2.organization_id = $1
+             ))
+          ORDER BY cr.created_at DESC
+          LIMIT 60`,
+        [actor.organizationId],
+      );
+
       const items = statusFilter ? allItems.filter((b) => b.status === statusFilter) : allItems;
       return {
         items,
         counts,
         pipelineByCurrency,
         calendar: [...faceMap.values()].sort((a, b) => a.siteCode.localeCompare(b.siteCode)),
+        creatives: partnerCreatives.map((cr) => ({
+          id: cr.id,
+          campaignId: cr.campaignId,
+          campaignName: cr.campaignName,
+          faceId: cr.faceId,
+          faceLabel: cr.faceLabel,
+          siteName: cr.siteName,
+          name: cr.name,
+          fileRef: cr.fileRef,
+          storageRef: cr.storageRef,
+          mimeType: cr.mimeType,
+          fileSizeBytes: cr.fileSizeBytes,
+          dimensions: cr.dimensions,
+          status: cr.status as CreativeSummary['status'],
+          reviewNotes: cr.reviewNotes,
+          reviewedAt: cr.reviewedAt ? new Date(cr.reviewedAt).toISOString() : null,
+          createdAt: new Date(cr.createdAt).toISOString(),
+          updatedAt: new Date(cr.updatedAt).toISOString(),
+        })),
         asOf: new Date().toISOString(),
       };
     });
@@ -1160,7 +1339,7 @@ export class BookingService {
     bookingId: string,
     dto: GrantHoldDto,
   ): Promise<BookingLineItem> {
-    return this.db.transaction(async (manager) => {
+    const updated = await this.db.transaction(async (manager) => {
       await this.authorize(manager, actor, ['media_partner'], [Capability.BOOKING_APPROVE]);
       await this.expireStaleHolds(manager);
 
@@ -1256,6 +1435,28 @@ export class BookingService {
       const [updated] = await this.queryBookings(manager, 'b.id = $1::uuid', [booking.id]);
       return updated;
     });
+
+    if (this.notifications && updated) {
+      await this.notifications.dispatchToOrganization({
+        organizationId: updated.agencyOrgId,
+        category: 'booking',
+        eventType: 'booking.held',
+        severity: 'warning',
+        title: {
+          en: `Hold Granted (${dto.holdHours ?? 48}h) — ${updated.siteName} (${updated.faceLabel})`,
+          fr: `Option accordée (${dto.holdHours ?? 48}h) — ${updated.siteName} (${updated.faceLabel})`,
+        },
+        body: {
+          en: `${updated.partnerOrgName} granted a time-boxed hold on ${updated.siteName} for "${updated.campaignName}" (${updated.currency} ${Number(updated.rate ?? 0).toLocaleString('en-US')}). Confirm before ${updated.holdExpiresAt ?? 'expiry'}.`,
+          fr: `${updated.partnerOrgName} a accordé une option sur ${updated.siteName} pour « ${updated.campaignName} » (${updated.currency} ${Number(updated.rate ?? 0).toLocaleString('fr-FR')}). Confirmez avant ${updated.holdExpiresAt ?? 'expiration'}.`,
+        },
+        deepLink: '/campaigns',
+        entityType: 'booking',
+        entityId: updated.id,
+        emailActionLabel: { en: 'Review & Confirm Hold', fr: 'Vérifier et confirmer' },
+      });
+    }
+    return updated;
   }
 
   /**
@@ -1269,7 +1470,7 @@ export class BookingService {
     bookingId: string,
     dto: ConfirmBookingDto,
   ): Promise<BookingLineItem> {
-    return this.db.transaction(async (manager) => {
+    const updated = await this.db.transaction(async (manager) => {
       const auth = await this.authorize(manager, actor, ['media_partner', 'agency'], []);
       await this.expireStaleHolds(manager);
 
@@ -1422,6 +1623,33 @@ export class BookingService {
       const [updated] = await this.queryBookings(manager, 'b.id = $1::uuid', [booking.id]);
       return updated;
     });
+
+    if (this.notifications && updated) {
+      const targetOrgId =
+        actor.organizationId === updated.partnerOrgId
+          ? updated.agencyOrgId
+          : updated.partnerOrgId;
+      const targetLink = actor.organizationId === updated.partnerOrgId ? '/campaigns' : '/bookings';
+      await this.notifications.dispatchToOrganization({
+        organizationId: targetOrgId,
+        category: 'booking',
+        eventType: 'booking.confirmed',
+        severity: 'success',
+        title: {
+          en: `Booking Confirmed & Quote Issued — ${updated.siteName} (${updated.faceLabel})`,
+          fr: `Réservation confirmée et devis émis — ${updated.siteName} (${updated.faceLabel})`,
+        },
+        body: {
+          en: `"${updated.campaignName}" (${updated.startDate} to ${updated.endDate}) is confirmed at ${updated.currency} ${Number(updated.rate ?? 0).toLocaleString('en-US')} with an issued FX-locked quote.`,
+          fr: `« ${updated.campaignName} » (du ${updated.startDate} au ${updated.endDate}) est confirmée à ${updated.currency} ${Number(updated.rate ?? 0).toLocaleString('fr-FR')} avec un devis à taux FX figé.`,
+        },
+        deepLink: targetLink,
+        entityType: 'booking',
+        entityId: updated.id,
+        emailActionLabel: { en: 'View Confirmed Booking', fr: 'Voir la réservation' },
+      });
+    }
+    return updated;
   }
 
   /** Pre-live cancellation / decline by either owning agency or owning partner with mandatory reason. */
@@ -1435,7 +1663,7 @@ export class BookingService {
       throw new BadRequestException('A cancellation reason (at least 3 characters) is required.');
     }
 
-    return this.db.transaction(async (manager) => {
+    const updated = await this.db.transaction(async (manager) => {
       const auth = await this.authorize(manager, actor, ['agency', 'media_partner'], []);
       await this.expireStaleHolds(manager);
 
@@ -1518,6 +1746,32 @@ export class BookingService {
       const [updated] = await this.queryBookings(manager, 'b.id = $1::uuid', [booking.id]);
       return updated;
     });
+
+    if (this.notifications && updated) {
+      const targetOrgId =
+        actor.organizationId === updated.partnerOrgId
+          ? updated.agencyOrgId
+          : updated.partnerOrgId;
+      const targetLink = actor.organizationId === updated.partnerOrgId ? '/campaigns' : '/bookings';
+      await this.notifications.dispatchToOrganization({
+        organizationId: targetOrgId,
+        category: 'booking',
+        eventType: 'booking.cancelled',
+        severity: 'warning',
+        title: {
+          en: `Booking Cancelled — ${updated.siteName} (${updated.faceLabel})`,
+          fr: `Réservation annulée — ${updated.siteName} (${updated.faceLabel})`,
+        },
+        body: {
+          en: `"${updated.campaignName}" booking was cancelled and its quote voided. Reason: ${reason}`,
+          fr: `La réservation pour « ${updated.campaignName} » a été annulée et son devis invalidé. Motif : ${reason}`,
+        },
+        deepLink: targetLink,
+        entityType: 'booking',
+        entityId: updated.id,
+      });
+    }
+    return updated;
   }
 
   /** Attach creative artwork to a campaign (and optionally a specific face in that campaign). */
@@ -1704,5 +1958,652 @@ export class BookingService {
       ];
       return blocks;
     });
+  }
+
+  /**
+   * Amend a booking (date extension or site swap) with atomic row-locked conflict & blackout
+   * verification, recalculated quote totals, immutable amendment history, and audit log (SPEC §5.6).
+   */
+  async amendBooking(
+    actor: BookingActor,
+    bookingId: string,
+    dto: AmendBookingDto,
+  ): Promise<{ booking: BookingLineItem; amendment: BookingAmendmentSummary }> {
+    const reason = dto.reason?.trim();
+    if (!reason || reason.length < 3) {
+      throw new BadRequestException('An amendment reason (at least 3 characters) is required.');
+    }
+
+    const tx = await this.db.transaction(async (manager) => {
+      const auth = await this.authorize(manager, actor, ['agency', 'media_partner'], []);
+      await this.expireStaleHolds(manager);
+
+      const booking = await manager.getRepository(BookingEntity).findOne({ where: { id: bookingId } });
+      if (!booking) throw new NotFoundException('Booking not found.');
+      if (booking.status === 'cancelled' || booking.status === 'completed') {
+        throw new BadRequestException(`Cannot amend a ${booking.status} booking.`);
+      }
+
+      const [meta] = await manager.query<
+        Array<{
+          campaignId: string;
+          campaignName: string;
+          agencyOrgId: string;
+          partnerOrgId: string;
+          country: string;
+          siteName: string;
+          faceLabel: string;
+        }>
+      >(
+        `SELECT c.id::text AS "campaignId", c.name AS "campaignName",
+                c.organization_id AS "agencyOrgId", s.organization_id AS "partnerOrgId",
+                s.country, s.name AS "siteName", COALESCE(f.face_label, 'A') AS "faceLabel"
+           FROM bookings b
+           JOIN campaign_items ci ON ci.id::text = b.campaign_item_id
+           JOIN campaigns c ON c.id::text = ci.campaign_id
+           JOIN site_faces f ON f.id::text = b.face_id
+           JOIN billboard_sites s ON s.id::text = f.site_id
+          WHERE b.id = $1::uuid`,
+        [bookingId],
+      );
+      if (!meta) throw new NotFoundException('Booking metadata not found.');
+
+      const isAgencyOwner =
+        auth.orgType === 'agency' &&
+        meta.agencyOrgId === actor.organizationId &&
+        (auth.caps.has(Capability.BOOKING_REQUEST) || auth.caps.has(Capability.CAMPAIGN_EDIT));
+      const isPartnerOwner =
+        auth.orgType === 'media_partner' &&
+        meta.partnerOrgId === actor.organizationId &&
+        auth.caps.has(Capability.BOOKING_APPROVE);
+      if (!isAgencyOwner && !isPartnerOwner) {
+        throw new ForbiddenException('You do not have permission to amend this booking.');
+      }
+
+      const previousFaceId = booking.faceId;
+      const previousStartDate = String(booking.startDate).slice(0, 10);
+      const previousEndDate = String(booking.endDate).slice(0, 10);
+      const newFaceId = dto.amendmentType === 'site_swap' ? (dto.newFaceId ?? '') : previousFaceId;
+      const newStartDate = dto.newStartDate ?? previousStartDate;
+      const newEndDate = dto.newEndDate ?? previousEndDate;
+
+      if (dto.amendmentType === 'site_swap' && (!newFaceId || newFaceId === previousFaceId)) {
+        throw new BadRequestException('Provide a different replacement faceId for a site swap.');
+      }
+      const newDays = assertValidWindow(newStartDate, newEndDate);
+      const oldDays = Math.max(1, planningDays({ startDate: previousStartDate, endDate: previousEndDate }) ?? 1);
+
+      if (
+        newFaceId === previousFaceId &&
+        newStartDate === previousStartDate &&
+        newEndDate === previousEndDate
+      ) {
+        throw new BadRequestException('No changes detected — update dates or choose a replacement face.');
+      }
+
+      // Lock both faces in deterministic order to avoid deadlocks
+      await this.lockFaces(manager, [previousFaceId, newFaceId]);
+
+      // Verify replacement face exists and is listed & bookable
+      const [newFaceMeta] = await manager.query<
+        Array<{ id: string; partnerOrgId: string; siteName: string; faceLabel: string; country: string }>
+      >(
+        `SELECT f.id::text AS id, s.organization_id AS "partnerOrgId",
+                s.name AS "siteName", COALESCE(f.face_label, 'A') AS "faceLabel", s.country
+           FROM site_faces f
+           JOIN billboard_sites s ON s.id::text = f.site_id
+          WHERE f.id = $1::uuid AND s.status = 'listed' AND f.bookable = true`,
+        [newFaceId],
+      );
+      if (!newFaceMeta) {
+        throw new BadRequestException('Target replacement face is not listed or bookable.');
+      }
+      if (isPartnerOwner && newFaceMeta.partnerOrgId !== actor.organizationId) {
+        throw new ForbiddenException('Media partners can only swap to another face in their own inventory.');
+      }
+
+      // Atomic overlap + blackout check on new face/window (excluding current booking)
+      await this.assertNoConflicts(manager, newFaceId, newStartDate, newEndDate, booking.id);
+
+      // Recompute rate pro-rata from existing rate (or rate card if missing)
+      const currency = booking.currency ?? 'NGN';
+      const oldRate = Number(booking.rate ?? 0);
+      const newRate =
+        oldRate > 0 ? roundMoney((oldRate / oldDays) * newDays, currency) : oldRate;
+      const vatRate = vatRateForCountry(newFaceMeta.country ?? meta.country);
+      const oldTaxes = roundMoney(oldRate * vatRate, currency);
+      const previousTotal = roundMoney(oldRate + oldTaxes, currency);
+      const newTaxes = roundMoney(newRate * vatRate, currency);
+      const newTotal = roundMoney(newRate + newTaxes, currency);
+
+      // Record immutable amendment row
+      const amendRepo = manager.getRepository(BookingAmendmentEntity);
+      const savedAmend = await amendRepo.save(
+        amendRepo.create({
+          bookingId: booking.id,
+          campaignId: meta.campaignId,
+          organizationId: actor.organizationId,
+          requestedByUserId: actor.userId,
+          approvedByUserId: actor.userId,
+          amendmentType: dto.amendmentType,
+          status: 'applied',
+          reason,
+          previousFaceId,
+          newFaceId,
+          previousStartDate,
+          newStartDate,
+          previousEndDate,
+          newEndDate,
+          previousTotal: String(previousTotal),
+          newTotal: String(newTotal),
+          currency,
+          fxRateRef: booking.fxRateRef != null ? String(booking.fxRateRef) : null,
+        }),
+      );
+
+      const before = {
+        faceId: previousFaceId,
+        startDate: previousStartDate,
+        endDate: previousEndDate,
+        rate: oldRate,
+      };
+      booking.faceId = newFaceId;
+      booking.startDate = newStartDate;
+      booking.endDate = newEndDate;
+      booking.rate = newRate;
+      await manager.getRepository(BookingEntity).save(booking);
+
+      if (booking.campaignItemId) {
+        await manager.query(
+          `UPDATE campaign_items
+              SET face_id = $2, start_date = $3::date, end_date = $4::date, rate = $5, updated_at = now()
+            WHERE id = $1::uuid`,
+          [booking.campaignItemId, newFaceId, newStartDate, newEndDate, newRate],
+        );
+      }
+
+      // Sync linked quote subtotal/taxes/total
+      const quote = await manager.getRepository(QuoteEntity).findOne({
+        where: { bookingId: booking.id },
+      });
+      if (quote && quote.status !== 'void') {
+        quote.subtotal = newRate;
+        quote.taxes = newTaxes;
+        quote.total = newTotal;
+        quote.lineItems = {
+          ...(quote.lineItems ?? {}),
+          faceId: newFaceId,
+          siteName: newFaceMeta.siteName,
+          faceLabel: newFaceMeta.faceLabel,
+          startDate: newStartDate,
+          endDate: newEndDate,
+          days: newDays,
+          amount: newRate,
+          lastAmendmentId: savedAmend.id,
+          lastAmendmentReason: reason,
+        };
+        await manager.getRepository(QuoteEntity).save(quote);
+      }
+
+      await this.writeAudit(manager, actor, 'booking.amended', 'booking', booking.id, before, {
+        amendmentId: savedAmend.id,
+        amendmentType: dto.amendmentType,
+        faceId: newFaceId,
+        startDate: newStartDate,
+        endDate: newEndDate,
+        rate: newRate,
+        reason,
+      });
+
+      const [updatedBooking] = await this.queryBookings(manager, 'b.id = $1::uuid', [booking.id]);
+      const amendment: BookingAmendmentSummary = {
+        id: savedAmend.id,
+        bookingId: savedAmend.bookingId,
+        campaignId: savedAmend.campaignId ?? null,
+        amendmentType: dto.amendmentType,
+        status: 'applied',
+        reason,
+        previousFaceId,
+        newFaceId,
+        previousFaceLabel: `${meta.siteName} (${meta.faceLabel})`,
+        newFaceLabel: `${newFaceMeta.siteName} (${newFaceMeta.faceLabel})`,
+        previousStartDate,
+        newStartDate,
+        previousEndDate,
+        newEndDate,
+        previousTotal,
+        newTotal,
+        currency,
+        createdAt: savedAmend.createdAt.toISOString(),
+      };
+      return { booking: updatedBooking, amendment, meta, newPartnerOrgId: newFaceMeta.partnerOrgId };
+    });
+
+    if (this.notifications && tx.booking) {
+      const targetOrgId =
+        actor.organizationId === tx.meta.agencyOrgId ? tx.newPartnerOrgId : tx.meta.agencyOrgId;
+      const link = actor.organizationId === tx.meta.agencyOrgId ? '/bookings' : '/campaigns';
+      const typeLabelEn = dto.amendmentType === 'site_swap' ? 'Site Swap' : 'Date Extension';
+      const typeLabelFr =
+        dto.amendmentType === 'site_swap' ? 'Changement de face' : 'Prolongation de dates';
+      await this.notifications.dispatchToOrganization({
+        organizationId: targetOrgId,
+        category: 'booking',
+        eventType: 'booking.amended',
+        severity: 'info',
+        title: {
+          en: `Booking Amended (${typeLabelEn}) — ${tx.booking.siteName}`,
+          fr: `Réservation modifiée (${typeLabelFr}) — ${tx.booking.siteName}`,
+        },
+        body: {
+          en: `"${tx.booking.campaignName}" updated to ${tx.booking.startDate}–${tx.booking.endDate} (${tx.booking.siteName} ${tx.booking.faceLabel}). Reason: ${reason}`,
+          fr: `« ${tx.booking.campaignName} » mise à jour au ${tx.booking.startDate}–${tx.booking.endDate} (${tx.booking.siteName} ${tx.booking.faceLabel}). Motif : ${reason}`,
+        },
+        deepLink: link,
+        entityType: 'booking',
+        entityId: tx.booking.id,
+      });
+    }
+
+    return { booking: tx.booking, amendment: tx.amendment };
+  }
+
+  /** Generate a branded executive Quote / Purchase Order PDF for an agency campaign (SPEC §5.6). */
+  async generateCampaignQuotePdf(
+    actor: BookingActor,
+    campaignId: string,
+  ): Promise<{ filename: string; buffer: Buffer }> {
+    const { detail, orgName } = await this.db.transaction(async (manager) => {
+      const auth = await this.authorize(
+        manager,
+        actor,
+        ['agency', 'platform'],
+        [Capability.CAMPAIGN_VIEW],
+      );
+      await this.expireStaleHolds(manager);
+      const campaignDetail = await this.loadAgencyCampaignDetail(
+        manager,
+        actor.organizationId,
+        campaignId,
+      );
+      return { detail: campaignDetail, orgName: auth.orgName };
+    });
+
+    const currency = detail.currency || 'NGN';
+    const activeQuotes = detail.quotes.filter((q) => q.status !== 'void');
+    const subtotal = activeQuotes.reduce((sum, q) => sum + Number(q.subtotal ?? 0), 0);
+    const taxes = activeQuotes.reduce((sum, q) => sum + Number(q.taxes ?? 0), 0);
+    const grandTotal = activeQuotes.reduce((sum, q) => sum + Number(q.total ?? 0), 0);
+    const fxRef = activeQuotes.find((q) => q.fxRateRef != null)?.fxRateRef;
+    const confirmedCount = detail.bookings.filter((b) =>
+      ['confirmed', 'live', 'completed'].includes(b.status),
+    ).length;
+
+    const fmt = (n: number) =>
+      `${currency} ${Math.round(n).toLocaleString('en-US')}`;
+
+    const rows = detail.bookings.map((b) => {
+      const q = detail.quotes.find((qt) => qt.bookingId === b.id && qt.status !== 'void');
+      return [
+        `${b.siteCode} · ${b.siteName} (${b.faceLabel})`,
+        `${b.startDate} to ${b.endDate}`,
+        b.status.toUpperCase(),
+        q ? q.status.toUpperCase() : 'DRAFT',
+        fmt(q ? q.total : Number(b.rate ?? 0)),
+      ];
+    });
+
+    const summaryLines = [
+      `Campaign: ${detail.name} | Client: ${detail.clientName ?? 'Internal Agency Campaign'}`,
+      `Flight Window: ${detail.flightStart ?? '-'} to ${detail.flightEnd ?? '-'} | Objective: ${detail.objective ?? 'OOH Campaign'}`,
+      `Subtotal: ${fmt(subtotal)} | VAT / Taxes: ${fmt(taxes)} | Grand Total: ${fmt(grandTotal)}`,
+      fxRef != null
+        ? `FX Reference Locked at Quote Time: ${Number(fxRef).toFixed(4)} vs USD`
+        : 'FX Reference: Native campaign currency',
+      `Amendments recorded: ${(detail.amendments ?? []).length} | Creatives attached: ${detail.creatives.length}`,
+    ];
+
+    const buffer = buildExecutivePdf({
+      title: `Media Buying Quote & PO — ${detail.name}`,
+      subtitle: `${detail.clientName ?? 'Agency Direct'} · ${detail.flightStart ?? ''} to ${detail.flightEnd ?? ''}`,
+      organizationName: orgName,
+      generatedAtIso: new Date().toISOString(),
+      kpis: [
+        { label: 'BOOKED FACES', value: String(detail.bookings.length), sublabel: `${confirmedCount} firm`, accent: 'blue' },
+        { label: 'SUBTOTAL', value: fmt(subtotal), sublabel: 'Excl. VAT', accent: 'amber' },
+        { label: 'VAT / TAXES', value: fmt(taxes), sublabel: 'Local market rate', accent: 'green' },
+        { label: 'QUOTE TOTAL', value: fmt(grandTotal), sublabel: 'FX locked', accent: 'red' },
+      ],
+      sectionTitle: 'Itemized Face Schedule & Quote Status',
+      columns: [
+        { header: 'Site & Face', width: 205, align: 'left' },
+        { header: 'Flight Window', width: 110, align: 'left' },
+        { header: 'Booking', width: 65, align: 'left' },
+        { header: 'Quote', width: 50, align: 'left' },
+        { header: 'Total', width: 85, align: 'right' },
+      ],
+      rows,
+      summaryLines,
+      footerNote: 'Abonten Commercial Platform · Official FX-Locked Media Buying Quote / PO Summary',
+    });
+
+    const safeSlug = detail.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'campaign';
+    return { filename: `abonten-quote-${safeSlug}.pdf`, buffer };
+  }
+
+  /** Upload creative artwork binary to object storage (MinIO/S3) and notify partner(s) for review. */
+  async uploadCreative(
+    actor: BookingActor,
+    campaignId: string,
+    file: { originalname: string; mimetype: string; size: number; buffer: Buffer },
+    meta: { name?: string; faceId?: string; dimensions?: string },
+  ): Promise<CreativeSummary> {
+    if (!this.storage) {
+      throw new BadRequestException('Object storage service is unavailable.');
+    }
+    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']);
+    if (!file || !file.buffer?.length) {
+      throw new BadRequestException('Artwork file is required.');
+    }
+    if (!allowedMimes.has(file.mimetype)) {
+      throw new BadRequestException('Allowed artwork formats: PNG, JPEG, WebP, or PDF.');
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      throw new BadRequestException('Artwork file cannot exceed 15 MB.');
+    }
+
+    const ext =
+      file.mimetype === 'application/pdf'
+        ? 'pdf'
+        : file.mimetype === 'image/png'
+          ? 'png'
+          : file.mimetype === 'image/webp'
+            ? 'webp'
+            : 'jpg';
+    const storageRef = `creatives/${campaignId}/${randomUUID()}.${ext}`;
+
+    const tx = await this.db.transaction(async (manager) => {
+      await this.authorize(manager, actor, ['agency'], [Capability.CAMPAIGN_EDIT]);
+
+      const camp = await manager.getRepository(CampaignEntity).findOne({
+        where: { id: campaignId, organizationId: actor.organizationId },
+      });
+      if (!camp) throw new NotFoundException('Campaign not found.');
+
+      let faceLabel: string | null = null;
+      let siteName: string | null = null;
+      let partnerOrgIds: string[];
+
+      if (meta.faceId) {
+        const [linked] = await manager.query<
+          Array<{ faceLabel: string | null; siteName: string | null; partnerOrgId: string }>
+        >(
+          `SELECT f.face_label AS "faceLabel", s.name AS "siteName", s.organization_id AS "partnerOrgId"
+             FROM campaign_items ci
+             JOIN site_faces f ON f.id::text = ci.face_id
+             JOIN billboard_sites s ON s.id::text = f.site_id
+            WHERE ci.campaign_id = $1 AND ci.face_id = $2
+            LIMIT 1`,
+          [campaignId, meta.faceId],
+        );
+        if (!linked) {
+          throw new BadRequestException('Selected face is not part of this campaign.');
+        }
+        faceLabel = linked.faceLabel;
+        siteName = linked.siteName;
+        partnerOrgIds = [linked.partnerOrgId];
+      } else {
+        const partnerRows = await manager.query<Array<{ partnerOrgId: string }>>(
+          `SELECT DISTINCT s.organization_id AS "partnerOrgId"
+             FROM campaign_items ci
+             JOIN site_faces f ON f.id::text = ci.face_id
+             JOIN billboard_sites s ON s.id::text = f.site_id
+            WHERE ci.campaign_id = $1`,
+          [campaignId],
+        );
+        partnerOrgIds = partnerRows.map((r) => r.partnerOrgId);
+      }
+
+      await this.storage!.store(storageRef, file.buffer, file.mimetype);
+
+      const repo = manager.getRepository(CreativeEntity);
+      const saved = await repo.save(
+        repo.create({
+          campaignId,
+          faceId: meta.faceId || undefined,
+          name: meta.name?.trim() || file.originalname.slice(0, 160),
+          fileRef: `/api/booking/creatives/file`,
+          storageRef,
+          mimeType: file.mimetype,
+          fileSizeBytes: file.size,
+          dimensions: meta.dimensions?.trim() || undefined,
+          status: 'uploaded',
+        }),
+      );
+      saved.fileRef = `/api/booking/creatives/${saved.id}/file`;
+      await repo.save(saved);
+
+      await this.writeAudit(manager, actor, 'creative.uploaded', 'creative', saved.id, null, {
+        campaignId,
+        faceId: meta.faceId ?? null,
+        name: saved.name,
+        mimeType: file.mimetype,
+        fileSizeBytes: file.size,
+      });
+
+      const summary: CreativeSummary = {
+        id: saved.id,
+        campaignId,
+        campaignName: camp.name,
+        faceId: saved.faceId ?? null,
+        faceLabel,
+        siteName,
+        name: saved.name,
+        fileRef: saved.fileRef ?? null,
+        storageRef: saved.storageRef ?? null,
+        mimeType: saved.mimeType ?? null,
+        fileSizeBytes: saved.fileSizeBytes ?? null,
+        dimensions: saved.dimensions ?? null,
+        status: 'uploaded',
+        reviewNotes: null,
+        reviewedAt: null,
+        createdAt: saved.createdAt.toISOString(),
+        updatedAt: saved.updatedAt.toISOString(),
+      };
+      return { summary, campaignName: camp.name, partnerOrgIds };
+    });
+
+    if (this.notifications) {
+      for (const partnerOrgId of tx.partnerOrgIds) {
+        await this.notifications.dispatchToOrganization({
+          organizationId: partnerOrgId,
+          category: 'creative',
+          eventType: 'creative.uploaded',
+          severity: 'info',
+          title: {
+            en: `Creative Artwork Uploaded for Review — ${tx.campaignName}`,
+            fr: `Création publicitaire à valider — ${tx.campaignName}`,
+          },
+          body: {
+            en: `Artwork "${tx.summary.name}" was uploaded for ${tx.summary.siteName ?? tx.campaignName}. Review and approve in Bookings before installation.`,
+            fr: `La création « ${tx.summary.name} » a été déposée pour ${tx.summary.siteName ?? tx.campaignName}. Vérifiez et validez dans Réservations avant pose.`,
+          },
+          deepLink: '/bookings',
+          entityType: 'creative',
+          entityId: tx.summary.id,
+        });
+      }
+    }
+
+    return tx.summary;
+  }
+
+  /** Stream an uploaded creative artwork binary with strict tenant verification. */
+  async readCreativeFile(
+    actor: BookingActor,
+    creativeId: string,
+  ): Promise<{ buffer: Buffer; mimeType: string; filename: string }> {
+    if (!this.storage) {
+      throw new NotFoundException('Creative file storage is unavailable.');
+    }
+    const meta = await this.db.transaction(async (manager) => {
+      const auth = await this.authorize(
+        manager,
+        actor,
+        ['agency', 'media_partner', 'brand', 'platform'],
+        [],
+      );
+      const [row] = await manager.query<
+        Array<{
+          id: string;
+          name: string;
+          storageRef: string | null;
+          mimeType: string | null;
+          agencyOrgId: string;
+          clientOrgId: string | null;
+          partnerMatches: boolean;
+        }>
+      >(
+        `SELECT cr.id::text AS id, cr.name, cr.storage_ref AS "storageRef", cr.mime_type AS "mimeType",
+                c.organization_id AS "agencyOrgId", c.client_org_id AS "clientOrgId",
+                EXISTS (
+                  SELECT 1 FROM campaign_items ci
+                  JOIN site_faces f ON f.id::text = ci.face_id
+                  JOIN billboard_sites s ON s.id::text = f.site_id
+                  WHERE ci.campaign_id = cr.campaign_id AND s.organization_id = $2
+                ) AS "partnerMatches"
+           FROM creatives cr
+           JOIN campaigns c ON c.id::text = cr.campaign_id
+          WHERE cr.id = $1::uuid`,
+        [creativeId, actor.organizationId],
+      );
+      if (!row || !row.storageRef) {
+        throw new NotFoundException('Uploaded creative file not found.');
+      }
+      const allowed =
+        auth.orgType === 'platform' ||
+        (auth.orgType === 'agency' && row.agencyOrgId === actor.organizationId) ||
+        (auth.orgType === 'brand' && row.clientOrgId === actor.organizationId) ||
+        (auth.orgType === 'media_partner' && row.partnerMatches);
+      if (!allowed) {
+        throw new ForbiddenException('You do not have access to this creative file.');
+      }
+      return row;
+    });
+
+    const buffer = await this.storage.read(meta.storageRef!);
+    return {
+      buffer,
+      mimeType: meta.mimeType ?? 'application/octet-stream',
+      filename: meta.name.replace(/[^a-zA-Z0-9._-]+/g, '_'),
+    };
+  }
+
+  /** Media Partner approves or rejects uploaded creative artwork before flight installation. */
+  async reviewCreative(
+    actor: BookingActor,
+    creativeId: string,
+    dto: ReviewCreativeDto,
+  ): Promise<CreativeSummary> {
+    const tx = await this.db.transaction(async (manager) => {
+      await this.authorize(manager, actor, ['media_partner'], [Capability.BOOKING_APPROVE]);
+
+      const [row] = await manager.query<
+        Array<{
+          id: string;
+          campaignId: string;
+          campaignName: string;
+          agencyOrgId: string;
+          faceId: string | null;
+          faceLabel: string | null;
+          siteName: string | null;
+          partnerMatches: boolean;
+        }>
+      >(
+        `SELECT cr.id::text AS id, cr.campaign_id AS "campaignId", c.name AS "campaignName",
+                c.organization_id AS "agencyOrgId", cr.face_id AS "faceId",
+                f.face_label AS "faceLabel", s.name AS "siteName",
+                (s.organization_id = $2 OR EXISTS (
+                  SELECT 1 FROM campaign_items ci
+                  JOIN site_faces f2 ON f2.id::text = ci.face_id
+                  JOIN billboard_sites s2 ON s2.id::text = f2.site_id
+                  WHERE ci.campaign_id = cr.campaign_id AND s2.organization_id = $2
+                )) AS "partnerMatches"
+           FROM creatives cr
+           JOIN campaigns c ON c.id::text = cr.campaign_id
+           LEFT JOIN site_faces f ON f.id::text = cr.face_id
+           LEFT JOIN billboard_sites s ON s.id::text = f.site_id
+          WHERE cr.id = $1::uuid`,
+        [creativeId, actor.organizationId],
+      );
+      if (!row) throw new NotFoundException('Creative not found.');
+      if (!row.partnerMatches) {
+        throw new ForbiddenException('You can only review creatives linked to your inventory.');
+      }
+
+      const repo = manager.getRepository(CreativeEntity);
+      const creative = await repo.findOne({ where: { id: creativeId } });
+      if (!creative) throw new NotFoundException('Creative not found.');
+
+      const before = { status: creative.status, reviewNotes: creative.reviewNotes ?? null };
+      creative.status = dto.decision;
+      creative.reviewNotes = dto.notes?.trim() ?? null;
+      creative.reviewedByUserId = actor.userId;
+      creative.reviewedAt = new Date();
+      const saved = await repo.save(creative);
+
+      await this.writeAudit(manager, actor, `creative.${dto.decision}`, 'creative', saved.id, before, {
+        status: saved.status,
+        reviewNotes: saved.reviewNotes,
+      });
+
+      const summary: CreativeSummary = {
+        id: saved.id,
+        campaignId: row.campaignId,
+        campaignName: row.campaignName,
+        faceId: row.faceId,
+        faceLabel: row.faceLabel,
+        siteName: row.siteName,
+        name: saved.name,
+        fileRef: saved.fileRef ?? null,
+        storageRef: saved.storageRef ?? null,
+        mimeType: saved.mimeType ?? null,
+        fileSizeBytes: saved.fileSizeBytes ?? null,
+        dimensions: saved.dimensions ?? null,
+        status: saved.status as CreativeSummary['status'],
+        reviewNotes: saved.reviewNotes ?? null,
+        reviewedAt: saved.reviewedAt ? saved.reviewedAt.toISOString() : null,
+        createdAt: saved.createdAt.toISOString(),
+        updatedAt: saved.updatedAt.toISOString(),
+      };
+      return { summary, agencyOrgId: row.agencyOrgId, campaignName: row.campaignName };
+    });
+
+    if (this.notifications) {
+      const approved = dto.decision === 'approved';
+      await this.notifications.dispatchToOrganization({
+        organizationId: tx.agencyOrgId,
+        category: 'creative',
+        eventType: approved ? 'creative.approved' : 'creative.rejected',
+        severity: approved ? 'success' : 'warning',
+        title: {
+          en: `Creative ${approved ? 'Approved' : 'Changes Requested'} — ${tx.summary.name}`,
+          fr: `Création ${approved ? 'approuvée' : 'refusée'} — ${tx.summary.name}`,
+        },
+        body: {
+          en: dto.notes?.trim()
+            ? `Partner marked "${tx.summary.name}" for "${tx.campaignName}" as ${dto.decision}: ${dto.notes.trim()}`
+            : `Media partner marked "${tx.summary.name}" for "${tx.campaignName}" as ${dto.decision}.`,
+          fr: dto.notes?.trim()
+            ? `Le partenaire a marqué « ${tx.summary.name} » (${tx.campaignName}) comme ${approved ? 'approuvée' : 'refusée'} : ${dto.notes.trim()}`
+            : `Le partenaire média a marqué « ${tx.summary.name} » (${tx.campaignName}) comme ${approved ? 'approuvée' : 'refusée'}.`,
+        },
+        deepLink: '/campaigns',
+        entityType: 'creative',
+        entityId: tx.summary.id,
+      });
+    }
+
+    return tx.summary;
   }
 }

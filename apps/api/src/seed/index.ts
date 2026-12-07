@@ -14,6 +14,7 @@ import { seedFaceBlackouts } from './face-blackouts.seed';
 import { seedBookings } from './bookings.seed';
 import { seedPopAndIssues } from './pop.seed';
 import { seedReporting } from './reporting.seed';
+import { seedNotifications } from './notifications.seed';
 import { seedSiteMetadata } from './site-metadata.seed';
 import { seedUsers } from './users.seed';
 import { seedEnrichment } from './enrichment.seed';
@@ -59,6 +60,7 @@ async function main(): Promise<void> {
     await seedBookings(AppDataSource);
     await seedPopAndIssues(AppDataSource);
     await seedReporting(AppDataSource);
+    await seedNotifications(AppDataSource);
     await seedEnrichment(AppDataSource);
     console.log('Seed complete.');
   } catch (err) {

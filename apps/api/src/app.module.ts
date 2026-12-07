@@ -15,6 +15,7 @@ import { MarketplaceModule } from './marketplace/marketplace.module';
 import { ReportingModule } from './reporting/reporting.module';
 import { PlatformAdminModule } from './platform-admin/platform-admin.module';
 import { OrgsModule } from './orgs/orgs.module';
+import { NotificationsModule } from './notifications/notifications.module';
 
 const featureModules = [
   AuthModule,
@@ -28,6 +29,7 @@ const featureModules = [
   ReportingModule,
   PlatformAdminModule,
   OrgsModule,
+  NotificationsModule,
 ];
 
 @Module({

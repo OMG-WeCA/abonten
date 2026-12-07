@@ -81,6 +81,9 @@ export function PlanCart({
   const [clientOrgId, setClientOrgId] = useState('');
   const [holdHours, setHoldHours] = useState<48 | 72>(48);
   const [clients, setClients] = useState<BrandClientOption[]>([]);
+  const [faceSchedules, setFaceSchedules] = useState<
+    Record<string, { startDate: string; endDate: string }>
+  >({});
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
 
@@ -579,18 +582,61 @@ export function PlanCart({
                     {t('Ready for booking quote', 'Prêtes pour demande de réservation')}
                   </h4>
                   <ul className="handoff-list">
-                    {bookableItems.map((item) => (
-                      <li key={item.ref.faceId}>
-                        <span>
-                          {item.site?.name} · Face {item.face?.faceLabel}
-                        </span>
-                        <strong>
-                          {item.estimate?.status === 'ready'
-                            ? formatMoney(item.estimate.amount, item.estimate.currency, locale)
-                            : '—'}
-                        </strong>
-                      </li>
-                    ))}
+                    {bookableItems.map((item) => {
+                      const sched = faceSchedules[item.ref.faceId] ?? {
+                        startDate: draft.window.startDate,
+                        endDate: draft.window.endDate,
+                      };
+                      return (
+                        <li key={item.ref.faceId} className="flex-col items-stretch gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>
+                              {item.site?.name} · Face {item.face?.faceLabel}
+                            </span>
+                            <strong>
+                              {item.estimate?.status === 'ready'
+                                ? formatMoney(item.estimate.amount, item.estimate.currency, locale)
+                                : '—'}
+                            </strong>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                            <span>{t('Face flight:', 'Dates face :')}</span>
+                            <input
+                              type="date"
+                              aria-label={`${item.site?.name ?? 'Face'} start date`}
+                              value={sched.startDate}
+                              onChange={(e) =>
+                                setFaceSchedules((prev) => ({
+                                  ...prev,
+                                  [item.ref.faceId]: {
+                                    startDate: e.target.value,
+                                    endDate: sched.endDate,
+                                  },
+                                }))
+                              }
+                              className="rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-foreground"
+                            />
+                            <span>→</span>
+                            <input
+                              type="date"
+                              aria-label={`${item.site?.name ?? 'Face'} end date`}
+                              value={sched.endDate}
+                              min={sched.startDate}
+                              onChange={(e) =>
+                                setFaceSchedules((prev) => ({
+                                  ...prev,
+                                  [item.ref.faceId]: {
+                                    startDate: sched.startDate,
+                                    endDate: e.target.value,
+                                  },
+                                }))
+                              }
+                              className="rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-foreground"
+                            />
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}
@@ -662,15 +708,24 @@ export function PlanCart({
                         flightEnd: draft.window.endDate,
                         totalBudget: budgetAmount && budgetAmount > 0 ? budgetAmount : null,
                         holdRequestedHours: holdHours,
-                        items: bookableItems.map((item) => ({
-                          faceId: item.ref.faceId,
-                          spotsPerLoop:
-                            item.site?.format === 'digital_led'
-                              ? (modelControls.digitalAllocations?.find(
-                                  (a) => a.faceId === item.ref.faceId,
-                                )?.advertiserSpotsPerLoop ?? 1)
-                              : 1,
-                        })),
+                        items: bookableItems.map((item) => {
+                          const sched = faceSchedules[item.ref.faceId];
+                          return {
+                            faceId: item.ref.faceId,
+                            ...(sched?.startDate && sched.startDate !== draft.window.startDate
+                              ? { startDate: sched.startDate }
+                              : {}),
+                            ...(sched?.endDate && sched.endDate !== draft.window.endDate
+                              ? { endDate: sched.endDate }
+                              : {}),
+                            spotsPerLoop:
+                              item.site?.format === 'digital_led'
+                                ? (modelControls.digitalAllocations?.find(
+                                    (a) => a.faceId === item.ref.faceId,
+                                  )?.advertiserSpotsPerLoop ?? 1)
+                                : 1,
+                          };
+                        }),
                       });
                       setHandoffOpen(false);
                       router.push(`/campaigns?id=${encodeURIComponent(created.id)}`);

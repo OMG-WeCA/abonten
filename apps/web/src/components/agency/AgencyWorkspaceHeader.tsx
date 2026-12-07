@@ -19,6 +19,7 @@ import { useAuth } from '../auth/AuthProvider';
 import { LanguageSwitcher, useLocale } from '../LocaleProvider';
 import { useTheme } from '../ThemeProvider';
 import { confirmUnsavedNavigation } from '../../lib/unsaved-navigation';
+import { NotificationBell } from '../notifications/NotificationBell';
 import './agency-home.css';
 
 /** Agency dashboard chrome follows the full-screen planner's existing controls. */
@@ -29,7 +30,7 @@ export function AgencyWorkspaceHeader({
 }: {
   switching: boolean;
   onSwitch: (id: string) => Promise<void>;
-  current?: 'dashboard' | 'campaigns' | 'monitoring' | 'reports';
+  current?: 'dashboard' | 'campaigns' | 'monitoring' | 'reports' | 'notifications';
 }) {
   const router = useRouter();
   const { activeOrganization: org, organizations, capabilities, signOut } = useAuth();
@@ -112,6 +113,7 @@ export function AgencyWorkspaceHeader({
           )}
         </nav>
         <div className="agency-workspace-utilities">
+          <NotificationBell compact />
           <button
             type="button"
             className="agency-workspace-icon"

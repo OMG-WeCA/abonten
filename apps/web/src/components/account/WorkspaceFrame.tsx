@@ -31,6 +31,7 @@ import { confirmUnsavedNavigation } from '../../lib/unsaved-navigation';
 import { useAuth } from '../auth/AuthProvider';
 import { LanguageSwitcher, useLocale } from '../LocaleProvider';
 import { AgencyWorkspaceHeader } from '../agency/AgencyWorkspaceHeader';
+import { NotificationBell } from '../notifications/NotificationBell';
 
 export function WorkspaceFrame({
   children,
@@ -49,7 +50,8 @@ export function WorkspaceFrame({
     | 'bookings'
     | 'pop'
     | 'monitoring'
-    | 'reports';
+    | 'reports'
+    | 'notifications';
 }) {
   const router = useRouter();
   const {
@@ -124,7 +126,8 @@ export function WorkspaceFrame({
     (current === 'dashboard' ||
       current === 'campaigns' ||
       current === 'monitoring' ||
-      current === 'reports');
+      current === 'reports' ||
+      current === 'notifications');
   const canSeeReports =
     capabilities.includes('REPORT_VIEW') ||
     capabilities.includes('REPORT_EXPORT') ||
@@ -161,7 +164,9 @@ export function WorkspaceFrame({
                 ? 'monitoring'
                 : current === 'reports'
                   ? 'reports'
-                  : 'dashboard'
+                  : current === 'notifications'
+                    ? 'notifications'
+                    : 'dashboard'
           }
         />
       ) : (
@@ -464,6 +469,7 @@ export function WorkspaceFrame({
                 <LogOut className="hidden h-4 w-4 lg:block" />
               </button>
             </nav>
+            <NotificationBell />
             <LanguageSwitcher />
           </div>
         </header>

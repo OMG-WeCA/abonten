@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -8,10 +9,14 @@ import {
   Post,
   Query,
   Req,
+  Res,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
 import type { AuthenticatedUser } from '../auth/authenticated-user';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CapabilitiesGuard } from '../capabilities/capabilities.guard';
@@ -19,12 +24,14 @@ import { Capability } from '../capabilities/capability.enum';
 import { RequireCapabilities } from '../capabilities/require-capabilities.decorator';
 import { BookingService, type BookingActor } from './booking.service';
 import {
+  AmendBookingDto,
   CancelBookingDto,
   ConfirmBookingDto,
   CreateCampaignFromPlanDto,
   CreateCreativeDto,
   GrantHoldDto,
   PartnerRequestsQueryDto,
+  ReviewCreativeDto,
 } from './dto/booking.dto';
 
 @ApiTags('booking')
@@ -162,5 +169,89 @@ export class BookingController {
     @Param('faceId', ParseUUIDPipe) faceId: string,
   ) {
     return this.service.getFaceCalendar(this.actor(req), faceId);
+  }
+
+  @Post(':bookingId/amend')
+  @ApiOperation({
+    summary:
+      'Amend a booking (date extension or site swap) with atomic overlap/blackout re-check, quote sync & audit trail',
+  })
+  amendBooking(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('bookingId', ParseUUIDPipe) bookingId: string,
+    @Body() dto: AmendBookingDto,
+  ) {
+    return this.service.amendBooking(this.actor(req), bookingId, dto);
+  }
+
+  @Get('campaigns/:id/quote.pdf')
+  @RequireCapabilities(Capability.CAMPAIGN_VIEW)
+  @ApiOperation({ summary: 'Download FX-locked executive Media Buying Quote / Purchase Order PDF' })
+  async downloadQuotePdf(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { filename, buffer } = await this.service.generateCampaignQuotePdf(this.actor(req), id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.send(buffer);
+  }
+
+  @Post('campaigns/:campaignId/creatives/upload')
+  @RequireCapabilities(Capability.CAMPAIGN_EDIT)
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Upload creative artwork binary (PNG, JPEG, WebP, PDF up to 15 MB) to object storage',
+  })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 15 * 1024 * 1024 },
+    }),
+  )
+  uploadCreative(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('campaignId', ParseUUIDPipe) campaignId: string,
+    @UploadedFile()
+    file: { originalname: string; mimetype: string; size: number; buffer: Buffer } | undefined,
+    @Body('name') name?: string,
+    @Body('faceId') faceId?: string,
+    @Body('dimensions') dimensions?: string,
+  ) {
+    if (!file) throw new BadRequestException('Artwork file is required.');
+    return this.service.uploadCreative(this.actor(req), campaignId, file, {
+      name,
+      faceId: faceId || undefined,
+      dimensions,
+    });
+  }
+
+  @Get('creatives/:creativeId/file')
+  @ApiOperation({ summary: 'Stream or download an uploaded creative artwork binary' })
+  async getCreativeFile(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('creativeId', ParseUUIDPipe) creativeId: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, mimeType, filename } = await this.service.readCreativeFile(
+      this.actor(req),
+      creativeId,
+    );
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.send(buffer);
+  }
+
+  @Post('creatives/:creativeId/review')
+  @RequireCapabilities(Capability.BOOKING_APPROVE)
+  @ApiOperation({ summary: 'Media partner approves or rejects uploaded creative artwork' })
+  reviewCreative(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('creativeId', ParseUUIDPipe) creativeId: string,
+    @Body() dto: ReviewCreativeDto,
+  ) {
+    return this.service.reviewCreative(this.actor(req), creativeId, dto);
   }
 }

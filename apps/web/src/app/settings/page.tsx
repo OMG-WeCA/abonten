@@ -17,12 +17,13 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { WorkspaceFrame } from '../../components/account/WorkspaceFrame';
 import { useAuth } from '../../components/auth/AuthProvider';
+import { NotificationPreferencesPanel } from '../../components/notifications/NotificationPreferencesPanel';
 import { formatAccountDate, getAccountCopy } from '../../lib/account-locale';
 import { SUPPORTED_MARKETS, findMarket } from '../../lib/markets';
 import { useLocale } from '../../components/LocaleProvider';
 import { ApiError, apiJson } from '../../lib/api';
 
-type Tab = 'profile' | 'preferences' | 'organization' | 'security';
+type Tab = 'profile' | 'preferences' | 'notifications' | 'organization' | 'security';
 interface SessionInfo {
   id: string;
   createdAt: string;
@@ -208,6 +209,19 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get('tab');
+    if (
+      param === 'profile' ||
+      param === 'preferences' ||
+      param === 'notifications' ||
+      param === 'security' ||
+      (param === 'organization' && canManageOrganization)
+    ) {
+      setTab(param);
+    }
+  }, [canManageOrganization]);
+
+  useEffect(() => {
     if (tab === 'security') void loadSessions();
   }, [tab]); // Deliberately loads on entry so the count is current before revocation.
 
@@ -232,6 +246,10 @@ export default function SettingsPage() {
   const tabs: Array<{ id: Tab; label: string; hidden?: boolean }> = [
     { id: 'profile', label: copy.profile },
     { id: 'preferences', label: copy.preferences },
+    {
+      id: 'notifications',
+      label: displayLocale === 'fr' ? 'Notifications & Synthèses' : 'Notifications & Digests',
+    },
     { id: 'organization', label: copy.organization, hidden: !canManageOrganization },
     { id: 'security', label: copy.security },
   ];
@@ -315,6 +333,7 @@ export default function SettingsPage() {
               onSubmit={savePreferences}
             />
           )}
+          {tab === 'notifications' && <NotificationPreferencesPanel />}
           {tab === 'organization' && activeOrganization && canManageOrganization && (
             <OrganizationPanel
               copy={copy}

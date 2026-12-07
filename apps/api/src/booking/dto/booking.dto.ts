@@ -185,3 +185,42 @@ export class PartnerRequestsQueryDto {
   @IsIn(['requested', 'held', 'confirmed', 'live', 'completed', 'cancelled'])
   status?: string;
 }
+
+export class AmendBookingDto {
+  @ApiProperty({ enum: ['date_extension', 'site_swap'] })
+  @IsIn(['date_extension', 'site_swap'])
+  amendmentType!: 'date_extension' | 'site_swap';
+
+  @ApiProperty({ example: 'Client extended Q4 Lagos burst by 7 days' })
+  @IsString()
+  @MinLength(3)
+  @MaxLength(400)
+  reason!: string;
+
+  @ApiPropertyOptional({ format: 'uuid', description: 'Replacement faceId (required for site_swap)' })
+  @IsOptional()
+  @IsUUID()
+  newFaceId?: string;
+
+  @ApiPropertyOptional({ example: '2026-12-10' })
+  @IsOptional()
+  @Matches(ISO_DATE, { message: 'newStartDate must be YYYY-MM-DD' })
+  newStartDate?: string;
+
+  @ApiPropertyOptional({ example: '2027-01-18' })
+  @IsOptional()
+  @Matches(ISO_DATE, { message: 'newEndDate must be YYYY-MM-DD' })
+  newEndDate?: string;
+}
+
+export class ReviewCreativeDto {
+  @ApiProperty({ enum: ['approved', 'rejected'] })
+  @IsIn(['approved', 'rejected'])
+  decision!: 'approved' | 'rejected';
+
+  @ApiPropertyOptional({ example: 'Artwork dimensions and bleed verified for 12x4m unipole.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  notes?: string;
+}

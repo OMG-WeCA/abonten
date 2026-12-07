@@ -7,12 +7,15 @@ import {
   CheckCircle2,
   Clock,
   DollarSign,
+  ExternalLink,
+  Image as ImageIcon,
   RefreshCw,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import type {
   BookingLineItem,
+  CreativeSummary,
   PartnerBookingsInboxResponse,
 } from '@abonten/contracts/booking-workflow';
 import {
@@ -20,6 +23,8 @@ import {
   confirmBooking,
   grantBookingHold,
   listPartnerBookingRequests,
+  openCreativeFile,
+  reviewCampaignCreative,
 } from '../../lib/booking-api';
 import { formatMoney } from '../../lib/number-format';
 import { useAuth } from '../auth/AuthProvider';
@@ -60,6 +65,38 @@ export function PartnerBookingsInbox() {
   const [declineTarget, setDeclineTarget] = useState<BookingLineItem | null>(null);
   const [declineReason, setDeclineReason] = useState('');
   const [declineSaving, setDeclineSaving] = useState(false);
+
+  // Creative review state
+  const [reviewingCreativeId, setReviewingCreativeId] = useState<string | null>(null);
+
+  async function handleCreativeDecision(cr: CreativeSummary, decision: 'approved' | 'rejected') {
+    const notes =
+      decision === 'rejected'
+        ? (window.prompt(
+            t('Revision note for the agency (optional):', 'Note de révision pour l’agence (optionnel) :'),
+          ) ?? undefined)
+        : undefined;
+    setReviewingCreativeId(cr.id);
+    setError(null);
+    setMessage(null);
+    try {
+      await reviewCampaignCreative(cr.id, { decision, notes });
+      setMessage(
+        decision === 'approved'
+          ? t(`Creative "${cr.name}" approved.`, `Création « ${cr.name} » approuvée.`)
+          : t(`Revision requested for "${cr.name}".`, `Révision demandée pour « ${cr.name} ».`),
+      );
+      await load();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Could not update creative review.', 'Impossible de valider la création.'),
+      );
+    } finally {
+      setReviewingCreativeId(null);
+    }
+  }
 
   const load = useCallback(async () => {
     if (!isPartner) {
@@ -706,6 +743,89 @@ export function PartnerBookingsInbox() {
                 </div>
               ))}
             </div>
+          </div>
+        </section>
+      )}
+
+      {/* Creative Artwork Review Queue */}
+      {data && (data.creatives ?? []).length > 0 && (
+        <section className="space-y-4 rounded-xl border border-border bg-surface p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-bold text-foreground">
+                <ImageIcon size={16} className="text-primary" aria-hidden="true" />
+                {t('Creative Artwork Approvals', 'Validation des créations publicitaires')}
+              </h2>
+              <p className="mt-0.5 text-xs text-muted">
+                {t(
+                  'Review agency-uploaded print and digital artwork before flight installation.',
+                  'Vérifiez les créations print et LED avant la pose sur vos panneaux.',
+                )}
+              </p>
+            </div>
+            <span className="rounded-full border border-border bg-surface-2 px-3 py-1 text-xs font-bold text-muted">
+              {(data.creatives ?? []).length} {t('files', 'fichiers')}
+            </span>
+          </div>
+
+          <div className="divide-y divide-border rounded-lg border border-border bg-surface-2">
+            {(data.creatives ?? []).map((cr) => {
+              const busyCr = reviewingCreativeId === cr.id;
+              return (
+                <div
+                  key={cr.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-bold text-foreground">{cr.name}</span>
+                      <BookingStatusBadge status={cr.status} locale={locale} />
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted">
+                      {cr.campaignName ?? t('Campaign', 'Campagne')}
+                      {cr.siteName ? ` · ${cr.siteName} (Face ${cr.faceLabel})` : ''}
+                      {cr.dimensions ? ` · ${cr.dimensions}` : ''}
+                    </p>
+                    {cr.reviewNotes && (
+                      <p className="mt-1 text-[11px] text-warning">{cr.reviewNotes}</p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {cr.storageRef && (
+                      <button
+                        type="button"
+                        onClick={() => void openCreativeFile(cr.id)}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 text-xs font-semibold text-foreground hover:border-info/50 hover:text-info"
+                      >
+                        <ExternalLink size={12} />
+                        {t('Preview', 'Voir')}
+                      </button>
+                    )}
+                    {canApprove && cr.status !== 'approved' && (
+                      <button
+                        type="button"
+                        disabled={busyCr}
+                        onClick={() => void handleCreativeDecision(cr, 'approved')}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-success px-3 text-xs font-bold text-white hover:opacity-90 disabled:opacity-50"
+                      >
+                        <CheckCircle2 size={12} />
+                        {t('Approve', 'Approuver')}
+                      </button>
+                    )}
+                    {canApprove && cr.status !== 'rejected' && (
+                      <button
+                        type="button"
+                        disabled={busyCr}
+                        onClick={() => void handleCreativeDecision(cr, 'rejected')}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-error/40 bg-error/10 px-2.5 text-xs font-semibold text-error hover:bg-error/20 disabled:opacity-50"
+                      >
+                        {t('Request Revision', 'Refuser')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

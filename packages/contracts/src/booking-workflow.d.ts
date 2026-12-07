@@ -106,15 +106,42 @@ export interface BookingQuoteSummary {
 export interface CreativeSummary {
   id: string;
   campaignId: string;
+  campaignName?: string | null;
   faceId: string | null;
   faceLabel: string | null;
   siteName: string | null;
   name: string;
   fileRef: string | null;
+  storageRef?: string | null;
+  mimeType?: string | null;
+  fileSizeBytes?: number | null;
   dimensions: string | null;
-  status: 'draft' | 'uploaded' | 'approved';
+  status: 'draft' | 'uploaded' | 'approved' | 'rejected';
+  reviewNotes?: string | null;
+  reviewedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface BookingAmendmentSummary {
+  id: string;
+  bookingId: string;
+  campaignId: string | null;
+  amendmentType: 'date_extension' | 'site_swap';
+  status: 'applied' | 'pending' | 'rejected';
+  reason: string;
+  previousFaceId: string;
+  newFaceId: string;
+  previousFaceLabel?: string | null;
+  newFaceLabel?: string | null;
+  previousStartDate: string;
+  newStartDate: string;
+  previousEndDate: string;
+  newEndDate: string;
+  previousTotal: number | null;
+  newTotal: number | null;
+  currency: string | null;
+  createdAt: string;
 }
 
 export interface AgencyCampaignBookingDetail {
@@ -134,6 +161,7 @@ export interface AgencyCampaignBookingDetail {
   bookings: BookingLineItem[];
   quotes: BookingQuoteSummary[];
   creatives: CreativeSummary[];
+  amendments?: BookingAmendmentSummary[];
 }
 
 export interface AgencyCampaignsBookingListResponse {
@@ -182,5 +210,6 @@ export interface PartnerBookingsInboxResponse {
   };
   pipelineByCurrency: Record<string, number>;
   calendar: PartnerFaceCalendarRow[];
+  creatives?: CreativeSummary[];
   asOf: string;
 }

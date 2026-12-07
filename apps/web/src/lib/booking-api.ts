@@ -1,6 +1,7 @@
 import type {
   AgencyCampaignBookingDetail,
   AgencyCampaignsBookingListResponse,
+  BookingAmendmentSummary,
   BookingLineItem,
   BrandClientOption,
   CreateCampaignFromPlanInput,
@@ -8,7 +9,7 @@ import type {
   FaceCalendarBlock,
   PartnerBookingsInboxResponse,
 } from '@abonten/contracts/booking-workflow';
-import { apiJson } from './api';
+import { apiFetch, apiJson } from './api';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' } as const;
 
@@ -101,4 +102,91 @@ export function deleteCampaignCreative(creativeId: string): Promise<{ deleted: t
 
 export function getFaceCalendar(faceId: string): Promise<FaceCalendarBlock[]> {
   return apiJson<FaceCalendarBlock[]>(`/api/booking/faces/${encodeURIComponent(faceId)}/calendar`);
+}
+
+export function amendBooking(
+  bookingId: string,
+  input: {
+    amendmentType: 'date_extension' | 'site_swap';
+    reason: string;
+    newFaceId?: string;
+    newStartDate?: string;
+    newEndDate?: string;
+  },
+): Promise<{ booking: BookingLineItem; amendment: BookingAmendmentSummary }> {
+  return apiJson<{ booking: BookingLineItem; amendment: BookingAmendmentSummary }>(
+    `/api/booking/${encodeURIComponent(bookingId)}/amend`,
+    {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function downloadCampaignQuotePdf(
+  campaignId: string,
+  fallbackName = 'abonten-quote.pdf',
+): Promise<void> {
+  const res = await apiFetch(`/api/booking/campaigns/${encodeURIComponent(campaignId)}/quote.pdf`, {
+    headers: { Accept: 'application/pdf' },
+  });
+  if (!res.ok) {
+    throw new Error(`Could not download quote PDF (${res.status}).`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fallbackName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function uploadCampaignCreative(
+  campaignId: string,
+  input: {
+    file: File;
+    name?: string;
+    faceId?: string | null;
+    dimensions?: string | null;
+  },
+): Promise<CreativeSummary> {
+  const form = new FormData();
+  form.append('file', input.file);
+  if (input.name?.trim()) form.append('name', input.name.trim());
+  if (input.faceId) form.append('faceId', input.faceId);
+  if (input.dimensions?.trim()) form.append('dimensions', input.dimensions.trim());
+  return apiJson<CreativeSummary>(
+    `/api/booking/campaigns/${encodeURIComponent(campaignId)}/creatives/upload`,
+    {
+      method: 'POST',
+      body: form,
+    },
+  );
+}
+
+export async function openCreativeFile(creativeId: string): Promise<void> {
+  const res = await apiFetch(`/api/booking/creatives/${encodeURIComponent(creativeId)}/file`);
+  if (!res.ok) {
+    throw new Error(`Could not open artwork file (${res.status}).`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  window.open(url, '_blank', 'noopener,noreferrer');
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export function reviewCampaignCreative(
+  creativeId: string,
+  input: { decision: 'approved' | 'rejected'; notes?: string },
+): Promise<CreativeSummary> {
+  return apiJson<CreativeSummary>(
+    `/api/booking/creatives/${encodeURIComponent(creativeId)}/review`,
+    {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(input),
+    },
+  );
 }

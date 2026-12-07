@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import type { EntityManager } from 'typeorm';
@@ -28,6 +29,7 @@ import { IssueCommentEntity } from '../common/entities/issue-comment.entity';
 import { IssueEntity } from '../common/entities/issue.entity';
 import { OrganizationEntity } from '../common/entities/organization.entity';
 import { PopService } from '../pop/pop.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import type {
   AddIssueCommentDto,
   CreateIssueDto,
@@ -63,6 +65,7 @@ export class MonitoringService {
     private readonly db: DatabaseService,
     private readonly capabilities: CapabilityResolverService,
     private readonly popService: PopService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   private async authorize(
@@ -560,7 +563,7 @@ export class MonitoringService {
 
   /** Report a new issue (Client flag, Agency escalation, or Partner alert). */
   async createIssue(actor: MonitoringActor, dto: CreateIssueDto): Promise<MonitoringIssueSummary> {
-    return this.db.transaction(async (manager) => {
+    const tx = await this.db.transaction(async (manager) => {
       const auth = await this.authorize(manager, actor, [
         'brand',
         'agency',
@@ -650,8 +653,42 @@ export class MonitoringService {
         [created.id],
         new Map(popRecords.map((p) => [p.id, p])),
       );
-      return loaded;
+      return {
+        loaded,
+        notifyOrgs: Array.from(
+          new Set(
+            [camp.agencyOrgId, camp.clientOrgId, created.ownerOrgId].filter((v): v is string =>
+              Boolean(v),
+            ),
+          ),
+        ),
+        severity,
+      };
     });
+
+    if (this.notifications) {
+      for (const orgId of tx.notifyOrgs) {
+        await this.notifications.dispatchToOrganization({
+          organizationId: orgId,
+          category: 'sla',
+          eventType: 'sla.issue_opened',
+          severity: tx.severity === 'critical' || tx.severity === 'high' ? 'critical' : 'warning',
+          title: {
+            en: `New SLA Issue (${tx.severity}) — ${tx.loaded.summary.slice(0, 90)}`,
+            fr: `Nouvel incident SLA (${tx.severity}) — ${tx.loaded.summary.slice(0, 90)}`,
+          },
+          body: {
+            en: `An operational issue was logged (${tx.loaded.type}) and assigned an SLA clock. Review details in Live Monitoring.`,
+            fr: `Un incident opérationnel (${tx.loaded.type}) a été créé avec un délai SLA. Consultez les détails dans Suivi Live.`,
+          },
+          deepLink: '/monitoring',
+          entityType: 'issue',
+          entityId: tx.loaded.id,
+          excludeUserId: actor.userId,
+        });
+      }
+    }
+    return tx.loaded;
   }
 
   private async assertIssueAccess(
@@ -694,7 +731,7 @@ export class MonitoringService {
     issueId: string,
     dto: UpdateIssueStatusDto,
   ): Promise<MonitoringIssueSummary> {
-    return this.db.transaction(async (manager) => {
+    const tx = await this.db.transaction(async (manager) => {
       const auth = await this.authorize(manager, actor, [
         'brand',
         'agency',
@@ -739,14 +776,66 @@ export class MonitoringService {
       const popRecords = issue.popId
         ? await this.popService.loadPopRecords(manager, 'p.id = $1::uuid', [issue.popId])
         : [];
+      const [scope] = await manager.query<
+        Array<{ agencyOrgId: string | null; clientOrgId: string | null; partnerOrgId: string | null }>
+      >(
+        `SELECT
+          c.organization_id AS "agencyOrgId",
+          c.client_org_id AS "clientOrgId",
+          COALESCE(s.organization_id, i.owner_org_id) AS "partnerOrgId"
+        FROM issues i
+        LEFT JOIN campaigns c ON c.id::text = i.campaign_id
+        LEFT JOIN bookings b ON b.id::text = i.booking_id
+        LEFT JOIN site_faces f ON f.id::text = b.face_id
+        LEFT JOIN billboard_sites s ON s.id::text = f.site_id
+        WHERE i.id = $1::uuid`,
+        [issue.id],
+      );
       const [loaded] = await this.loadIssues(
         manager,
         'i.id = $1::uuid',
         [issue.id],
         new Map(popRecords.map((p) => [p.id, p])),
       );
-      return loaded;
+      return {
+        loaded,
+        notifyOrgs: Array.from(
+          new Set(
+            [scope?.agencyOrgId, scope?.clientOrgId, scope?.partnerOrgId].filter(
+              (v): v is string => Boolean(v),
+            ),
+          ),
+        ),
+      };
     });
+
+    if (this.notifications) {
+      for (const orgId of tx.notifyOrgs) {
+        await this.notifications.dispatchToOrganization({
+          organizationId: orgId,
+          category: 'sla',
+          eventType: 'sla.issue_updated',
+          severity: dto.status === 'resolved' || dto.status === 'closed' ? 'success' : 'info',
+          title: {
+            en: `Issue ${dto.status.replaceAll('_', ' ')} — ${tx.loaded.summary.slice(0, 90)}`,
+            fr: `Incident ${dto.status.replaceAll('_', ' ')} — ${tx.loaded.summary.slice(0, 90)}`,
+          },
+          body: {
+            en: dto.note?.trim()
+              ? `Status updated to "${dto.status}": ${dto.note.trim()}`
+              : `Issue status was updated to "${dto.status}" in Live Monitoring.`,
+            fr: dto.note?.trim()
+              ? `Statut mis à jour vers « ${dto.status} » : ${dto.note.trim()}`
+              : `Le statut de l’incident est passé à « ${dto.status} » dans Suivi Live.`,
+          },
+          deepLink: '/monitoring',
+          entityType: 'issue',
+          entityId: tx.loaded.id,
+          excludeUserId: actor.userId,
+        });
+      }
+    }
+    return tx.loaded;
   }
 
   /** Post a cross-party comment to an issue resolution thread. */

@@ -8,11 +8,15 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Download,
+  ExternalLink,
   FileCheck2,
   Image as ImageIcon,
+  PencilLine,
   Plus,
   RefreshCw,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -22,10 +26,14 @@ import type {
 } from '@abonten/contracts/booking-workflow';
 import {
   addCampaignCreative,
+  amendBooking,
   cancelBooking,
   confirmBooking,
   deleteCampaignCreative,
+  downloadCampaignQuotePdf,
   listAgencyCampaigns,
+  openCreativeFile,
+  uploadCampaignCreative,
 } from '../../lib/booking-api';
 import { formatMoney } from '../../lib/number-format';
 import { useAuth } from '../auth/AuthProvider';
@@ -57,11 +65,22 @@ export function AgencyCampaignsHub() {
   const [cancelReason, setCancelReason] = useState('');
   const [cancelSubmitting, setCancelSubmitting] = useState(false);
 
+  // Amend modal state (date extension / site swap)
+  const [amendTarget, setAmendTarget] = useState<BookingLineItem | null>(null);
+  const [amendType, setAmendType] = useState<'date_extension' | 'site_swap'>('date_extension');
+  const [amendStartDate, setAmendStartDate] = useState('');
+  const [amendEndDate, setAmendEndDate] = useState('');
+  const [amendNewFaceId, setAmendNewFaceId] = useState('');
+  const [amendReason, setAmendReason] = useState('');
+  const [amendSubmitting, setAmendSubmitting] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+
   // Creative assignment form state
   const [creativeFormOpen, setCreativeFormOpen] = useState(false);
   const [creativeName, setCreativeName] = useState('');
   const [creativeFaceId, setCreativeFaceId] = useState('');
   const [creativeFileRef, setCreativeFileRef] = useState('');
+  const [creativeFile, setCreativeFile] = useState<File | null>(null);
   const [creativeDimensions, setCreativeDimensions] = useState('');
   const [creativeStatus, setCreativeStatus] = useState<'draft' | 'uploaded' | 'approved'>('uploaded');
   const [creativeSaving, setCreativeSaving] = useState(false);
@@ -152,26 +171,98 @@ export function AgencyCampaignsHub() {
     }
   }
 
+  async function handleAmendSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!amendTarget || amendReason.trim().length < 3) return;
+    setAmendSubmitting(true);
+    setError(null);
+    setActionMessage(null);
+    try {
+      await amendBooking(amendTarget.id, {
+        amendmentType: amendType,
+        reason: amendReason.trim(),
+        newStartDate: amendStartDate || undefined,
+        newEndDate: amendEndDate || undefined,
+        ...(amendType === 'site_swap' && amendNewFaceId.trim()
+          ? { newFaceId: amendNewFaceId.trim() }
+          : {}),
+      });
+      setActionMessage(
+        t(
+          `Booking amendment recorded for ${amendTarget.siteName} (quote synced & audited).`,
+          `Modification enregistrée pour ${amendTarget.siteName} (devis synchronisé et audité).`,
+        ),
+      );
+      setAmendTarget(null);
+      setAmendReason('');
+      await load();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Could not amend booking.', 'Impossible de modifier la réservation.'),
+      );
+    } finally {
+      setAmendSubmitting(false);
+    }
+  }
+
+  async function handleDownloadQuotePdf() {
+    if (!selectedCampaign) return;
+    setDownloadingPdf(true);
+    setError(null);
+    try {
+      const slug = selectedCampaign.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
+      await downloadCampaignQuotePdf(selectedCampaign.id, `abonten-quote-${slug || 'campaign'}.pdf`);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Could not download quote PDF.', 'Impossible de télécharger le devis PDF.'),
+      );
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }
+
   async function handleAddCreative(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedCampaign || creativeName.trim().length < 2) return;
+    if (!selectedCampaign) return;
+    if (!creativeFile && creativeName.trim().length < 2) return;
     setCreativeSaving(true);
     setError(null);
     setActionMessage(null);
     try {
-      await addCampaignCreative(selectedCampaign.id, {
-        name: creativeName.trim(),
-        faceId: creativeFaceId || null,
-        fileRef: creativeFileRef.trim() || null,
-        dimensions: creativeDimensions.trim() || null,
-        status: creativeStatus,
-      });
+      if (creativeFile) {
+        await uploadCampaignCreative(selectedCampaign.id, {
+          file: creativeFile,
+          name: creativeName.trim() || creativeFile.name,
+          faceId: creativeFaceId || null,
+          dimensions: creativeDimensions.trim() || null,
+        });
+      } else {
+        await addCampaignCreative(selectedCampaign.id, {
+          name: creativeName.trim(),
+          faceId: creativeFaceId || null,
+          fileRef: creativeFileRef.trim() || null,
+          dimensions: creativeDimensions.trim() || null,
+          status: creativeStatus,
+        });
+      }
       setCreativeName('');
       setCreativeFaceId('');
       setCreativeFileRef('');
+      setCreativeFile(null);
       setCreativeDimensions('');
       setCreativeFormOpen(false);
-      setActionMessage(t('Creative artwork assigned.', 'Création assignée à la campagne.'));
+      setActionMessage(
+        creativeFile
+          ? t(
+              'Artwork uploaded to storage and submitted for partner review.',
+              'Création importée et envoyée pour validation partenaire.',
+            )
+          : t('Creative artwork assigned.', 'Création assignée à la campagne.'),
+      );
       await load();
     } catch (err) {
       setError(
@@ -508,6 +599,28 @@ export function AgencyCampaignsHub() {
                               {busy ? t('Confirming…', 'Confirmation…') : t('Confirm Booking', 'Confirmer')}
                             </button>
                           )}
+                          {(b.status === 'requested' ||
+                            b.status === 'held' ||
+                            b.status === 'confirmed' ||
+                            b.status === 'live') &&
+                            (canConfirmHold || canEditCampaign) && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setAmendTarget(b);
+                                  setAmendType('date_extension');
+                                  setAmendStartDate(b.startDate);
+                                  setAmendEndDate(b.endDate);
+                                  setAmendNewFaceId('');
+                                  setAmendReason('');
+                                }}
+                                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border bg-surface px-3 text-xs font-semibold text-foreground transition hover:border-primary/50 hover:text-primary"
+                              >
+                                <PencilLine size={13} aria-hidden="true" />
+                                {t('Amend', 'Modifier')}
+                              </button>
+                            )}
                           {canCancelRow && (
                             <button
                               type="button"
@@ -585,6 +698,28 @@ export function AgencyCampaignsHub() {
                           'Taux FX capturé par ligne. Toutes les actions sont journalisées.',
                         )}
                   </p>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                    <span className="text-[11px] text-muted">
+                      {(selectedCampaign.amendments ?? []).length > 0
+                        ? t(
+                            `${(selectedCampaign.amendments ?? []).length} amendment(s) logged`,
+                            `${(selectedCampaign.amendments ?? []).length} avenant(s) journalisé(s)`,
+                          )
+                        : t('Executive PO / Quote PDF ready', 'Devis / Bon de commande PDF prêt')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={downloadingPdf}
+                      onClick={() => void handleDownloadQuotePdf()}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-bold text-foreground transition hover:border-primary/50 hover:text-primary disabled:opacity-50"
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      {downloadingPdf
+                        ? t('Generating PDF…', 'Génération PDF…')
+                        : t('Download Quote / PO PDF', 'Télécharger Devis PDF')}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Creative Artwork Assignments */}
@@ -613,13 +748,46 @@ export function AgencyCampaignsHub() {
                     >
                       <input
                         type="text"
-                        required
-                        minLength={2}
+                        required={!creativeFile}
+                        minLength={creativeFile ? 0 : 2}
                         value={creativeName}
                         onChange={(e) => setCreativeName(e.target.value)}
                         placeholder={t('Artwork filename or title (e.g. OMO_Q4_12x4m.pdf)', 'Nom de la création')}
                         className="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
                       />
+                      <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-dashed border-border bg-surface-2 px-3 py-2 text-xs text-muted hover:border-primary/50 hover:text-foreground">
+                        <span className="inline-flex items-center gap-1.5 truncate">
+                          <Upload size={13} aria-hidden="true" />
+                          {creativeFile
+                            ? `${creativeFile.name} (${Math.round(creativeFile.size / 1024)} KB)`
+                            : t(
+                                'Upload artwork file (PNG, JPEG, WebP, PDF · max 15 MB)',
+                                'Importer un fichier (PNG, JPEG, WebP, PDF · max 15 Mo)',
+                              )}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,application/pdf"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] ?? null;
+                            setCreativeFile(f);
+                            if (f && !creativeName.trim()) setCreativeName(f.name);
+                          }}
+                        />
+                        {creativeFile && (
+                          <button
+                            type="button"
+                            onClick={(ev) => {
+                              ev.preventDefault();
+                              setCreativeFile(null);
+                            }}
+                            className="text-[11px] font-semibold text-error hover:underline"
+                          >
+                            {t('Clear', 'Retirer')}
+                          </button>
+                        )}
+                      </label>
                       <div className="grid gap-2 sm:grid-cols-2">
                         <select
                           value={creativeFaceId}
@@ -701,9 +869,27 @@ export function AgencyCampaignsHub() {
                                 ? `${cr.siteName} · Face ${cr.faceLabel}`
                                 : t('Campaign-wide artwork', 'Toute la campagne')}
                               {cr.dimensions ? ` · ${cr.dimensions}` : ''}
+                              {cr.fileSizeBytes
+                                ? ` · ${Math.max(1, Math.round(cr.fileSizeBytes / 1024))} KB`
+                                : ''}
                             </div>
+                            {cr.reviewNotes && (
+                              <div className="mt-1 text-[11px] text-warning">
+                                {t('Partner note:', 'Note partenaire :')} {cr.reviewNotes}
+                              </div>
+                            )}
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
+                            {cr.storageRef && (
+                              <button
+                                type="button"
+                                onClick={() => void openCreativeFile(cr.id)}
+                                aria-label={t('Preview artwork file', 'Aperçu du fichier')}
+                                className="rounded p-1 text-muted transition hover:text-info"
+                              >
+                                <ExternalLink size={14} />
+                              </button>
+                            )}
                             <BookingStatusBadge status={cr.status} locale={locale} />
                             {canEditCampaign && (
                               <button
@@ -724,6 +910,138 @@ export function AgencyCampaignsHub() {
               </div>
             </section>
           )}
+        </div>
+      )}
+
+      {/* Amend Booking Modal (Date Extension / Site Swap) */}
+      {amendTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Amend booking', 'Modifier la réservation')}
+        >
+          <form
+            onSubmit={(e) => void handleAmendSubmit(e)}
+            className="w-full max-w-md space-y-4 rounded-xl border border-border bg-surface p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  {t('Amend Booking', 'Avenant de réservation')}
+                </h3>
+                <p className="mt-0.5 text-xs text-muted">
+                  {amendTarget.siteName} · Face {amendTarget.faceLabel} ({amendTarget.startDate} →{' '}
+                  {amendTarget.endDate})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAmendTarget(null)}
+                className="text-muted hover:text-foreground"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex gap-2">
+              {(['date_extension', 'site_swap'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => setAmendType(kind)}
+                  className={`flex-1 rounded-lg border px-3 py-2 text-xs font-bold transition ${
+                    amendType === kind
+                      ? 'border-primary bg-primary/15 text-foreground'
+                      : 'border-border bg-surface-2 text-muted hover:text-foreground'
+                  }`}
+                >
+                  {kind === 'date_extension'
+                    ? t('Date Extension', 'Prolongation')
+                    : t('Site / Face Swap', 'Changement de face')}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-muted">
+                  {t('Start date', 'Date début')}
+                </span>
+                <input
+                  type="date"
+                  required
+                  value={amendStartDate}
+                  onChange={(e) => setAmendStartDate(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-muted">
+                  {t('End date', 'Date fin')}
+                </span>
+                <input
+                  type="date"
+                  required
+                  min={amendStartDate}
+                  value={amendEndDate}
+                  onChange={(e) => setAmendEndDate(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                />
+              </label>
+            </div>
+
+            {amendType === 'site_swap' && (
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-muted">
+                  {t('Replacement Face ID *', 'ID de la face de remplacement *')}
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={amendNewFaceId}
+                  onChange={(e) => setAmendNewFaceId(e.target.value)}
+                  placeholder="UUID of listed replacement face"
+                  className="w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                />
+              </label>
+            )}
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-muted">
+                {t('Amendment reason *', 'Motif de l’avenant *')}
+              </span>
+              <textarea
+                required
+                minLength={3}
+                rows={3}
+                value={amendReason}
+                onChange={(e) => setAmendReason(e.target.value)}
+                placeholder={t(
+                  'Explain the date extension or swap (audited with pro-rata quote update)…',
+                  'Expliquez la modification (auditée avec ajustement pro-rata du devis)…',
+                )}
+                className="w-full rounded-lg border border-border bg-surface-2 p-2.5 text-sm text-foreground outline-none focus:border-primary"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAmendTarget(null)}
+                className="rounded-lg border border-border px-3.5 py-2 text-xs font-semibold text-muted hover:text-foreground"
+              >
+                {t('Cancel', 'Annuler')}
+              </button>
+              <button
+                type="submit"
+                disabled={amendSubmitting || amendReason.trim().length < 3}
+                className="rounded-lg bg-primary px-4 py-2 text-xs font-bold text-white hover:bg-primary-hover disabled:opacity-50"
+              >
+                {amendSubmitting ? t('Applying…', 'Application…') : t('Apply Amendment', 'Appliquer l’avenant')}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

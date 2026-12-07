@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
@@ -30,6 +31,7 @@ import { OrganizationEntity } from '../common/entities/organization.entity';
 import { PopPhotoEntity } from '../common/entities/pop-photo.entity';
 import { ProofOfPerformanceEntity } from '../common/entities/proof-of-performance.entity';
 import { StorageService } from '../common/storage.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import type { CreatePopCheckDto } from './dto/pop.dto';
 
 export interface PopActor {
@@ -131,6 +133,7 @@ export class PopService {
     private readonly db: DatabaseService,
     private readonly capabilities: CapabilityResolverService,
     private readonly storage: StorageService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   private async authorize(
@@ -485,7 +488,7 @@ export class PopService {
    * Non-intact statuses automatically open a linked Issue with an SLA deadline.
    */
   async createPopCheck(actor: PopActor, dto: CreatePopCheckDto): Promise<PopRecordSummary> {
-    return this.db.transaction(async (manager) => {
+    const txResult = await this.db.transaction(async (manager) => {
       const auth = await this.authorize(
         manager,
         actor,
@@ -499,6 +502,9 @@ export class PopService {
           bookingStatus: string;
           faceId: string;
           campaignId: string;
+          campaignName: string;
+          agencyOrgId: string;
+          clientOrgId: string | null;
           partnerOrgId: string;
           siteCode: string;
           siteName: string;
@@ -512,6 +518,9 @@ export class PopService {
           b.status AS "bookingStatus",
           b.face_id AS "faceId",
           c.id::text AS "campaignId",
+          c.name AS "campaignName",
+          c.organization_id AS "agencyOrgId",
+          c.client_org_id AS "clientOrgId",
           s.organization_id AS "partnerOrgId",
           s.code AS "siteCode",
           s.name AS "siteName",
@@ -547,7 +556,7 @@ export class PopService {
         );
         if (existing) {
           const [record] = await this.loadPopRecords(manager, 'p.id = $1::uuid', [existing.id]);
-          if (record) return record;
+          if (record) return { loaded: record, alertMeta: null };
         }
       }
 
@@ -646,8 +655,36 @@ export class PopService {
       }
 
       const [loaded] = await this.loadPopRecords(manager, 'p.id = $1::uuid', [created.id]);
-      return loaded;
+      return { loaded, alertMeta: dto.status !== 'intact' ? bookingMeta : null };
     });
+
+    if (txResult.alertMeta && this.notifications) {
+      const m = txResult.alertMeta;
+      const statusLabel = dto.status.replaceAll('_', ' ');
+      const targetOrgs = Array.from(
+        new Set([m.agencyOrgId, m.clientOrgId].filter((v): v is string => Boolean(v))),
+      );
+      for (const orgId of targetOrgs) {
+        await this.notifications.dispatchToOrganization({
+          organizationId: orgId,
+          category: 'pop',
+          eventType: 'pop.non_intact',
+          severity: 'critical',
+          title: {
+            en: `POP Exception (${statusLabel}) — ${m.siteName} Face ${m.faceLabel}`,
+            fr: `Anomalie POP (${statusLabel}) — ${m.siteName} Face ${m.faceLabel}`,
+          },
+          body: {
+            en: `Field verification for "${m.campaignName}" reported "${statusLabel}". An SLA issue has been opened automatically.`,
+            fr: `La vérification terrain pour « ${m.campaignName} » a signalé « ${statusLabel} ». Un incident SLA a été ouvert automatiquement.`,
+          },
+          deepLink: '/monitoring',
+          entityType: 'proof_of_performance',
+          entityId: txResult.loaded.id,
+        });
+      }
+    }
+    return txResult.loaded;
   }
 
   /** Attach an immutable photograph to a POP check (stored in object storage, never in DB). */

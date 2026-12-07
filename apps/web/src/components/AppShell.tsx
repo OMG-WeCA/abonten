@@ -25,6 +25,7 @@ function isApplicationRoute(pathname: string): boolean {
     '/pop',
     '/monitoring',
     '/reports',
+    '/notifications',
     '/settings',
     '/auth/',
     '/sites',
