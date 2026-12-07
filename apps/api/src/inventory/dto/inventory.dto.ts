@@ -257,13 +257,6 @@ export class RateCardRatesDto {
 
 export class CreateRateCardDto {
   @ApiPropertyOptional() @IsOptional() @IsUUID() faceId?: string;
-  @ApiPropertyOptional({
-    description: 'Null/omitted = public Rack Rate (default); UUID = private Agency Negotiated Rate',
-    nullable: true,
-  })
-  @IsOptional()
-  @IsUUID()
-  agencyOrgId?: string | null;
   @ApiPropertyOptional({ maxLength: 300 })
   @IsOptional()
   @IsString()
@@ -284,6 +277,14 @@ export class CreateRateCardDto {
 }
 
 export class UpdateRateCardDto extends PartialType(CreateRateCardDto) {}
+
+export class DeclineNegotiatedRateDto {
+  @ApiPropertyOptional({ maxLength: 400 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  reason?: string;
+}
 
 export class CreateBlackoutDto {
   @ApiProperty() @IsDateString() startDate!: string;

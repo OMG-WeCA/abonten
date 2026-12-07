@@ -344,3 +344,76 @@ export interface PlatformMarketsAndFxResponse {
     rates: Record<string, number>;
   };
 }
+
+export type NegotiatedRateStatus =
+  | 'pending_partner_acceptance'
+  | 'accepted'
+  | 'declined'
+  | 'revoked';
+
+export interface NegotiatedRateTargetOrg {
+  id: string;
+  name: string;
+  type: 'agency' | 'brand' | string;
+  country?: string | null;
+}
+
+export interface PlatformNegotiatedRateItem {
+  id: string;
+  siteId: string;
+  siteName: string;
+  siteCode: string | null;
+  city: string;
+  country: string;
+  format: string;
+  faceId: string | null;
+  partnerOrgId: string;
+  partnerOrgName: string;
+  currency: string;
+  rates: { perDay?: number; perWeek?: number; perMonth?: number };
+  rackRates: { perDay?: number; perWeek?: number; perMonth?: number } | null;
+  discountPct: number | null;
+  targetOrgIds: string[];
+  targetOrgs: NegotiatedRateTargetOrg[];
+  negotiationStatus: NegotiatedRateStatus;
+  notes: string | null;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  acceptedAt: string | null;
+  declinedAt: string | null;
+  declineReason: string | null;
+  createdAt: string;
+}
+
+export interface PlatformNegotiatedRateEligibleSite {
+  siteId: string;
+  siteName: string;
+  siteCode: string | null;
+  city: string;
+  country: string;
+  format: string;
+  status: string;
+  partnerOrgId: string;
+  partnerOrgName: string;
+  currency: string;
+  rackRates: { perDay?: number; perWeek?: number; perMonth?: number };
+}
+
+export interface PlatformNegotiatedRatesResponse {
+  summary: {
+    total: number;
+    pendingPartnerAcceptance: number;
+    accepted: number;
+    declined: number;
+    revoked: number;
+  };
+  proposals: PlatformNegotiatedRateItem[];
+  eligibleSites: PlatformNegotiatedRateEligibleSite[];
+  targetableOrgs: Array<{
+    id: string;
+    name: string;
+    type: 'agency' | 'brand';
+    country: string | null;
+    defaultCurrency: string;
+  }>;
+}

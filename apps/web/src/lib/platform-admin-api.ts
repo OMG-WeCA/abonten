@@ -6,6 +6,8 @@ import type {
   PlatformAiUsageSummaryResponse,
   PlatformAuditLogListResponse,
   PlatformMarketsAndFxResponse,
+  PlatformNegotiatedRateItem,
+  PlatformNegotiatedRatesResponse,
   PlatformOrganizationItem,
   PlatformOverviewResponse,
   UpdateAdminBillboardInput,
@@ -201,4 +203,43 @@ export async function getPlatformAiUsage(days = 30): Promise<PlatformAiUsageSumm
     method: 'GET',
   });
   return readJson<PlatformAiUsageSummaryResponse>(res);
+}
+
+export async function listPlatformNegotiatedRates(): Promise<PlatformNegotiatedRatesResponse> {
+  const res = await apiFetch('/api/platform-admin/negotiated-rates', { method: 'GET' });
+  return readJson<PlatformNegotiatedRatesResponse>(res);
+}
+
+export async function proposePlatformNegotiatedRate(input: {
+  siteId: string;
+  faceId?: string;
+  targetOrgIds: string[];
+  discountPct?: number;
+  rates?: { perDay?: number; perWeek?: number; perMonth?: number };
+  currency?: string;
+  effectiveFrom?: string;
+  effectiveTo?: string;
+  notes?: string;
+}): Promise<PlatformNegotiatedRateItem> {
+  const res = await apiFetch('/api/platform-admin/negotiated-rates', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  });
+  return readJson<PlatformNegotiatedRateItem>(res);
+}
+
+export async function revokePlatformNegotiatedRate(
+  rateCardId: string,
+  reason?: string,
+): Promise<{ id: string; negotiationStatus: 'revoked' }> {
+  const res = await apiFetch(
+    `/api/platform-admin/negotiated-rates/${encodeURIComponent(rateCardId)}/revoke`,
+    {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ reason }),
+    },
+  );
+  return readJson<{ id: string; negotiationStatus: 'revoked' }>(res);
 }

@@ -6,6 +6,7 @@ import { PopulationDemographics1760000011000 } from './migrations/1760000011000-
 import { AiVoiceControlsAndTokenAccounting1760000012000 } from './migrations/1760000012000-AiVoiceControlsAndTokenAccounting';
 import { NotificationsAndBookingAmendments1760000013000 } from './migrations/1760000013000-NotificationsAndBookingAmendments';
 import { AgencyNegotiatedRatesAndInvoicing1760000014000 } from './migrations/1760000014000-AgencyNegotiatedRatesAndInvoicing';
+import { NegotiatedRateApprovalWorkflow1760000015000 } from './migrations/1760000015000-NegotiatedRateApprovalWorkflow';
 import { InviteOnlyAdmission1760000007000 } from './migrations/1760000007000-InviteOnlyAdmission';
 import { DataSource } from 'typeorm';
 import { ENTITIES } from './common/entities';
@@ -61,6 +62,7 @@ export const AppDataSource = new DataSource({
     AiVoiceControlsAndTokenAccounting1760000012000,
     NotificationsAndBookingAmendments1760000013000,
     AgencyNegotiatedRatesAndInvoicing1760000014000,
+    NegotiatedRateApprovalWorkflow1760000015000,
   ],
   migrationsRun: false,
   logging: ['error', 'migration'],

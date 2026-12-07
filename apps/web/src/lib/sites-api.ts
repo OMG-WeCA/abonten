@@ -182,13 +182,28 @@ export interface SiteMetadata {
   dataClass?: string | null;
 }
 
+export interface RateCardTargetOrg {
+  id: string;
+  name: string;
+  type: 'agency' | 'brand' | string;
+}
+
 export interface RateCard {
   id: string;
   siteId: string;
   faceId?: string | null;
   agencyOrgId?: string | null;
   agencyOrgName?: string | null;
+  targetOrgIds?: string[];
+  targetOrgs?: RateCardTargetOrg[];
   rateTier?: 'rack' | 'agency_negotiated' | string;
+  negotiationStatus?: 'accepted' | 'pending_partner_acceptance' | 'declined' | 'revoked' | string;
+  proposedByOrgName?: string | null;
+  acceptedAt?: string | null;
+  declinedAt?: string | null;
+  declineReason?: string | null;
+  rackRates?: { perDay?: number; perWeek?: number; perMonth?: number } | null;
+  discountPct?: number | null;
   notes?: string | null;
   minBookingDays?: number | null;
   currency: string;
@@ -196,6 +211,42 @@ export interface RateCard {
   seasonalRules?: Record<string, unknown> | null;
   effectiveFrom: string;
   effectiveTo?: string | null;
+}
+
+export interface PartnerNegotiatedRateProposal {
+  id: string;
+  siteId: string;
+  siteName: string;
+  siteCode: string | null;
+  city: string;
+  country: string;
+  format: string;
+  faceId: string | null;
+  currency: string;
+  rates: { perDay?: number; perWeek?: number; perMonth?: number };
+  rackRates: { perDay?: number; perWeek?: number; perMonth?: number } | null;
+  discountPct: number | null;
+  targetOrgIds: string[];
+  targetOrgs: RateCardTargetOrg[];
+  proposedByOrgName: string;
+  negotiationStatus: 'pending_partner_acceptance' | 'accepted' | 'declined' | 'revoked';
+  notes: string | null;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  acceptedAt: string | null;
+  declinedAt: string | null;
+  declineReason: string | null;
+  createdAt: string;
+}
+
+export interface PartnerNegotiatedRatesResponse {
+  summary: {
+    pendingPartnerAcceptance: number;
+    accepted: number;
+    declined: number;
+    revoked: number;
+  };
+  proposals: PartnerNegotiatedRateProposal[];
 }
 
 export interface AgencyOrganizationOption {
@@ -573,7 +624,6 @@ export function addRateCard(
   siteId: string,
   card: {
     faceId?: string;
-    agencyOrgId?: string | null;
     notes?: string | null;
     minBookingDays?: number;
     currency: string;
@@ -585,6 +635,31 @@ export function addRateCard(
   return request(
     `/sites/${siteId}/rate-cards`,
     { method: 'POST', body: JSON.stringify(card) },
+    orgId,
+  );
+}
+
+export function listPartnerNegotiatedRates(
+  orgId: string | undefined,
+): Promise<PartnerNegotiatedRatesResponse> {
+  return request('/negotiated-rates', { method: 'GET' }, orgId);
+}
+
+export function acceptNegotiatedRate(
+  orgId: string | undefined,
+  rateCardId: string,
+): Promise<RateCard> {
+  return request(`/rate-cards/${encodeURIComponent(rateCardId)}/accept`, { method: 'POST' }, orgId);
+}
+
+export function declineNegotiatedRate(
+  orgId: string | undefined,
+  rateCardId: string,
+  reason?: string,
+): Promise<RateCard> {
+  return request(
+    `/rate-cards/${encodeURIComponent(rateCardId)}/decline`,
+    { method: 'POST', body: JSON.stringify({ reason }) },
     orgId,
   );
 }

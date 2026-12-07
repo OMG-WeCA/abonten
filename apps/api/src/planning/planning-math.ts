@@ -12,7 +12,9 @@ export interface PlanningRateCard {
   siteId: string;
   faceId?: string | null;
   agencyOrgId?: string | null;
+  targetOrgIds?: string[];
   rateTier?: 'rack' | 'agency_negotiated' | string;
+  negotiationStatus?: 'accepted' | 'pending_partner_acceptance' | 'declined' | 'revoked' | string;
   notes?: string | null;
   minBookingDays?: number | null;
   currency: string;
@@ -184,39 +186,81 @@ export function faceFlightEligibility(
   return { eligible: true, reason: null };
 }
 
+function isRackRateCard(card: PlanningRateCard): boolean {
+  const hasTargets = Array.isArray(card.targetOrgIds) && card.targetOrgIds.length > 0;
+  return (!card.rateTier || card.rateTier === 'rack') && !card.agencyOrgId && !hasTargets;
+}
+
+function isAcceptedNegotiatedCard(card: PlanningRateCard): boolean {
+  if (isRackRateCard(card)) return false;
+  return !card.negotiationStatus || card.negotiationStatus === 'accepted';
+}
+
+function negotiatedCardMatchesOrgs(card: PlanningRateCard, orgIds: string[]): boolean {
+  if (orgIds.length === 0) return true;
+  if (card.agencyOrgId && orgIds.includes(card.agencyOrgId)) return true;
+  if (Array.isArray(card.targetOrgIds) && card.targetOrgIds.some((id) => orgIds.includes(id))) {
+    return true;
+  }
+  return false;
+}
+
 /** Indicative published media price, never a quote or booking guarantee.
- * Rack rate (`agencyOrgId == null`) is the default baseline. When an active
- * Agency Negotiated Rate card is present for the requesting agency, it is
- * applied on top of Rack Rate and returns exact Rack vs Negotiated savings. */
+ * Rack rate (`rateTier === 'rack'`, no target orgs) is the default baseline.
+ * When one or more partner-accepted Negotiated Rate cards match the requesting
+ * agency and/or client brand org, the best active negotiated rate is applied on
+ * top of Rack Rate and returns exact Rack vs Negotiated savings. */
 export function estimateFaceCost(
   site: PlanningSite,
   face: PlanningFace,
   window: PlanningWindow,
   requestedCurrency?: string,
   availability?: PlanningAvailability,
-  agencyOrgId?: string | null,
+  targetOrgOrIds?: string | string[] | null,
 ): FaceCostEstimate {
-  const rackCards = site.rateCards.filter((card) => !card.agencyOrgId);
-  const agencyCards = site.rateCards.filter((card) =>
-    agencyOrgId ? card.agencyOrgId === agencyOrgId : Boolean(card.agencyOrgId),
+  const targetIds = Array.isArray(targetOrgOrIds)
+    ? targetOrgOrIds.filter((id): id is string => Boolean(id))
+    : targetOrgOrIds
+      ? [targetOrgOrIds]
+      : [];
+
+  const rackCards = site.rateCards.filter(isRackRateCard);
+  const negotiatedCards = site.rateCards.filter(
+    (card) => isAcceptedNegotiatedCard(card) && negotiatedCardMatchesOrgs(card, targetIds),
   );
 
   const rackEst = estimateFaceCostSingleTier(
-    { ...site, rateCards: rackCards.length ? rackCards : site.rateCards },
+    { ...site, rateCards: rackCards.length ? rackCards : site.rateCards.filter((c) => !c.negotiationStatus || c.negotiationStatus === 'accepted') },
     face,
     window,
     requestedCurrency,
     availability,
   );
 
-  if (agencyCards.length > 0) {
-    const negEst = estimateFaceCostSingleTier(
-      { ...site, rateCards: agencyCards },
-      face,
-      window,
-      requestedCurrency,
-      availability,
-    );
+  if (negotiatedCards.length > 0) {
+    // Evaluate each matching accepted negotiated card and pick the best (lowest) rate for the buyer.
+    let bestNeg: Extract<FaceCostEstimate, { status: 'ready' }> | null = null;
+    for (const card of negotiatedCards) {
+      const candidate = estimateFaceCostSingleTier(
+        { ...site, rateCards: [card] },
+        face,
+        window,
+        requestedCurrency,
+        availability,
+      );
+      if (candidate.status === 'ready' && (!bestNeg || candidate.amount < bestNeg.amount)) {
+        bestNeg = candidate;
+      }
+    }
+    const negEst =
+      bestNeg ??
+      estimateFaceCostSingleTier(
+        { ...site, rateCards: negotiatedCards },
+        face,
+        window,
+        requestedCurrency,
+        availability,
+      );
     if (negEst.status === 'ready') {
       const rackAmount =
         rackEst.status === 'ready' && rackEst.currency === negEst.currency
@@ -228,7 +272,7 @@ export function estimateFaceCost(
         rackAmount > negEst.amount
           ? Math.round(((rackAmount - negEst.amount) / rackAmount) * 1000) / 10
           : 0;
-      const matchedCard = agencyCards.find((c) => c.id === negEst.rateCardId);
+      const matchedCard = negotiatedCards.find((c) => c.id === negEst.rateCardId);
       return {
         ...negEst,
         rateTier: 'agency_negotiated',

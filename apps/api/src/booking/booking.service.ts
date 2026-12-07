@@ -569,18 +569,32 @@ export class BookingService {
           .getMany(),
       ]);
       const siteMap = new Map(sites.map((s) => [s.id, s]));
+      const quoteTargetOrgIds = [
+        actor.organizationId,
+        ...(dto.clientOrgId ? [dto.clientOrgId] : []),
+      ];
       const ratesBySite = new Map<string, PlanningRateCard[]>();
       for (const rc of rateCards) {
         if (!rc.siteId) continue;
-        // Tenant isolation: only Rack Rates (agencyOrgId == null) or THIS agency's negotiated rates
-        if (rc.agencyOrgId && rc.agencyOrgId !== actor.organizationId) continue;
+        const isRack = (!rc.rateTier || rc.rateTier === 'rack') && !rc.agencyOrgId;
+        if (!isRack) {
+          // Only partner-accepted negotiated cards targeting this agency or campaign client brand apply
+          if (rc.negotiationStatus !== 'accepted') continue;
+          const targets = Array.isArray(rc.targetOrgIds) ? rc.targetOrgIds : [];
+          const matches =
+            (rc.agencyOrgId != null && quoteTargetOrgIds.includes(rc.agencyOrgId)) ||
+            targets.some((id) => quoteTargetOrgIds.includes(id));
+          if (!matches) continue;
+        }
         const list = ratesBySite.get(rc.siteId) ?? [];
         list.push({
           id: rc.id,
           siteId: rc.siteId,
           faceId: rc.faceId ?? null,
           agencyOrgId: rc.agencyOrgId ?? null,
+          targetOrgIds: Array.isArray(rc.targetOrgIds) ? rc.targetOrgIds : [],
           rateTier: rc.rateTier ?? (rc.agencyOrgId ? 'agency_negotiated' : 'rack'),
+          negotiationStatus: rc.negotiationStatus ?? 'accepted',
           notes: rc.notes ?? null,
           currency: rc.currency,
           rates: rc.rates,
@@ -662,7 +676,7 @@ export class BookingService {
           window,
           dto.currency,
           { status: 'available' },
-          actor.organizationId,
+          quoteTargetOrgIds,
         );
         if (direct.status === 'ready') {
           nativeAmount = direct.amount * item.spotsPerLoop;
@@ -685,7 +699,7 @@ export class BookingService {
               window,
               candidate,
               { status: 'available' },
-              actor.organizationId,
+              quoteTargetOrgIds,
             );
             if (est.status === 'ready') {
               const rawNative = est.amount * item.spotsPerLoop;

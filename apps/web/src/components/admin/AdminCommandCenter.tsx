@@ -10,6 +10,7 @@ import {
   Building2,
   CheckCircle2,
   FileSearch,
+  Handshake,
   Landmark,
   Loader2,
   MapPin,
@@ -137,6 +138,13 @@ export function AdminCommandCenter() {
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             {t('Refresh', 'Actualiser')}
           </button>
+          <Link
+            href="/admin/governance?tab=rates"
+            className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-border bg-surface px-4 text-sm font-semibold text-foreground transition hover:bg-surface-2"
+          >
+            <Handshake className="h-4 w-4 text-success" />
+            {t('Negotiated Rates', 'Tarifs négociés')}
+          </Link>
           <Link
             href="/admin/governance"
             className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-border bg-surface px-4 text-sm font-semibold text-foreground transition hover:bg-surface-2"

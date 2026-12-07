@@ -22,7 +22,9 @@ import {
   AdminBillboardsQueryDto,
   BulkModerateBillboardsDto,
   CreateAdminMarketDto,
+  CreateNegotiatedRateDto,
   ModerateBillboardStatusDto,
+  RevokeNegotiatedRateDto,
   UpdateAdminBillboardDto,
   UpdateOrganizationAiVoiceDto,
   UpdateOrganizationStatusDto,
@@ -204,5 +206,34 @@ export class PlatformControlPlaneController {
     @Body() dto: CreateAdminMarketDto,
   ) {
     return this.service.createMarket(this.actor(req), dto);
+  }
+
+  @Get('negotiated-rates')
+  @ApiOperation({
+    summary: 'List all platform negotiated rate proposals, eligible partner sites with rack rates, and targetable agencies/brands',
+  })
+  listNegotiatedRates(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.service.listNegotiatedRates(this.actor(req));
+  }
+
+  @Post('negotiated-rates')
+  @ApiOperation({
+    summary: 'Propose a negotiated rate card for a partner site targeting specific agencies and/or brands (awaits partner 1-click accept)',
+  })
+  proposeNegotiatedRate(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body() dto: CreateNegotiatedRateDto,
+  ) {
+    return this.service.proposeNegotiatedRate(this.actor(req), dto);
+  }
+
+  @Post('negotiated-rates/:rateCardId/revoke')
+  @ApiOperation({ summary: 'Revoke an active or pending negotiated rate card (audit-logged)' })
+  revokeNegotiatedRate(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('rateCardId', ParseUUIDPipe) rateCardId: string,
+    @Body() dto: RevokeNegotiatedRateDto,
+  ) {
+    return this.service.revokeNegotiatedRate(this.actor(req), rateCardId, dto);
   }
 }

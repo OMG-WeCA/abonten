@@ -42,6 +42,8 @@ export type InventoryAuditAction =
   | 'inventory.rate_card.created'
   | 'inventory.rate_card.updated'
   | 'inventory.rate_card.withdrawn'
+  | 'inventory.rate_card.negotiated_accepted'
+  | 'inventory.rate_card.negotiated_declined'
   | 'inventory.blackout.created'
   | 'inventory.blackout.removed';
 

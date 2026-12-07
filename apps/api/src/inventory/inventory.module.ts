@@ -5,6 +5,7 @@ import { InventoryImportService } from './import/import.service';
 import { ImportAdmissionGuard } from './import/import-admission';
 import { MarketsController } from './markets.controller';
 import { Module } from '@nestjs/common';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { StorageService } from '../common/storage.service';
 import { InventoryController } from './inventory.controller';
 import { InventoryService } from './inventory.service';
@@ -18,6 +19,7 @@ import { GeographicContextController } from '../enrichment/geographic-context.co
 import { GeographicContextService } from '../enrichment/geographic-context.service';
 
 @Module({
+  imports: [NotificationsModule],
   controllers: [
     InventoryImportController,
     InventoryController,

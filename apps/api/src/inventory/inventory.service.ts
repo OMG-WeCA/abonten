@@ -45,6 +45,7 @@ import { SiteMetadataEntity } from '../common/entities/site-metadata.entity';
 import { METADATA_COLUMNS, PRODUCTION_METADATA_WHERE } from '../common/metadata-filter';
 import { RateCardEntity } from '../common/entities/rate-card.entity';
 import { FaceBlackoutEntity } from '../common/entities/face-blackout.entity';
+import { NotificationsService } from '../notifications/notifications.service';
 import type { AuthenticatedUser } from '../auth/authenticated-user';
 import {
   INVENTORY_AUDIT_ENTITY,
@@ -185,6 +186,8 @@ export class InventoryService {
     private readonly storage: StorageService,
     @Optional()
     private readonly locationVerifier: LocationVerificationService = new LocationVerificationService(),
+    @Optional()
+    private readonly notifications?: NotificationsService,
   ) {}
 
   // ----------------------------------------------------------------- sites
@@ -438,10 +441,17 @@ export class InventoryService {
         : await this.listSiteMetadataForOwner(siteId);
     if (reader === 'marketplace') {
       // Match the marketplace surface's minimization: cross-org buyers do not
-      // receive the owning organization's internal id.
+      // receive the owning organization's internal id or other agencies' / unaccepted negotiated rates.
       const rest = { ...(site as Record<string, unknown>) };
       delete rest.organizationId;
       delete rest.locationVerification;
+      const visibleRateCards = rateCards.filter((card) => {
+        const isRack = (!card.rateTier || card.rateTier === 'rack') && !card.agencyOrgId;
+        if (isRack) return true;
+        if (card.negotiationStatus !== 'accepted') return false;
+        if (!orgId) return false;
+        return card.agencyOrgId === orgId || card.targetOrgIds.includes(orgId);
+      });
       return {
         ...rest,
         ...demoDisclosure(site.isDemo === true),
@@ -449,7 +459,7 @@ export class InventoryService {
         faces,
         assets,
         metadata,
-        rateCards,
+        rateCards: visibleRateCards,
       };
     }
     return {
@@ -1506,25 +1516,22 @@ export class InventoryService {
         if (!faces[0])
           throw new BadRequestException('The selected face does not belong to this site.');
       }
-      let agencyOrgId: string | null = null;
-      if (dto.agencyOrgId) {
-        const agencies = await manager.query<Array<{ id: string }>>(
-          `SELECT id::text AS id FROM organizations WHERE id = $1::uuid AND type = 'agency' AND status = 'active' LIMIT 1`,
-          [dto.agencyOrgId],
-        );
-        if (!agencies[0]) {
-          throw new BadRequestException('Selected agency organization was not found or is inactive.');
-        }
-        agencyOrgId = agencies[0].id;
-      }
       const repo = manager.getRepository(RateCardEntity);
       const card = await repo.save(
         repo.create({
           organizationId: orgId,
           siteId,
           faceId: dto.faceId,
-          agencyOrgId,
-          rateTier: agencyOrgId ? 'agency_negotiated' : 'rack',
+          agencyOrgId: null,
+          targetOrgIds: [],
+          rateTier: 'rack',
+          negotiationStatus: 'accepted',
+          proposedByUserId: null,
+          proposedByOrgId: null,
+          acceptedAt: null,
+          acceptedByUserId: null,
+          declinedAt: null,
+          declineReason: null,
           notes: dto.notes?.trim() || null,
           minBookingDays: dto.minBookingDays,
           currency: dto.currency,
@@ -1561,23 +1568,327 @@ export class InventoryService {
 
   async listRateCards(siteId: string) {
     return this.db.transaction(async (manager) => {
-      const cards = await manager.getRepository(RateCardEntity).find({ where: { siteId } });
-      const agencyIds = Array.from(
-        new Set(cards.map((c) => c.agencyOrgId).filter((v): v is string => Boolean(v))),
-      );
-      const agencyNames = new Map<string, string>();
-      if (agencyIds.length) {
-        const rows = await manager.query<Array<{ id: string; name: string }>>(
-          `SELECT id::text AS id, name FROM organizations WHERE id::text = ANY($1::text[])`,
-          [agencyIds],
-        );
-        for (const r of rows) agencyNames.set(r.id, r.name);
+      const cards = await manager.getRepository(RateCardEntity).find({
+        where: { siteId },
+        order: { createdAt: 'DESC' },
+      });
+      const orgIds = new Set<string>();
+      for (const c of cards) {
+        if (c.agencyOrgId) orgIds.add(c.agencyOrgId);
+        if (c.proposedByOrgId) orgIds.add(c.proposedByOrgId);
+        if (Array.isArray(c.targetOrgIds)) {
+          for (const id of c.targetOrgIds) if (id) orgIds.add(id);
+        }
       }
-      return cards.map((c) => ({
-        ...c,
-        agencyOrgName: c.agencyOrgId ? (agencyNames.get(c.agencyOrgId) ?? null) : null,
-      }));
+      const orgMap = new Map<string, { id: string; name: string; type: string }>();
+      if (orgIds.size) {
+        const rows = await manager.query<Array<{ id: string; name: string; type: string }>>(
+          `SELECT id::text AS id, name, type FROM organizations WHERE id::text = ANY($1::text[])`,
+          [[...orgIds]],
+        );
+        for (const r of rows) orgMap.set(r.id, r);
+      }
+      const activeRack = cards.find(
+        (c) => (!c.rateTier || c.rateTier === 'rack') && !c.agencyOrgId,
+      );
+      return cards.map((c) => {
+        const targets = Array.isArray(c.targetOrgIds) && c.targetOrgIds.length
+          ? c.targetOrgIds
+          : c.agencyOrgId
+            ? [c.agencyOrgId]
+            : [];
+        const targetOrgs = targets
+          .map((id) => orgMap.get(id))
+          .filter((o): o is { id: string; name: string; type: string } => Boolean(o));
+        const rackDay = activeRack?.rates?.perDay;
+        const cardDay = c.rates?.perDay;
+        const discountPct =
+          c.rateTier === 'agency_negotiated' &&
+          typeof rackDay === 'number' &&
+          rackDay > 0 &&
+          typeof cardDay === 'number' &&
+          cardDay < rackDay
+            ? Math.round(((rackDay - cardDay) / rackDay) * 1000) / 10
+            : null;
+        return {
+          ...c,
+          targetOrgIds: targets,
+          targetOrgs,
+          agencyOrgName:
+            targetOrgs.map((o) => o.name).join(', ') ||
+            (c.agencyOrgId ? (orgMap.get(c.agencyOrgId)?.name ?? null) : null),
+          proposedByOrgName: c.proposedByOrgId ? (orgMap.get(c.proposedByOrgId)?.name ?? null) : null,
+          rackRates: activeRack?.rates ?? null,
+          discountPct,
+        };
+      });
     });
+  }
+
+  async listPartnerNegotiatedRates(orgId: string) {
+    await this.assertMediaPartnerOrg(orgId);
+    return this.db.transaction(async (manager) => {
+      const cards = await manager.getRepository(RateCardEntity).find({
+        where: { organizationId: orgId, rateTier: 'agency_negotiated' },
+        order: { createdAt: 'DESC' },
+      });
+      if (!cards.length) {
+        return {
+          summary: { pendingPartnerAcceptance: 0, accepted: 0, declined: 0, revoked: 0 },
+          proposals: [],
+        };
+      }
+      const siteIds = [...new Set(cards.map((c) => c.siteId).filter((id): id is string => Boolean(id)))];
+      const orgIds = new Set<string>();
+      for (const c of cards) {
+        if (c.agencyOrgId) orgIds.add(c.agencyOrgId);
+        if (c.proposedByOrgId) orgIds.add(c.proposedByOrgId);
+        if (Array.isArray(c.targetOrgIds)) for (const id of c.targetOrgIds) orgIds.add(id);
+      }
+      const [sites, rackCards, orgRows] = await Promise.all([
+        siteIds.length
+          ? manager.query<
+              Array<{ id: string; name: string; code: string | null; city: string; country: string; format: string }>
+            >(
+              `SELECT id::text AS id, name, code, city, country, format FROM billboard_sites WHERE id::text = ANY($1::text[])`,
+              [siteIds],
+            )
+          : Promise.resolve([]),
+        siteIds.length
+          ? manager.getRepository(RateCardEntity).find({
+              where: { organizationId: orgId, rateTier: 'rack' },
+            })
+          : Promise.resolve([]),
+        orgIds.size
+          ? manager.query<Array<{ id: string; name: string; type: string }>>(
+              `SELECT id::text AS id, name, type FROM organizations WHERE id::text = ANY($1::text[])`,
+              [[...orgIds]],
+            )
+          : Promise.resolve([]),
+      ]);
+      const siteMap = new Map(sites.map((s) => [s.id, s]));
+      const rackBySite = new Map<string, RateCardEntity>();
+      for (const r of rackCards) {
+        if (r.siteId && !rackBySite.has(r.siteId)) rackBySite.set(r.siteId, r);
+      }
+      const orgMap = new Map(orgRows.map((o) => [o.id, o]));
+
+      const statusRank = (s: string) =>
+        s === 'pending_partner_acceptance' ? 0 : s === 'accepted' ? 1 : s === 'declined' ? 2 : 3;
+
+      const proposals = cards
+        .map((c) => {
+          const site = c.siteId ? siteMap.get(c.siteId) : undefined;
+          const rack = c.siteId ? rackBySite.get(c.siteId) : undefined;
+          const targets = Array.isArray(c.targetOrgIds) && c.targetOrgIds.length
+            ? c.targetOrgIds
+            : c.agencyOrgId
+              ? [c.agencyOrgId]
+              : [];
+          const targetOrgs = targets
+            .map((id) => orgMap.get(id))
+            .filter((o): o is { id: string; name: string; type: string } => Boolean(o));
+          const rackDay = rack?.rates?.perDay;
+          const negDay = c.rates?.perDay;
+          const discountPct =
+            typeof rackDay === 'number' && rackDay > 0 && typeof negDay === 'number' && negDay < rackDay
+              ? Math.round(((rackDay - negDay) / rackDay) * 1000) / 10
+              : null;
+          return {
+            id: c.id,
+            siteId: c.siteId ?? '',
+            siteName: site?.name ?? 'Unknown site',
+            siteCode: site?.code ?? null,
+            city: site?.city ?? '',
+            country: site?.country ?? '',
+            format: site?.format ?? '',
+            faceId: c.faceId ?? null,
+            currency: c.currency,
+            rates: c.rates,
+            rackRates: rack?.rates ?? null,
+            discountPct,
+            targetOrgIds: targets,
+            targetOrgs,
+            proposedByOrgName: c.proposedByOrgId ? (orgMap.get(c.proposedByOrgId)?.name ?? 'OMG WeCA') : 'OMG WeCA',
+            negotiationStatus: c.negotiationStatus,
+            notes: c.notes ?? null,
+            effectiveFrom: c.effectiveFrom.toISOString(),
+            effectiveTo: c.effectiveTo ? c.effectiveTo.toISOString() : null,
+            acceptedAt: c.acceptedAt ? c.acceptedAt.toISOString() : null,
+            declinedAt: c.declinedAt ? c.declinedAt.toISOString() : null,
+            declineReason: c.declineReason ?? null,
+            createdAt: c.createdAt.toISOString(),
+          };
+        })
+        .sort((a, b) => statusRank(a.negotiationStatus) - statusRank(b.negotiationStatus));
+
+      return {
+        summary: {
+          pendingPartnerAcceptance: proposals.filter((p) => p.negotiationStatus === 'pending_partner_acceptance').length,
+          accepted: proposals.filter((p) => p.negotiationStatus === 'accepted').length,
+          declined: proposals.filter((p) => p.negotiationStatus === 'declined').length,
+          revoked: proposals.filter((p) => p.negotiationStatus === 'revoked').length,
+        },
+        proposals,
+      };
+    });
+  }
+
+  async acceptNegotiatedRate(user: AuthenticatedUser, orgId: string, rateCardId: string) {
+    await this.assertMediaPartnerOrg(orgId);
+    const result = await this.db.transaction(async (manager) => {
+      const repo = manager.getRepository(RateCardEntity);
+      const rc = await repo.findOne({ where: { id: rateCardId } });
+      if (!rc) throw new NotFoundException('Negotiated rate proposal not found.');
+      if (rc.organizationId !== orgId) {
+        throw new ForbiddenException('You can only accept negotiated rates for your own sites.');
+      }
+      if (rc.rateTier !== 'agency_negotiated') {
+        throw new BadRequestException('Only negotiated rate proposals require partner acceptance.');
+      }
+      if (rc.negotiationStatus !== 'pending_partner_acceptance') {
+        throw new BadRequestException(
+          `This negotiated rate is already ${rc.negotiationStatus.replace(/_/g, ' ')}.`,
+        );
+      }
+      const before = rateCardAuditSnapshot(rc);
+      rc.negotiationStatus = 'accepted';
+      rc.acceptedAt = new Date();
+      rc.acceptedByUserId = user.userId;
+      rc.declinedAt = null;
+      rc.declineReason = null;
+      const saved = await repo.save(rc);
+      await writeInventoryAudit(manager, actorOf(user, orgId), {
+        action: 'inventory.rate_card.negotiated_accepted',
+        entityType: INVENTORY_AUDIT_ENTITY.rateCard,
+        entityId: saved.id,
+        before,
+        after: {
+          ...rateCardAuditSnapshot(saved),
+          negotiationStatus: saved.negotiationStatus,
+          acceptedAt: saved.acceptedAt?.toISOString() ?? null,
+        },
+      });
+      const siteRows = rc.siteId
+        ? await manager.query<Array<{ name: string }>>(
+            `SELECT name FROM billboard_sites WHERE id = $1::uuid LIMIT 1`,
+            [rc.siteId],
+          )
+        : [];
+      const orgRows = await manager.query<Array<{ name: string }>>(
+        `SELECT name FROM organizations WHERE id = $1::uuid LIMIT 1`,
+        [orgId],
+      );
+      return {
+        saved,
+        siteName: siteRows[0]?.name ?? 'Billboard site',
+        partnerName: orgRows[0]?.name ?? 'Media Partner',
+      };
+    });
+
+    if (this.notifications && result.saved.proposedByOrgId) {
+      await this.notifications
+        .dispatchToOrganization({
+          organizationId: result.saved.proposedByOrgId,
+          category: 'booking',
+          eventType: 'negotiated_rate_accepted',
+          severity: 'success',
+          title: {
+            en: `Negotiated rate accepted · ${result.siteName}`,
+            fr: `Tarif négocié accepté · ${result.siteName}`,
+          },
+          body: {
+            en: `${result.partnerName} accepted the negotiated rate for ${result.siteName} (${result.saved.currency} ${result.saved.rates.perDay ?? ''}/day). It is now live in planning and quoting.`,
+            fr: `${result.partnerName} a accepté le tarif négocié pour ${result.siteName} (${result.saved.currency} ${result.saved.rates.perDay ?? ''}/jour). Il est maintenant actif dans la planification et les devis.`,
+          },
+          deepLink: '/admin/governance?tab=rates',
+          entityType: 'rate_card',
+          entityId: result.saved.id,
+        })
+        .catch(() => undefined);
+    }
+
+    return result.saved;
+  }
+
+  async declineNegotiatedRate(
+    user: AuthenticatedUser,
+    orgId: string,
+    rateCardId: string,
+    reason?: string,
+  ) {
+    await this.assertMediaPartnerOrg(orgId);
+    const result = await this.db.transaction(async (manager) => {
+      const repo = manager.getRepository(RateCardEntity);
+      const rc = await repo.findOne({ where: { id: rateCardId } });
+      if (!rc) throw new NotFoundException('Negotiated rate proposal not found.');
+      if (rc.organizationId !== orgId) {
+        throw new ForbiddenException('You can only decline negotiated rates for your own sites.');
+      }
+      if (rc.rateTier !== 'agency_negotiated') {
+        throw new BadRequestException('Only negotiated rate proposals can be declined.');
+      }
+      if (rc.negotiationStatus !== 'pending_partner_acceptance') {
+        throw new BadRequestException(
+          `This negotiated rate is already ${rc.negotiationStatus.replace(/_/g, ' ')}.`,
+        );
+      }
+      const before = rateCardAuditSnapshot(rc);
+      rc.negotiationStatus = 'declined';
+      rc.declinedAt = new Date();
+      rc.declineReason = reason?.trim() || null;
+      const saved = await repo.save(rc);
+      await writeInventoryAudit(manager, actorOf(user, orgId), {
+        action: 'inventory.rate_card.negotiated_declined',
+        entityType: INVENTORY_AUDIT_ENTITY.rateCard,
+        entityId: saved.id,
+        before,
+        after: {
+          ...rateCardAuditSnapshot(saved),
+          negotiationStatus: saved.negotiationStatus,
+          declineReason: saved.declineReason,
+        },
+      });
+      const siteRows = rc.siteId
+        ? await manager.query<Array<{ name: string }>>(
+            `SELECT name FROM billboard_sites WHERE id = $1::uuid LIMIT 1`,
+            [rc.siteId],
+          )
+        : [];
+      const orgRows = await manager.query<Array<{ name: string }>>(
+        `SELECT name FROM organizations WHERE id = $1::uuid LIMIT 1`,
+        [orgId],
+      );
+      return {
+        saved,
+        siteName: siteRows[0]?.name ?? 'Billboard site',
+        partnerName: orgRows[0]?.name ?? 'Media Partner',
+      };
+    });
+
+    if (this.notifications && result.saved.proposedByOrgId) {
+      await this.notifications
+        .dispatchToOrganization({
+          organizationId: result.saved.proposedByOrgId,
+          category: 'booking',
+          eventType: 'negotiated_rate_declined',
+          severity: 'warning',
+          title: {
+            en: `Negotiated rate declined · ${result.siteName}`,
+            fr: `Tarif négocié refusé · ${result.siteName}`,
+          },
+          body: {
+            en: `${result.partnerName} declined the negotiated rate proposal for ${result.siteName}${result.saved.declineReason ? `: "${result.saved.declineReason}"` : '.'}`,
+            fr: `${result.partnerName} a refusé la proposition de tarif négocié pour ${result.siteName}${result.saved.declineReason ? ` : « ${result.saved.declineReason} »` : '.'}`,
+          },
+          deepLink: '/admin/governance?tab=rates',
+          entityType: 'rate_card',
+          entityId: result.saved.id,
+        })
+        .catch(() => undefined);
+    }
+
+    return result.saved;
   }
 
   async updateRateCard(

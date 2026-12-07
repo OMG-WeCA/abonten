@@ -154,6 +154,8 @@ export function publicationProblems(
       !rates.some(
         (rate) =>
           !(rate as { agencyOrgId?: string | null }).agencyOrgId &&
+          (!(rate as { rateTier?: string }).rateTier ||
+            (rate as { rateTier?: string }).rateTier === 'rack') &&
           (!rate.faceId || rate.faceId === face.id) &&
           currentRate(rate, today),
       )
@@ -184,7 +186,7 @@ export function listingEligibilitySql(alias = 's'): string {
     `(${s}format <> 'digital_led' OR (f.pixel_width IS NOT NULL AND f.pixel_height IS NOT NULL AND f.spot_length_seconds IS NOT NULL AND f.loop_length_seconds IS NOT NULL AND f.spots_per_loop IS NOT NULL))`,
   ].join(' AND ');
   const face = `btrim(f.face_label) <> '' AND ${dimensions('f.')} AND ${digital}`;
-  const rate = `EXISTS (SELECT 1 FROM rate_cards r WHERE r.site_id = ${s}id::text AND (r.face_id IS NULL OR r.face_id = f.id::text) AND r.agency_org_id IS NULL AND r.currency IN (${currencies}) AND (r.effective_from AT TIME ZONE 'UTC')::date <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AND (r.effective_to IS NULL OR (r.effective_to AT TIME ZONE 'UTC')::date >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) AND ((r.rates->>'perDay')::numeric > 0 OR (r.rates->>'perWeek')::numeric > 0 OR (r.rates->>'perMonth')::numeric > 0))`;
+  const rate = `EXISTS (SELECT 1 FROM rate_cards r WHERE r.site_id = ${s}id::text AND (r.face_id IS NULL OR r.face_id = f.id::text) AND r.agency_org_id IS NULL AND r.rate_tier = 'rack' AND r.currency IN (${currencies}) AND (r.effective_from AT TIME ZONE 'UTC')::date <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AND (r.effective_to IS NULL OR (r.effective_to AT TIME ZONE 'UTC')::date >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) AND ((r.rates->>'perDay')::numeric > 0 OR (r.rates->>'perWeek')::numeric > 0 OR (r.rates->>'perMonth')::numeric > 0))`;
   return `(${s}research_agency_id IS NOT NULL OR (btrim(${s}name) <> '' AND btrim(${s}city) <> '' AND btrim(${s}country) <> '' AND ${s}latitude BETWEEN -90 AND 90 AND ${s}longitude BETWEEN -180 AND 180 AND ${s}format IN (${formats}) AND ${dimensions(s)} AND (${s}permit_expires_at IS NULL OR (${s}permit_expires_at AT TIME ZONE 'UTC')::date >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) AND (${s}demo_agency_id IS NOT NULL OR ${siteMediaEligibilitySql(s)}) AND EXISTS (SELECT 1 FROM site_faces f WHERE f.site_id = ${s}id::text AND f.bookable) AND NOT EXISTS (SELECT 1 FROM site_faces f WHERE f.site_id = ${s}id::text AND f.bookable AND ((${face}) IS NOT TRUE OR NOT (${rate})))))`;
 }
 export function effectiveStatusSql(alias = 's'): string {

@@ -63,6 +63,8 @@ export class MarketplaceService {
     const params: unknown[] = [];
     const hasWindow = Boolean(q.startDate && q.endDate);
     if (hasWindow) params.push(q.startDate, q.endDate);
+    params.push(orgId ?? null);
+    const orgParam = `$${params.length}`;
     const periodStart = hasWindow ? '$1::date' : UTC_TODAY_SQL;
     const periodEnd = hasWindow ? "($2::date - INTERVAL '1 day')" : UTC_TODAY_SQL;
     const bookableFace =
@@ -78,17 +80,23 @@ export class MarketplaceService {
     const validPrice = (alias: string) =>
       `((${alias}.rates->>'perDay')::numeric > 0 OR (${alias}.rates->>'perWeek')::numeric > 0 ` +
       `OR (${alias}.rates->>'perMonth')::numeric > 0)`;
-    const rateScope = (start: string, end: string) =>
-      `r.site_id = s.id::text AND (r.face_id = f.id::text OR (r.face_id IS NULL AND NOT EXISTS (` +
+    const rackRateOnly = (alias: string) =>
+      `(${alias}.rate_tier = 'rack' AND ${alias}.agency_org_id IS NULL)`;
+    const visibleRateForOrg = (alias: string) =>
+      `(${rackRateOnly(alias)} OR (${alias}.negotiation_status = 'accepted' AND ${orgParam}::text IS NOT NULL ` +
+      `AND (${alias}.agency_org_id = ${orgParam}::text OR ${alias}.target_org_ids ? ${orgParam}::text)))`;
+    const rateScope = (start: string, end: string, scopeFilter: (alias: string) => string) =>
+      `r.site_id = s.id::text AND ${scopeFilter('r')} AND (r.face_id = f.id::text OR (r.face_id IS NULL AND NOT EXISTS (` +
       `SELECT 1 FROM rate_cards specific WHERE specific.site_id = s.id::text AND specific.face_id = f.id::text ` +
+      `AND ${scopeFilter('specific')} ` +
       `AND (specific.effective_from AT TIME ZONE 'UTC')::date <= ${end} ` +
       `AND (specific.effective_to IS NULL OR (specific.effective_to AT TIME ZONE 'UTC')::date >= ${start}) ` +
       `AND ${validPrice('specific')})))`;
     const currentRateForFace =
-      `${rateScope(UTC_TODAY_SQL, UTC_TODAY_SQL)} AND (r.effective_from AT TIME ZONE 'UTC')::date <= ${UTC_TODAY_SQL} ` +
+      `${rateScope(UTC_TODAY_SQL, UTC_TODAY_SQL, rackRateOnly)} AND (r.effective_from AT TIME ZONE 'UTC')::date <= ${UTC_TODAY_SQL} ` +
       `AND (r.effective_to IS NULL OR (r.effective_to AT TIME ZONE 'UTC')::date >= ${UTC_TODAY_SQL}) AND ${validPrice('r')}`;
     const rateForFace =
-      `${rateScope(periodStart, periodEnd)} ` +
+      `${rateScope(periodStart, periodEnd, visibleRateForOrg)} ` +
       `AND (r.effective_from AT TIME ZONE 'UTC')::date <= ${periodStart} ` +
       `AND (r.effective_to IS NULL OR (r.effective_to AT TIME ZONE 'UTC')::date >= ${periodEnd}) ` +
       (hasWindow
@@ -129,8 +137,7 @@ export class MarketplaceService {
       where.push(clause.replace(/\?/g, () => `$${n++}`));
     };
 
-    params.push(orgId ?? null);
-    where.push(demoVisibilitySql('s', `$${params.length}`));
+    where.push(demoVisibilitySql('s', orgParam));
 
     if (q.catalog === 'partner') {
       where.push('s.demo_agency_id IS NULL AND s.research_agency_id IS NULL');
@@ -371,10 +378,17 @@ export class MarketplaceService {
       load(RateCardEntity, (r) => r.find({ where: { siteId } })),
     ]);
     checkDetailCancelled(signal);
-    const rackRateCards = allRateCards.filter((card) => !card.agencyOrgId);
-    const rateCards = allRateCards.filter(
-      (card) => !card.agencyOrgId || (orgId != null && card.agencyOrgId === orgId),
+    const rackRateCards = allRateCards.filter(
+      (card) => (!card.rateTier || card.rateTier === 'rack') && !card.agencyOrgId,
     );
+    const rateCards = allRateCards.filter((card) => {
+      const isRack = (!card.rateTier || card.rateTier === 'rack') && !card.agencyOrgId;
+      if (isRack) return true;
+      if (card.negotiationStatus !== 'accepted') return false;
+      if (!orgId) return false;
+      const targets = Array.isArray(card.targetOrgIds) ? card.targetOrgIds : [];
+      return card.agencyOrgId === orgId || targets.includes(orgId);
+    });
     const problems = publicationProblems(site, faces, rackRateCards, assets);
     if (problems.length) throw new NotFoundException('Site is not ready for the marketplace');
     return {

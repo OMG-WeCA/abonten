@@ -10,6 +10,7 @@ import {
   Download,
   FileSearch,
   Globe2,
+  Handshake,
   Loader2,
   Mic,
   MicOff,
@@ -24,6 +25,7 @@ import type {
   PlatformAuditLogItem,
   PlatformAuditLogListResponse,
   PlatformMarketsAndFxResponse,
+  PlatformNegotiatedRatesResponse,
   PlatformOrganizationItem,
 } from '@abonten/contracts/platform-admin';
 import {
@@ -32,11 +34,13 @@ import {
   getPlatformAiUsage,
   getPlatformMarketsAndFx,
   listPlatformAuditLogs,
+  listPlatformNegotiatedRates,
   listPlatformOrganizations,
   updatePlatformOrganizationAiVoice,
   updatePlatformOrganizationStatus,
 } from '../../lib/platform-admin-api';
 import { useLocale } from '../LocaleProvider';
+import { NegotiatedRatesAdminPanel } from './NegotiatedRatesAdminPanel';
 
 function orgTypeLabel(type: string, fr: boolean): string {
   if (type === 'media_partner') return fr ? 'Régie' : 'Media Partner';
@@ -53,17 +57,22 @@ export function PlatformGovernanceHub() {
   const t = (en: string, french: string) => (fr ? french : en);
 
   const initialTab = searchParams.get('tab');
-  const [tab, setTab] = useState<'orgs' | 'ai' | 'audit' | 'markets'>(
-    initialTab === 'audit'
-      ? 'audit'
-      : initialTab === 'markets'
-        ? 'markets'
-        : initialTab === 'ai'
-          ? 'ai'
-          : 'orgs',
+  const [tab, setTab] = useState<'orgs' | 'rates' | 'ai' | 'audit' | 'markets'>(
+    initialTab === 'rates'
+      ? 'rates'
+      : initialTab === 'audit'
+        ? 'audit'
+        : initialTab === 'markets'
+          ? 'markets'
+          : initialTab === 'ai'
+            ? 'ai'
+            : 'orgs',
   );
 
   const [orgs, setOrgs] = useState<PlatformOrganizationItem[]>([]);
+  const [negotiatedRates, setNegotiatedRates] = useState<PlatformNegotiatedRatesResponse | null>(
+    null,
+  );
   const [aiUsage, setAiUsage] = useState<PlatformAiUsageSummaryResponse | null>(null);
   const [aiWindowDays, setAiWindowDays] = useState<7 | 30 | 90>(30);
   const [voiceDrafts, setVoiceDrafts] = useState<
@@ -91,8 +100,9 @@ export function PlatformGovernanceHub() {
     setLoading(true);
     setError('');
     try {
-      const [orgsRes, aiRes, auditRes, marketsRes] = await Promise.all([
+      const [orgsRes, ratesRes, aiRes, auditRes, marketsRes] = await Promise.all([
         listPlatformOrganizations(),
+        listPlatformNegotiatedRates(),
         getPlatformAiUsage(aiWindowDays),
         listPlatformAuditLogs({
           search: auditSearch,
@@ -103,6 +113,7 @@ export function PlatformGovernanceHub() {
         getPlatformMarketsAndFx(),
       ]);
       setOrgs(orgsRes);
+      setNegotiatedRates(ratesRes);
       setVoiceDrafts(
         Object.fromEntries(
           orgsRes.map((o) => [
@@ -296,6 +307,14 @@ export function PlatformGovernanceHub() {
               label: t(`Organizations (${orgs.length})`, `Organisations (${orgs.length})`),
             },
             {
+              id: 'rates' as const,
+              icon: Handshake,
+              label: t(
+                `Negotiated Rates (${negotiatedRates?.summary.total ?? 0})`,
+                `Tarifs négociés (${negotiatedRates?.summary.total ?? 0})`,
+              ),
+            },
+            {
               id: 'ai' as const,
               icon: Coins,
               label: t(
@@ -369,6 +388,16 @@ export function PlatformGovernanceHub() {
             <X className="h-4 w-4" />
           </button>
         </div>
+      )}
+
+      {/* TAB: NEGOTIATED RATES */}
+      {tab === 'rates' && (
+        <NegotiatedRatesAdminPanel
+          data={negotiatedRates}
+          onChanged={loadAll}
+          onError={setError}
+          onToast={setToast}
+        />
       )}
 
       {/* TAB 1: ORGANIZATIONS + LIVE FX PREVIEW + AUDIT DIFF SIDEBAR */}

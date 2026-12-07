@@ -14,11 +14,13 @@ import {
   CheckCircle2,
   Clock3,
   Banknote,
+  Handshake,
   Loader2,
   MapPin,
   Pencil,
   PlusCircle,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useUnsavedNavigation, confirmUnsavedNavigation } from '../../../lib/unsaved-navigation';
@@ -63,13 +65,14 @@ import {
   prettyIllumination,
 } from '../../../components/sites/sites-ui';
 import {
+  acceptNegotiatedRate,
   addFace,
   addRateCard,
   assetDisplay,
+  declineNegotiatedRate,
   deleteAsset,
   endRateCard,
   getSite,
-  listAgencyOrganizations,
   listMarkets,
   removeFace,
   submitSite,
@@ -79,7 +82,6 @@ import {
   uploadSiteVideo,
   uploadBoardVideo,
   withdrawFutureRateCard,
-  type AgencyOrganizationOption,
   type Market,
   type RateCard,
   type SeasonalRule,
@@ -2184,21 +2186,13 @@ function RatesSection({
   run: (key: string, action: () => Promise<void>) => Promise<void>;
 }) {
   const [adding, setAdding] = useState(false);
-  const [agencies, setAgencies] = useState<AgencyOrganizationOption[]>([]);
   useEffect(() => {
     onUnsavedChange('rates', adding);
     return () => onUnsavedChange('rates', false);
   }, [adding, onUnsavedChange]);
-  useEffect(() => {
-    if (!editable || !orgId) return;
-    void listAgencyOrganizations(orgId)
-      .then(setAgencies)
-      .catch(() => setAgencies([]));
-  }, [editable, orgId]);
   const [form, setForm] = useState({
     currency: (findMarket(site.country)?.currency ?? 'NGN') as string,
     faceId: '',
-    agencyOrgId: '',
     notes: '',
     minBookingDays: '1',
     perDay: '',
@@ -2257,7 +2251,6 @@ function RatesSection({
     void run('rate', async () => {
       await addRateCard(orgId, site.id, {
         ...(form.faceId ? { faceId: form.faceId } : {}),
-        ...(form.agencyOrgId ? { agencyOrgId: form.agencyOrgId } : { agencyOrgId: null }),
         ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
         minBookingDays,
         currency: form.currency,
@@ -2265,7 +2258,7 @@ function RatesSection({
         effectiveFrom: form.effectiveFrom,
         ...(seasonal.length > 0 ? { seasonalRules: { rules: seasonal } } : {}),
       });
-      setForm({ ...form, agencyOrgId: '', notes: '', perDay: '', perWeek: '', perMonth: '' });
+      setForm({ ...form, notes: '', perDay: '', perWeek: '', perMonth: '' });
       setSeasonal([]);
       setRateErrors({});
       setAdding(false);
@@ -2275,6 +2268,14 @@ function RatesSection({
 
   const money = (amount: number | undefined, currency: string) =>
     amount == null ? undefined : formatMoney(amount, currency, locale);
+
+  const pendingProposals = site.rateCards.filter(
+    (c) => c.rateTier === 'agency_negotiated' && c.negotiationStatus === 'pending_partner_acceptance',
+  );
+  const nonPendingCards = site.rateCards.filter(
+    (c) =>
+      !(c.rateTier === 'agency_negotiated' && c.negotiationStatus === 'pending_partner_acceptance'),
+  );
 
   return (
     <SectionCard
@@ -2287,118 +2288,288 @@ function RatesSection({
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-bold transition hover:bg-surface-2"
           >
             <PlusCircle className="h-3.5 w-3.5 text-primary" />
-            {copy.detail.addRate}
+            {locale === 'fr' ? 'Ajouter tarif public (Rack)' : 'Add Rack Rate'}
           </button>
         ) : undefined
       }
     >
-      {site.rateCards.length === 0 && <p className="text-sm text-muted">{copy.detail.noRates}</p>}
-      {site.rateCards.length > 0 && (
-        <ul className="space-y-2">
-          {site.rateCards.map((card: RateCard) => (
-            <li key={card.id} className="rounded-lg border border-border bg-surface-2 px-3 py-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <p className="flex flex-wrap items-center gap-2 text-sm font-bold">
-                  <Banknote className="h-4 w-4 text-primary" />
-                  <span>{card.currency}</span>
-                  {card.agencyOrgId ? (
-                    <span className="rounded-full border border-success/40 bg-success/15 px-2 py-0.5 text-[11px] font-bold text-success">
-                      {locale === 'fr' ? 'Tarif négocié agence' : 'Agency Negotiated'}
-                      {card.agencyOrgName
-                        ? ` · ${card.agencyOrgName}`
-                        : agencies.find((a) => a.id === card.agencyOrgId)?.name
-                          ? ` · ${agencies.find((a) => a.id === card.agencyOrgId)?.name}`
-                          : ''}
-                    </span>
-                  ) : (
-                    <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-muted">
-                      {locale === 'fr' ? 'Tarif public (Rack)' : 'Rack Rate (Default)'}
+      {pendingProposals.length > 0 && (
+        <div className="mb-4 space-y-2.5 rounded-xl border border-warning/40 bg-warning/10 p-3.5">
+          <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-warning">
+            <Handshake className="h-4 w-4" />
+            {locale === 'fr'
+              ? `Propositions de tarifs négociés à accepter (${pendingProposals.length})`
+              : `Negotiated Rate Proposals Awaiting Your Acceptance (${pendingProposals.length})`}
+          </div>
+          {pendingProposals.map((proposal) => (
+            <div
+              key={proposal.id}
+              className="flex flex-col gap-3 rounded-lg border border-border bg-surface-2 p-3.5"
+            >
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-foreground">
+                    {locale === 'fr' ? 'Proposé par' : 'Proposed by'}{' '}
+                    {proposal.proposedByOrgName ?? 'OMG WeCA'}
+                  </span>
+                  {proposal.discountPct != null && (
+                    <span className="rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-bold text-success">
+                      -{proposal.discountPct}% {locale === 'fr' ? 'sur tarif public' : 'off Rack'}
                     </span>
                   )}
-                </p>
-                {editable &&
-                card.effectiveFrom.slice(0, 10) > new Date().toISOString().slice(0, 10) ? (
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-muted">
+                    {locale === 'fr' ? 'S’applique à :' : 'Applies to:'}
+                  </span>
+                  {(proposal.targetOrgs ?? []).map((org) => (
+                    <span
+                      key={org.id}
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        org.type === 'agency'
+                          ? 'border border-info/30 bg-info/10 text-info'
+                          : 'border border-success/30 bg-success/10 text-success'
+                      }`}
+                    >
+                      {org.name} ({org.type === 'agency' ? (locale === 'fr' ? 'Agence' : 'Agency') : (locale === 'fr' ? 'Marque' : 'Brand')})
+                    </span>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-baseline gap-3 text-xs">
+                  {proposal.rackRates?.perDay != null && (
+                    <span className="text-muted line-through">
+                      {locale === 'fr' ? 'Votre tarif public' : 'Your Rack'}:{' '}
+                      {money(proposal.rackRates.perDay, proposal.currency)}/d
+                    </span>
+                  )}
+                  <span className="font-extrabold text-foreground">
+                    {locale === 'fr' ? 'Tarif négocié proposé' : 'Proposed Negotiated'}:{' '}
+                    {money(proposal.rates.perDay, proposal.currency)}/d
+                    {proposal.rates.perWeek != null
+                      ? ` · ${money(proposal.rates.perWeek, proposal.currency)}/wk`
+                      : ''}
+                    {proposal.rates.perMonth != null
+                      ? ` · ${money(proposal.rates.perMonth, proposal.currency)}/mo`
+                      : ''}
+                  </span>
+                </div>
+                {proposal.notes && <p className="text-xs text-muted">{proposal.notes}</p>}
+              </div>
+              {editable && orgId && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={busy === `rate-withdraw-${card.id}`}
+                    disabled={busy === `rate-accept-${proposal.id}`}
                     onClick={() => {
-                      if (
-                        !window.confirm(withLabel(copy.detail.rateWithdrawConfirm, card.currency))
-                      )
-                        return;
-                      void run(`rate-withdraw-${card.id}`, async () => {
-                        await withdrawFutureRateCard(orgId, card.id);
+                      void run(`rate-accept-${proposal.id}`, async () => {
+                        await acceptNegotiatedRate(orgId, proposal.id);
                         await reload();
                       });
                     }}
-                    className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-bold text-muted transition hover:text-foreground disabled:opacity-60"
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-success px-3.5 text-xs font-extrabold text-background transition hover:opacity-90 disabled:opacity-60"
                   >
-                    <Ban className="h-3 w-3" />
-                    {copy.detail.rateWithdraw}
+                    {busy === `rate-accept-${proposal.id}` ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    {locale === 'fr' ? 'Accepter en un clic' : 'Accept Negotiated Rate'}
                   </button>
-                ) : (
-                  editable &&
-                  !card.effectiveTo && (
-                    <button
-                      type="button"
-                      disabled={busy === `rate-end-${card.id}`}
-                      onClick={() => {
-                        if (!window.confirm(withLabel(copy.detail.rateEndConfirm, card.currency)))
-                          return;
-                        void run(`rate-end-${card.id}`, async () => {
-                          await endRateCard(orgId, card.id, new Date().toISOString().slice(0, 10));
-                          await reload();
-                        });
-                      }}
-                      className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-bold text-muted transition hover:text-foreground disabled:opacity-60"
-                    >
-                      <Ban className="h-3 w-3" />
-                      {copy.detail.rateEnd}
-                    </button>
-                  )
-                )}
-              </div>
-              <p className="mt-1 text-xs font-semibold text-muted">
-                {card.faceId
-                  ? `${copy.detail.rateScope}: ${site.faces.find((face) => face.id === card.faceId)?.faceLabel ?? '—'}`
-                  : copy.detail.rateAllFaces}
-                {card.minBookingDays
-                  ? ` · ${copy.detail.minBookingDays}: ${displayNumber(card.minBookingDays, locale)}`
-                  : ''}
-              </p>
-              <p className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-muted">
-                {card.rates.perDay != null && (
-                  <span>
-                    {copy.detail.perDay}: {money(card.rates.perDay, card.currency)}
-                  </span>
-                )}
-                {card.rates.perWeek != null && (
-                  <span>
-                    {copy.detail.perWeek}: {money(card.rates.perWeek, card.currency)}
-                  </span>
-                )}
-                {card.rates.perMonth != null && (
-                  <span>
-                    {copy.detail.perMonth}: {money(card.rates.perMonth, card.currency)}
-                  </span>
-                )}
-              </p>
-              {card.seasonalRules && (
-                <p className="mt-1 text-xs text-muted">
-                  {copy.detail.seasonalHeading}:{' '}
-                  {(card.seasonalRules as { rules?: SeasonalRule[] }).rules
-                    ?.map((rule) => `${rule.label} ×${displayNumber(rule.multiplier, locale)}`)
-                    .join(', ') || '—'}
-                </p>
+                  <button
+                    type="button"
+                    disabled={busy === `rate-decline-${proposal.id}`}
+                    onClick={() => {
+                      const reason = window.prompt(
+                        locale === 'fr'
+                          ? 'Motif du refus (optionnel) :'
+                          : 'Optional reason for declining:',
+                      );
+                      if (reason === null) return;
+                      void run(`rate-decline-${proposal.id}`, async () => {
+                        await declineNegotiatedRate(orgId, proposal.id, reason || undefined);
+                        await reload();
+                      });
+                    }}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-error/30 bg-error/10 px-3 text-xs font-bold text-error transition hover:bg-error/20 disabled:opacity-60"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    {locale === 'fr' ? 'Refuser' : 'Decline'}
+                  </button>
+                </div>
               )}
-              <p className="mt-1 text-xs text-muted">
-                {copy.detail.effectiveFrom} {displayDateOnly(card.effectiveFrom, locale)}
-                {card.effectiveTo
-                  ? ` · ${copy.detail.effectiveTo} ${displayDateOnly(card.effectiveTo, locale)}`
-                  : ''}
-              </p>
-            </li>
+            </div>
           ))}
+        </div>
+      )}
+
+      {site.rateCards.length === 0 && <p className="text-sm text-muted">{copy.detail.noRates}</p>}
+      {nonPendingCards.length > 0 && (
+        <ul className="space-y-2">
+          {nonPendingCards.map((card: RateCard) => {
+            const isNegotiated = card.rateTier === 'agency_negotiated' || Boolean(card.agencyOrgId);
+            const negStatus = card.negotiationStatus ?? 'accepted';
+            return (
+              <li key={card.id} className="rounded-lg border border-border bg-surface-2 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-bold">
+                    <Banknote className="h-4 w-4 text-primary" />
+                    <span>{card.currency}</span>
+                    {isNegotiated ? (
+                      <>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${
+                            negStatus === 'accepted'
+                              ? 'border-success/40 bg-success/15 text-success'
+                              : negStatus === 'declined'
+                                ? 'border-error/40 bg-error/15 text-error'
+                                : 'border-border bg-surface text-muted'
+                          }`}
+                        >
+                          {negStatus === 'accepted'
+                            ? locale === 'fr'
+                              ? 'Tarif négocié · Accepté'
+                              : 'Negotiated · Accepted'
+                            : negStatus === 'declined'
+                              ? locale === 'fr'
+                                ? 'Tarif négocié · Refusé'
+                                : 'Negotiated · Declined'
+                              : locale === 'fr'
+                                ? 'Tarif négocié · Révoqué'
+                                : 'Negotiated · Revoked'}
+                        </span>
+                        {card.discountPct != null && (
+                          <span className="rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-bold text-success">
+                            -{card.discountPct}%
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-semibold text-muted">
+                        {locale === 'fr' ? 'Tarif public (Rack)' : 'Rack Rate (Default)'}
+                      </span>
+                    )}
+                  </p>
+                  {!isNegotiated &&
+                    (editable &&
+                    card.effectiveFrom.slice(0, 10) > new Date().toISOString().slice(0, 10) ? (
+                      <button
+                        type="button"
+                        disabled={busy === `rate-withdraw-${card.id}`}
+                        onClick={() => {
+                          if (
+                            !window.confirm(
+                              withLabel(copy.detail.rateWithdrawConfirm, card.currency),
+                            )
+                          )
+                            return;
+                          void run(`rate-withdraw-${card.id}`, async () => {
+                            await withdrawFutureRateCard(orgId, card.id);
+                            await reload();
+                          });
+                        }}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-bold text-muted transition hover:text-foreground disabled:opacity-60"
+                      >
+                        <Ban className="h-3 w-3" />
+                        {copy.detail.rateWithdraw}
+                      </button>
+                    ) : (
+                      editable &&
+                      !card.effectiveTo && (
+                        <button
+                          type="button"
+                          disabled={busy === `rate-end-${card.id}`}
+                          onClick={() => {
+                            if (
+                              !window.confirm(withLabel(copy.detail.rateEndConfirm, card.currency))
+                            )
+                              return;
+                            void run(`rate-end-${card.id}`, async () => {
+                              await endRateCard(
+                                orgId,
+                                card.id,
+                                new Date().toISOString().slice(0, 10),
+                              );
+                              await reload();
+                            });
+                          }}
+                          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-bold text-muted transition hover:text-foreground disabled:opacity-60"
+                        >
+                          <Ban className="h-3 w-3" />
+                          {copy.detail.rateEnd}
+                        </button>
+                      )
+                    ))}
+                </div>
+                {isNegotiated && (card.targetOrgs?.length ?? 0) > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-muted">
+                      {locale === 'fr' ? 'S’applique à :' : 'Applies to:'}
+                    </span>
+                    {card.targetOrgs!.map((org) => (
+                      <span
+                        key={org.id}
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          org.type === 'agency'
+                            ? 'border border-info/30 bg-info/10 text-info'
+                            : 'border border-success/30 bg-success/10 text-success'
+                        }`}
+                      >
+                        {org.name} (
+                        {org.type === 'agency'
+                          ? locale === 'fr'
+                            ? 'Agence'
+                            : 'Agency'
+                          : locale === 'fr'
+                            ? 'Marque'
+                            : 'Brand'}
+                        )
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <p className="mt-1 text-xs font-semibold text-muted">
+                  {card.faceId
+                    ? `${copy.detail.rateScope}: ${site.faces.find((face) => face.id === card.faceId)?.faceLabel ?? '—'}`
+                    : copy.detail.rateAllFaces}
+                  {card.minBookingDays
+                    ? ` · ${copy.detail.minBookingDays}: ${displayNumber(card.minBookingDays, locale)}`
+                    : ''}
+                </p>
+                <p className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-muted">
+                  {card.rates.perDay != null && (
+                    <span>
+                      {copy.detail.perDay}: {money(card.rates.perDay, card.currency)}
+                    </span>
+                  )}
+                  {card.rates.perWeek != null && (
+                    <span>
+                      {copy.detail.perWeek}: {money(card.rates.perWeek, card.currency)}
+                    </span>
+                  )}
+                  {card.rates.perMonth != null && (
+                    <span>
+                      {copy.detail.perMonth}: {money(card.rates.perMonth, card.currency)}
+                    </span>
+                  )}
+                </p>
+                {card.notes && <p className="mt-1 text-xs text-muted">{card.notes}</p>}
+                {card.seasonalRules && (
+                  <p className="mt-1 text-xs text-muted">
+                    {copy.detail.seasonalHeading}:{' '}
+                    {(card.seasonalRules as { rules?: SeasonalRule[] }).rules
+                      ?.map((rule) => `${rule.label} ×${displayNumber(rule.multiplier, locale)}`)
+                      .join(', ') || '—'}
+                  </p>
+                )}
+                <p className="mt-1 text-xs text-muted">
+                  {copy.detail.effectiveFrom} {displayDateOnly(card.effectiveFrom, locale)}
+                  {card.effectiveTo
+                    ? ` · ${copy.detail.effectiveTo} ${displayDateOnly(card.effectiveTo, locale)}`
+                    : ''}
+                </p>
+              </li>
+            );
+          })}
         </ul>
       )}
       {adding && editable && (
@@ -2406,30 +2577,12 @@ function RatesSection({
           onSubmit={onAdd}
           className="mt-4 space-y-3 rounded-lg border border-border bg-surface-2 p-3"
         >
+          <p className="text-xs text-muted">
+            {locale === 'fr'
+              ? 'Saisissez votre tarif public (Rack Rate). Les tarifs négociés agence/marque sont proposés par OMG WeCA et activés après votre validation en un clic.'
+              : 'Enter your public Rack Rate below. Negotiated rates for specific agencies or brands are proposed by OMG WeCA and only take effect once you click Accept.'}
+          </p>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field
-              label={locale === 'fr' ? 'Grille tarifaire (Rack vs Agence)' : 'Rate Tier (Rack vs Agency)'}
-              htmlFor="rateAgencyScope"
-            >
-              <select
-                id="rateAgencyScope"
-                value={form.agencyOrgId}
-                onChange={(event) => setForm({ ...form, agencyOrgId: event.target.value })}
-                className={inputClass}
-              >
-                <option value="">
-                  {locale === 'fr'
-                    ? 'Tarif public — Rack Rate (par défaut)'
-                    : 'Public Rack Rate (Default)'}
-                </option>
-                {agencies.map((ag) => (
-                  <option key={ag.id} value={ag.id}>
-                    {locale === 'fr' ? 'Tarif négocié · ' : 'Agency Negotiated · '}
-                    {ag.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
             <Field
               label={locale === 'fr' ? 'Note tarifaire (optionnel)' : 'Rate note (optional)'}
               htmlFor="rateNotes"
@@ -2442,8 +2595,8 @@ function RatesSection({
                 onChange={(event) => setForm({ ...form, notes: event.target.value })}
                 placeholder={
                   locale === 'fr'
-                    ? 'ex. Remise volume OMG 2026 (-18%)'
-                    : 'e.g. OMG WeCA 2026 Preferred Rate (-18%)'
+                    ? 'ex. Tarif public standard 2026'
+                    : 'e.g. Standard 2026 public rack rate'
                 }
                 className={inputClass}
               />

@@ -2,7 +2,7 @@
 
 import { displayUiText } from '../../lib/display-ui-text';
 
-import { MapPin, PlusCircle, Search, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Handshake, Loader2, MapPin, PlusCircle, Search, ShieldCheck, XCircle } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { WorkspaceFrame } from '../../components/account/WorkspaceFrame';
@@ -17,7 +17,15 @@ import {
   prettyFormat,
 } from '../../components/sites/sites-ui';
 import { getAccountCopy } from '../../lib/account-locale';
-import { listSites, siteThumbUrl, type SiteSummary } from '../../lib/sites-api';
+import {
+  acceptNegotiatedRate,
+  declineNegotiatedRate,
+  listPartnerNegotiatedRates,
+  listSites,
+  siteThumbUrl,
+  type PartnerNegotiatedRateProposal,
+  type SiteSummary,
+} from '../../lib/sites-api';
 import { canManageSites, canSeeSitesArea } from '../../lib/sites-access';
 import { getSitesCopy } from '../../lib/sites-locale';
 import { localizedRejectionReason } from '../../lib/location-verification-locale';
@@ -46,6 +54,9 @@ export default function SitesPage() {
 
   const [sites, setSites] = useState<SiteSummary[] | null>(null);
   const [total, setTotal] = useState<number | null>(null);
+  const [pendingProposals, setPendingProposals] = useState<PartnerNegotiatedRateProposal[]>([]);
+  const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
+  const [proposalToast, setProposalToast] = useState('');
   const [error, setError] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -63,17 +74,27 @@ export default function SitesPage() {
     // full inventory — not just the first API window.
     (async () => {
       try {
-        const collected: SiteSummary[] = [];
-        let knownTotal = 0;
-        for (let page = 1; ; page += 1) {
-          const result = await listSites(orgId, { page });
-          collected.push(...result.items);
-          knownTotal = result.total;
-          if (result.items.length === 0 || collected.length >= result.total) break;
-        }
+        const [collected, negRes] = await Promise.all([
+          (async () => {
+            const list: SiteSummary[] = [];
+            for (let page = 1; ; page += 1) {
+              const result = await listSites(orgId, { page });
+              list.push(...result.items);
+              if (result.items.length === 0 || list.length >= result.total) {
+                return { list, knownTotal: result.total };
+              }
+            }
+          })(),
+          listPartnerNegotiatedRates(orgId).catch(() => null),
+        ]);
         if (!cancelled) {
-          setSites(collected);
-          setTotal(knownTotal);
+          setSites(collected.list);
+          setTotal(collected.knownTotal);
+          setPendingProposals(
+            (negRes?.proposals ?? []).filter(
+              (p) => p.negotiationStatus === 'pending_partner_acceptance',
+            ),
+          );
         }
       } catch {
         if (!cancelled) setError(getAccountCopy('en').settings.genericError);
@@ -82,7 +103,49 @@ export default function SitesPage() {
     return () => {
       cancelled = true;
     };
-  }, [orgId, canView]);
+  }, [orgId, canView, isPlatformAdmin]);
+
+  async function handleAcceptProposal(proposal: PartnerNegotiatedRateProposal) {
+    if (!orgId) return;
+    setBusyProposalId(proposal.id);
+    setProposalToast('');
+    try {
+      await acceptNegotiatedRate(orgId, proposal.id);
+      setPendingProposals((prev) => prev.filter((p) => p.id !== proposal.id));
+      setProposalToast(
+        locale === 'fr'
+          ? `Tarif négocié accepté pour ${proposal.siteName}. Il est maintenant actif.`
+          : `Accepted negotiated rate for ${proposal.siteName}. It is now live for selected agencies/brands.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not accept negotiated rate.');
+    } finally {
+      setBusyProposalId(null);
+    }
+  }
+
+  async function handleDeclineProposal(proposal: PartnerNegotiatedRateProposal) {
+    if (!orgId) return;
+    const reason = window.prompt(
+      locale === 'fr' ? 'Motif du refus (optionnel) :' : 'Optional reason for declining:',
+    );
+    if (reason === null) return;
+    setBusyProposalId(proposal.id);
+    setProposalToast('');
+    try {
+      await declineNegotiatedRate(orgId, proposal.id, reason || undefined);
+      setPendingProposals((prev) => prev.filter((p) => p.id !== proposal.id));
+      setProposalToast(
+        locale === 'fr'
+          ? `Proposition refusée pour ${proposal.siteName}.`
+          : `Declined negotiated rate proposal for ${proposal.siteName}.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not decline negotiated rate.');
+    } finally {
+      setBusyProposalId(null);
+    }
+  }
 
   const filtered = useMemo(() => {
     if (!sites) return null;
@@ -188,6 +251,128 @@ export default function SitesPage() {
           )}
         </div>
       </div>
+
+      {proposalToast && (
+        <div
+          role="status"
+          className="mt-5 flex items-center gap-2 rounded-xl border border-success/40 bg-success/10 px-4 py-3 text-sm font-semibold text-success"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{proposalToast}</span>
+        </div>
+      )}
+
+      {pendingProposals.length > 0 && (
+        <section className="mt-6 space-y-3 rounded-2xl border border-warning/40 bg-warning/10 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-warning">
+              <Handshake className="h-4 w-4" />
+              {locale === 'fr'
+                ? `Propositions de tarifs négociés OMG WeCA (${pendingProposals.length})`
+                : `OMG WeCA Negotiated Rate Proposals Awaiting Your Acceptance (${pendingProposals.length})`}
+            </h2>
+            <span className="text-xs text-muted">
+              {locale === 'fr'
+                ? 'Inactif jusqu’à votre acceptation en un clic'
+                : 'Inactive until you click Accept'}
+            </span>
+          </div>
+          <div className="space-y-2.5">
+            {pendingProposals.map((proposal) => (
+              <div
+                key={proposal.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 p-3.5"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        router.push(`/sites/detail?id=${encodeURIComponent(proposal.siteId)}`)
+                      }
+                      className="text-sm font-bold text-foreground hover:text-primary hover:underline"
+                    >
+                      {proposal.siteName}
+                    </button>
+                    <span className="text-xs text-muted">
+                      {proposal.city}, {proposal.country}
+                    </span>
+                    {proposal.discountPct != null && (
+                      <span className="rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-bold text-success">
+                        -{proposal.discountPct}% {locale === 'fr' ? 'sur tarif public' : 'off Rack'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-muted">
+                      {locale === 'fr' ? 'S’applique à :' : 'Applies to:'}
+                    </span>
+                    {proposal.targetOrgs.map((org) => (
+                      <span
+                        key={org.id}
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          org.type === 'agency'
+                            ? 'border border-info/30 bg-info/10 text-info'
+                            : 'border border-success/30 bg-success/10 text-success'
+                        }`}
+                      >
+                        {org.name} (
+                        {org.type === 'agency'
+                          ? locale === 'fr'
+                            ? 'Agence'
+                            : 'Agency'
+                          : locale === 'fr'
+                            ? 'Marque'
+                            : 'Brand'}
+                        )
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-3 text-xs">
+                    {proposal.rackRates?.perDay != null && (
+                      <span className="text-muted line-through">
+                        {locale === 'fr' ? 'Votre tarif public' : 'Your Rack'}: {proposal.currency}{' '}
+                        {proposal.rackRates.perDay.toLocaleString()}/d
+                      </span>
+                    )}
+                    <span className="font-extrabold text-foreground">
+                      {locale === 'fr' ? 'Proposé' : 'Proposed'}: {proposal.currency}{' '}
+                      {(proposal.rates.perDay ?? 0).toLocaleString()}/d
+                    </span>
+                    {proposal.notes && <span className="text-muted">· {proposal.notes}</span>}
+                  </div>
+                </div>
+                {canManage && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyProposalId === proposal.id}
+                      onClick={() => void handleAcceptProposal(proposal)}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-success px-3.5 text-xs font-extrabold text-background transition hover:opacity-90 disabled:opacity-60"
+                    >
+                      {busyProposalId === proposal.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      )}
+                      {locale === 'fr' ? 'Accepter en un clic' : 'Accept Rate'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyProposalId === proposal.id}
+                      onClick={() => void handleDeclineProposal(proposal)}
+                      className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-error/30 bg-error/10 px-2.5 text-xs font-bold text-error transition hover:bg-error/20 disabled:opacity-60"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      {locale === 'fr' ? 'Refuser' : 'Decline'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {sites !== null && sites.length > 0 && (
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">

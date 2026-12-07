@@ -29,6 +29,7 @@ import {
   CreateMetadataDto,
   CreateRateCardDto,
   CreateSiteDto,
+  DeclineNegotiatedRateDto,
   ListSitesQueryDto,
   RejectSiteDto,
   UpdateFaceDto,
@@ -401,6 +402,39 @@ export class InventoryController {
     @Body() dto: UpdateRateCardDto,
   ) {
     return this.service.updateRateCard(user, orgContext(req)!, rateCardId, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, CapabilitiesGuard)
+  @RequireCapabilities(Capability.INVENTORY_VIEW)
+  @Get('negotiated-rates')
+  @ApiOperation({ summary: 'List negotiated rate proposals across this partner organization sites' })
+  async listPartnerNegotiatedRates(@Req() req: AuthReq) {
+    return this.service.listPartnerNegotiatedRates(orgContext(req)!);
+  }
+
+  @UseGuards(JwtAuthGuard, CapabilitiesGuard)
+  @RequireCapabilities(Capability.INVENTORY_EDIT)
+  @Post('rate-cards/:rateCardId/accept')
+  @ApiOperation({ summary: 'One-click accept a Platform Admin negotiated rate proposal' })
+  async acceptNegotiatedRate(
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: AuthReq,
+    @Param('rateCardId', ParseUUIDPipe) rateCardId: string,
+  ) {
+    return this.service.acceptNegotiatedRate(user, orgContext(req)!, rateCardId);
+  }
+
+  @UseGuards(JwtAuthGuard, CapabilitiesGuard)
+  @RequireCapabilities(Capability.INVENTORY_EDIT)
+  @Post('rate-cards/:rateCardId/decline')
+  @ApiOperation({ summary: 'Decline a Platform Admin negotiated rate proposal with optional reason' })
+  async declineNegotiatedRate(
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: AuthReq,
+    @Param('rateCardId', ParseUUIDPipe) rateCardId: string,
+    @Body() dto: DeclineNegotiatedRateDto,
+  ) {
+    return this.service.declineNegotiatedRate(user, orgContext(req)!, rateCardId, dto.reason);
   }
 
   @UseGuards(JwtAuthGuard, CapabilitiesGuard)

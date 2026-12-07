@@ -103,60 +103,106 @@ const RATE_CARDS = [
   },
 ];
 
-const AGENCY_NEGOTIATED_CARDS = [
+const AGENCY_NEGOTIATED_CARDS: Array<{
+  id: string;
+  siteId: string;
+  agencyOrgId: string;
+  targetOrgIds: string[];
+  country: string;
+  perDay: number;
+  perWeek: number;
+  perMonth: number;
+  notes: string;
+  negotiationStatus: 'accepted' | 'pending_partner_acceptance';
+}> = [
   {
     id: '88888888-0000-4000-8000-000000000101',
     siteId: IDS.site.ikorodu,
     agencyOrgId: IDS.org.mediareach,
+    targetOrgIds: [IDS.org.mediareach, IDS.org.unilever],
     country: 'Nigeria',
     perDay: 61500, // 18% off 75,000 rack
     perWeek: 369000,
     perMonth: 1230000,
     notes: 'OMG WeCA 2026 Preferred Volume Rate (-18% off rack)',
+    negotiationStatus: 'accepted',
   },
   {
     id: '88888888-0000-4000-8000-000000000102',
     siteId: IDS.site.lekkiepe,
     agencyOrgId: IDS.org.mediareach,
+    targetOrgIds: [IDS.org.mediareach, IDS.org.unilever],
     country: 'Nigeria',
     perDay: 180400, // 18% off 220,000 rack
     perWeek: 1066000,
     perMonth: 3690000,
     notes: 'OMG WeCA 2026 Flagship Digital Rate (-18% off rack)',
+    negotiationStatus: 'accepted',
   },
   {
     id: '88888888-0000-4000-8000-000000000103',
     siteId: IDS.site.victoria,
     agencyOrgId: IDS.org.mediareach,
+    targetOrgIds: [IDS.org.mediareach],
     country: 'Nigeria',
     perDay: 240000, // 20% off 300,000 rack
     perWeek: 1440000,
     perMonth: 4800000,
     notes: 'OMG WeCA 2026 Premium Island Negotiated Rate (-20% off rack)',
+    negotiationStatus: 'accepted',
   },
   {
     id: '88888888-0000-4000-8000-000000000104',
     siteId: IDS.site.ikeja,
     agencyOrgId: IDS.org.mediareach,
+    targetOrgIds: [IDS.org.mediareach],
     country: 'Nigeria',
     perDay: 50400, // 16% off 60,000 rack
     perWeek: 302400,
     perMonth: 1008000,
     notes: 'OMG WeCA 2026 Mainland Corridor Rate (-16% off rack)',
+    negotiationStatus: 'accepted',
   },
   {
     id: '88888888-0000-4000-8000-000000000105',
     siteId: IDS.site.spintex,
     agencyOrgId: IDS.org.mediareach,
+    targetOrgIds: [IDS.org.mediareach],
     country: 'Ghana',
     perDay: 1680, // 16% off 2,000 rack
     perWeek: 10080,
     perMonth: 33600,
     notes: 'OMG WeCA 2026 Accra Regional Rate (-16% off rack)',
+    negotiationStatus: 'accepted',
+  },
+  {
+    id: '88888888-0000-4000-8000-000000000106',
+    siteId: IDS.site.graphic,
+    agencyOrgId: IDS.org.mediareach,
+    targetOrgIds: [IDS.org.mediareach, IDS.org.unilever],
+    country: 'Ghana',
+    perDay: 1020, // 15% off 1,200 rack
+    perWeek: 6120,
+    perMonth: 20400,
+    notes: 'OMG WeCA Q1 Accra Corridor Proposal (-15% off rack for mediaReach & Unilever)',
+    negotiationStatus: 'pending_partner_acceptance',
+  },
+  {
+    id: '88888888-0000-4000-8000-000000000107',
+    siteId: IDS.site.liberation,
+    agencyOrgId: IDS.org.mediareach,
+    targetOrgIds: [IDS.org.mediareach],
+    country: 'Ghana',
+    perDay: 792, // 12% off 900 rack
+    perWeek: 4752,
+    perMonth: 15840,
+    notes: 'OMG WeCA Airport Corridor Annual Deal (-12% off rack)',
+    negotiationStatus: 'pending_partner_acceptance',
   },
 ];
 
 const EFFECTIVE_FROM = new Date('2025-01-01T00:00:00Z');
+const ACCEPTED_AT = new Date('2025-01-15T10:00:00Z');
 
 export async function seedRateCards(ds: DataSource): Promise<void> {
   const repo = ds.getRepository(RateCardEntity);
@@ -167,7 +213,15 @@ export async function seedRateCards(ds: DataSource): Promise<void> {
         organizationId: IDS.org.accraOutdoor,
         siteId: r.siteId,
         agencyOrgId: null,
+        targetOrgIds: [],
         rateTier: 'rack',
+        negotiationStatus: 'accepted',
+        proposedByUserId: null,
+        proposedByOrgId: null,
+        acceptedAt: null,
+        acceptedByUserId: null,
+        declinedAt: null,
+        declineReason: null,
         notes: 'Standard public rack rate',
         currency: siteCurrency(r.country),
         rates: { perDay: r.perDay, perWeek: r.perWeek, perMonth: r.perMonth },
@@ -178,13 +232,22 @@ export async function seedRateCards(ds: DataSource): Promise<void> {
     );
   }
   for (const n of AGENCY_NEGOTIATED_CARDS) {
+    const isAccepted = n.negotiationStatus === 'accepted';
     await repo.save(
       repo.create({
         id: n.id,
         organizationId: IDS.org.accraOutdoor,
         siteId: n.siteId,
         agencyOrgId: n.agencyOrgId,
+        targetOrgIds: n.targetOrgIds,
         rateTier: 'agency_negotiated',
+        negotiationStatus: n.negotiationStatus,
+        proposedByUserId: IDS.user.adaora,
+        proposedByOrgId: IDS.org.omgWeca,
+        acceptedAt: isAccepted ? ACCEPTED_AT : null,
+        acceptedByUserId: isAccepted ? IDS.user.ama : null,
+        declinedAt: null,
+        declineReason: null,
         notes: n.notes,
         currency: siteCurrency(n.country),
         rates: { perDay: n.perDay, perWeek: n.perWeek, perMonth: n.perMonth },
@@ -195,6 +258,6 @@ export async function seedRateCards(ds: DataSource): Promise<void> {
     );
   }
   console.log(
-    `  rate cards: ${RATE_CARDS.length} rack + ${AGENCY_NEGOTIATED_CARDS.length} agency negotiated`,
+    `  rate cards: ${RATE_CARDS.length} rack + ${AGENCY_NEGOTIATED_CARDS.length} negotiated (${AGENCY_NEGOTIATED_CARDS.filter((c) => c.negotiationStatus === 'pending_partner_acceptance').length} pending partner acceptance)`,
   );
 }

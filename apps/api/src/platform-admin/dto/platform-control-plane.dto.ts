@@ -5,8 +5,10 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsDateString,
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -14,6 +16,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 import type { AdminSiteModerationAction } from '@abonten/contracts/platform-admin';
 
@@ -229,6 +232,96 @@ export class UpdateOrganizationAiVoiceDto {
   liveVoiceMaxSessionMinutes!: number;
 
   @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  reason?: string;
+}
+
+export class NegotiatedRatesAmountsDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.01)
+  perDay?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.01)
+  perWeek?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.01)
+  perMonth?: number;
+}
+
+export class CreateNegotiatedRateDto {
+  @ApiProperty({ description: 'Billboard site UUID to attach this negotiated rate proposal to' })
+  @IsUUID()
+  siteId!: string;
+
+  @ApiPropertyOptional({ description: 'Optional specific face UUID; omit for site-wide rate' })
+  @IsOptional()
+  @IsUUID()
+  faceId?: string;
+
+  @ApiProperty({
+    description: 'Agency and/or Brand Client organization UUIDs this negotiated rate applies to',
+    type: [String],
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsUUID('4', { each: true })
+  targetOrgIds!: string[];
+
+  @ApiPropertyOptional({
+    description: 'Discount percentage off active Rack Rate (1–85); auto-computes rates if explicit rates omitted',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(85)
+  discountPct?: number;
+
+  @ApiPropertyOptional({ type: NegotiatedRatesAmountsDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => NegotiatedRatesAmountsDto)
+  rates?: NegotiatedRatesAmountsDto;
+
+  @ApiPropertyOptional({ description: 'Currency override; defaults to active Rack Rate currency' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(8)
+  currency?: string;
+
+  @ApiPropertyOptional({ description: 'ISO date when negotiated rate starts (defaults to today)' })
+  @IsOptional()
+  @IsDateString()
+  effectiveFrom?: string;
+
+  @ApiPropertyOptional({ description: 'Optional ISO end date' })
+  @IsOptional()
+  @IsDateString()
+  effectiveTo?: string;
+
+  @ApiPropertyOptional({ maxLength: 300 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  notes?: string;
+}
+
+export class RevokeNegotiatedRateDto {
+  @ApiPropertyOptional({ maxLength: 400 })
   @IsOptional()
   @IsString()
   @MaxLength(400)
