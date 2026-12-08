@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  LiveScreenState,
   PoiStrategyResponse,
   RealtimeUiAction,
 } from '@abonten/contracts/poi-strategy';
@@ -52,6 +53,7 @@ export function LiveVoiceCoPlanner({
   minimumOpportunities,
   target,
   strategy,
+  screenState,
   onUiAction,
   onOpenChat,
   onOpenSandbox,
@@ -75,6 +77,7 @@ export function LiveVoiceCoPlanner({
   minimumOpportunities?: number;
   target?: Record<string, unknown>;
   strategy: PoiStrategyResponse | null;
+  screenState?: LiveScreenState;
   onUiAction: (action: RealtimeUiAction) => void;
   onOpenChat: () => void;
   onOpenSandbox: () => void;
@@ -100,6 +103,17 @@ export function LiveVoiceCoPlanner({
   mutedRef.current = muted;
   const activeStreamRef = useRef<MediaStream | null>(null);
   const activeCleanupRef = useRef<(() => void) | null>(null);
+  const activeDcRef = useRef<RTCDataChannel | null>(null);
+  const activeProtocolRef = useRef<'live' | 'realtime'>('live');
+  const lastPushedContextSigRef = useRef<string>('');
+  const lastNotifiedStudyRef = useRef<string>(
+    screenState?.studyState?.studyId &&
+      (screenState.studyState.status === 'ready' || screenState.studyState.status === 'failed')
+      ? `${screenState.studyState.studyId}:${screenState.studyState.status}`
+      : '',
+  );
+  const prevStudyStatusRef = useRef<string>(screenState?.studyState?.status ?? 'idle');
+  const prevStudyIdRef = useRef<string | null>(screenState?.studyState?.studyId ?? null);
 
   const planSnapshotRef = useRef({
     country,
@@ -117,6 +131,7 @@ export function LiveVoiceCoPlanner({
     minimumOpportunities,
     target,
     contextKey,
+    screenState,
   });
   planSnapshotRef.current = {
     country,
@@ -134,9 +149,134 @@ export function LiveVoiceCoPlanner({
     minimumOpportunities,
     target,
     contextKey,
+    screenState,
   };
   const onUiActionRef = useRef(onUiAction);
   onUiActionRef.current = onUiAction;
+
+  const formatCompactScreenNote = useCallback((st?: LiveScreenState): string => {
+    if (!st) return '';
+    const bits: string[] = [
+      `tab=${st.activeTab}`,
+      `daypart=${st.daypart}`,
+    ];
+    if (st.viewport) {
+      bits.push(
+        `mapCenter=(${st.viewport.centerLat.toFixed(3)},${st.viewport.centerLng.toFixed(3)}) zoom=${st.viewport.zoom} visibleBoards=${st.viewport.visibleBoardCount}`,
+      );
+    }
+    const hidden: string[] = [];
+    if (!st.layers.unselectedBoards) hidden.push('unselectedBoards');
+    if (!st.layers.recommendedBoards) hidden.push('recommendedBoards');
+    if (!st.layers.pois) hidden.push('pois');
+    if (!st.layers.trafficFlows) hidden.push('trafficFlows');
+    if (st.layers.boardFormat && st.layers.boardFormat !== 'all') {
+      bits.push(`formatFilter=${st.layers.boardFormat}`);
+    }
+    if (hidden.length > 0) bits.push(`hiddenLayers=${hidden.join(',')}`);
+    if (st.inspectedSite) bits.push(`inspected=${st.inspectedSite.name}`);
+    if (st.pinnedPlacesCount > 0) {
+      bits.push(`pinnedPlaces(${st.pinnedPlacesCount})=${st.pinnedPlaceNames.slice(0, 6).join('; ')}`);
+    }
+    if (st.poiSummary) {
+      bits.push(
+        `poiStrategy=${st.poiSummary.coveredPois}/${st.poiSummary.totalPois} covered (${st.poiSummary.radiusMeters}m, ${st.poiSummary.activeScenario})`,
+      );
+    }
+    if (st.studyState && st.studyState.status !== 'idle') {
+      bits.push(
+        `forecast=${st.studyState.status}${st.studyState.picksCount != null ? `(${st.studyState.picksCount} picks)` : ''}`,
+      );
+    }
+    return bits.join(' | ');
+  }, []);
+
+  const pushContextMessage = useCallback((text: string, triggerResponse: boolean) => {
+    const dc = activeDcRef.current;
+    if (!dc || dc.readyState !== 'open' || !text.trim()) return;
+    const itemEventType =
+      activeProtocolRef.current === 'live' ? 'response.item.create' : 'conversation.item.create';
+    try {
+      dc.send(
+        JSON.stringify({
+          type: itemEventType,
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text }],
+          },
+        }),
+      );
+      if (triggerResponse) {
+        dc.send(JSON.stringify({ type: 'response.create' }));
+      }
+    } catch {
+      // ignore if channel closed mid-send
+    }
+  }, []);
+
+  // Push live workspace/viewport changes silently (no unsolicited speech) so Co-Planner always sees the screen
+  useEffect(() => {
+    if (!screenState) return;
+    const note = formatCompactScreenNote(screenState);
+    if (!note || note === lastPushedContextSigRef.current) return;
+    const timer = setTimeout(() => {
+      if (activeDcRef.current?.readyState !== 'open') return;
+      lastPushedContextSigRef.current = note;
+      pushContextMessage(
+        `[WORKSPACE UPDATE — silent screen state, do not reply unless asked] ${note}`,
+        false,
+      );
+    }, 1400);
+    return () => clearTimeout(timer);
+  }, [screenState, formatCompactScreenNote, pushContextMessage]);
+
+  // Push automatic [FORECAST COMPLETED] / [FORECAST FAILED] notification into Live Voice the instant an async study finishes!
+  useEffect(() => {
+    const st = screenState?.studyState;
+    const prevStatus = prevStudyStatusRef.current;
+    const prevId = prevStudyIdRef.current;
+    const currStatus = st?.status ?? 'idle';
+    prevStudyStatusRef.current = currStatus;
+    prevStudyIdRef.current = st?.studyId ?? null;
+    if (!st?.studyId) return;
+    const notifyKey = `${st.studyId}:${currStatus}`;
+    const transitionedFromRunning = prevStatus === 'queued' || prevStatus === 'running';
+    const newlyCompletedStudy = prevId !== st.studyId && (currStatus === 'ready' || currStatus === 'failed');
+    const justFinished =
+      (currStatus === 'ready' || currStatus === 'failed') &&
+      (transitionedFromRunning || newlyCompletedStudy) &&
+      lastNotifiedStudyRef.current !== notifyKey;
+    if (!justFinished) return;
+    if (activeDcRef.current?.readyState !== 'open') return;
+    lastNotifiedStudyRef.current = notifyKey;
+
+    if (currStatus === 'ready') {
+      const picks = st.picksCount ?? 0;
+      const costStr =
+        st.recommendedTotalCost != null
+          ? formatMoney(st.recommendedTotalCost, currency, locale)
+          : 'N/A';
+      const r1 =
+        st.recommendedReach1Plus != null
+          ? Math.round(st.recommendedReach1Plus).toLocaleString('en-US')
+          : 'N/A';
+      const rN =
+        st.recommendedReachNPlus != null
+          ? Math.round(st.recommendedReachNPlus).toLocaleString('en-US')
+          : 'N/A';
+      const minOpp = minimumOpportunities ?? 4;
+      pushContextMessage(
+        `[FORECAST COMPLETED] Study ${st.studyId} is now READY (resultStatus=${st.resultStatus ?? 'ready'}). ACS recommended ${picks} faces totaling ${costStr}, reaching ${r1} (1+) and ${rN} (${minOpp}+). Call inspect_adtm_acs_study if you want individual board details, or share the headline numbers with the user now.`,
+        true,
+      );
+    } else {
+      pushContextMessage(
+        `[FORECAST FAILED] Study ${st.studyId} failed: ${st.error ?? 'Unknown error'}. Briefly inform the user and suggest adjusting radius or corridor.`,
+        true,
+      );
+    }
+  }, [screenState?.studyState, currency, locale, minimumOpportunities, pushContextMessage]);
 
   const teardownActive = useCallback(() => {
     activeCleanupRef.current?.();
@@ -186,6 +326,9 @@ export function LiveVoiceCoPlanner({
         attemptDc?.close();
       } catch {
         // ignore
+      }
+      if (activeDcRef.current === attemptDc) {
+        activeDcRef.current = null;
       }
       attemptDc = null;
       try {
@@ -365,6 +508,8 @@ export function LiveVoiceCoPlanner({
 
         dc.onopen = () => {
           if (attemptCancelled) return;
+          activeDcRef.current = dc;
+          activeProtocolRef.current = attemptProtocol;
           if (connectTimer !== null) {
             clearTimeout(connectTimer);
             connectTimer = null;
@@ -372,10 +517,18 @@ export function LiveVoiceCoPlanner({
           setPhase('listening');
           setCaption(
             t(
-              'Live and listening — try: “Plot major supermarkets in Lagos with 500m rings and compare Shop-Lift vs City Reach.”',
-              'En direct — essayez : « Affiche les grands supermarchés à Lagos avec un rayon de 500 m et compare les scénarios. »',
+              'Live and listening — try: “Pin bars & lounges in Victoria Island, hide other boards, and run an ADTM forecast.”',
+              'En direct — essayez : « Épingle les bars à Victoria Island, masque le reste et lance une prévision ADTM. »',
             ),
           );
+          const initialNote = formatCompactScreenNote(planSnapshotRef.current.screenState);
+          if (initialNote) {
+            lastPushedContextSigRef.current = initialNote;
+            pushContextMessage(
+              `[INITIAL WORKSPACE STATE — silent context, wait for user to speak] ${initialNote}`,
+              false,
+            );
+          }
         };
 
         dc.onclose = () => {
@@ -462,6 +615,7 @@ export function LiveVoiceCoPlanner({
                       ? { minimumOpportunities: sentSnap.minimumOpportunities }
                       : {}),
                     ...(sentSnap.target ? { target: sentSnap.target } : {}),
+                    ...(sentSnap.screenState ? { screenState: sentSnap.screenState } : {}),
                   },
                 },
                 abort.signal,

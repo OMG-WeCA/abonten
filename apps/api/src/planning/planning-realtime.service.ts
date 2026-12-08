@@ -12,6 +12,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import type {
+  MapLayerVisibility,
+  MapPinnedPlace,
   PoiCategoryId,
   PoiStrategyRequest,
   PoiStrategyResponse,
@@ -323,7 +325,7 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
         longitude: { type: 'number' },
         radiusKm: {
           type: 'number',
-          description: 'Local corridor study radius in km (1 to 15, default 6).',
+          description: 'Local corridor study radius in km (0.5 to 10, default 6). Values above 10 are clamped to 10.',
         },
         budget: { type: 'number', description: 'Campaign budget amount if not already set in the brief.' },
         currency: { type: 'string', description: 'Currency code (NGN, GHS, XAF, XOF, USD, EUR).' },
@@ -443,6 +445,88 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
       },
     },
   },
+  {
+    type: 'function',
+    name: 'search_and_pin_pois',
+    description:
+      'Search real places and points of interest using Mapbox Places API + local venue data (e.g., bars, lounges, nightclubs, restaurants, hotels, malls, stadiums, supermarkets, or specific named landmarks like "Eko Hotel", "Ikeja City Mall", "Surulere National Stadium") and drop labeled pins with optional proximity rings directly onto the live map.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description:
+            'Place search query or venue type (e.g. "bar lounge", "nightclub", "restaurant", "hotel", "Ikeja City Mall", "Shoprite", "stadium").',
+        },
+        area: {
+          type: 'string',
+          description:
+            'Optional neighborhood, corridor, or city to focus the search (e.g. "Victoria Island", "Lekki", "Ikeja", "Surulere", "Yaba", "Lagos"). Defaults to the user’s current map viewport.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['replace', 'append'],
+          description: 'Whether to replace existing pinned places or append new pins (default: replace).',
+        },
+        radiusMeters: {
+          type: 'number',
+          description: 'Optional proximity ring radius around each pinned place in meters (e.g. 500 or 1000). Set 0 for pins without rings.',
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of places to pin (1 to 30, default 15).',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'clear_pinned_pois',
+    description: 'Remove all custom Mapbox/venue pinned places from the map.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    type: 'function',
+    name: 'set_map_layers',
+    description:
+      'Turn map markers and overlays on or off so the user sees only what is relevant. Use relevantOnly=true to hide all unselected background inventory dots and highlight only recommended/in-plan boards and active POIs/pinned places.',
+    parameters: {
+      type: 'object',
+      properties: {
+        relevantOnly: {
+          type: 'boolean',
+          description: 'Quick preset: true hides unselected background billboard dots so only recommended, in-plan, and selected boards plus active POIs/pins are shown; false restores all inventory boards.',
+        },
+        unselectedBoards: { type: 'boolean', description: 'Show/hide unselected background inventory billboard dots.' },
+        recommendedBoards: { type: 'boolean', description: 'Show/hide gold ACS recommended billboards.' },
+        inPlanBoards: { type: 'boolean', description: 'Show/hide billboards currently in the campaign plan.' },
+        pois: { type: 'boolean', description: 'Show/hide Strategy POI markers.' },
+        poiRings: { type: 'boolean', description: 'Show/hide POI proximity rings.' },
+        customPlaces: { type: 'boolean', description: 'Show/hide custom Mapbox/venue pinned places.' },
+        trafficFlows: { type: 'boolean', description: 'Show/hide ADTM directional traffic flow lines.' },
+        corridorRings: { type: 'boolean', description: 'Show/hide local/feeder corridor rings.' },
+        boardFormat: {
+          type: 'string',
+          enum: ['all', 'digital_led', 'static', '3d'],
+          description: 'Filter visible billboard markers by format (e.g. digital_led for illuminated night campaigns).',
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'get_map_screen_state',
+    description:
+      'Inspect exactly what is currently visible on the user’s map and workspace screen: map viewport bounds/center/zoom, visible board count, active tab, active daypart, toggled layers, inspected board, pinned places, plotted POI strategy, and live ADTM/AAM/ACS forecast status & results.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
 ];
 
 function buildRealtimeInstructions(locale: 'en' | 'fr', contextHint: {
@@ -470,8 +554,10 @@ function buildRealtimeInstructions(locale: 'en' | 'fr', contextHint: {
     langRule,
     contextLine ? `Current workspace context: ${contextLine}.` : '',
     'Sound like a real human partner sitting beside them — warm, quick-witted, and comfortable with light banter, greetings, small talk, or thinking out loud about a client brief before touching the map. You do not need to fire a tool if they are just saying hello, joking around, or chatting through an idea.',
-    'When the conversation turns to places, retail chains, POIs, ADTM traffic flows, AAM audience reach, ACS composite picks, budgets, corridors, dayparts, or trade-offs, use your map, POI strategy, and ADTM/AAM/ACS forecast tools seamlessly so the canvas updates live as you talk. Keep spoken turns natural and punchy (a couple of sentences unless they want a deeper dive) — give the real insight, the trade-off, and a smart next move instead of reading out raw lists or IDs.',
-    'Keep the facts honest: rely on tool outputs for store counts, board names, ADTM demand, AAM reach/frequency, ACS picks, and spend rather than inventing figures. Treat POI proximity and intercept scores as modeled spatial indicators rather than measured POS sales lift, distinguish advisory retail floor reserves from bookable partner OOH quotes, remember that a queued/running ADTM study is not completed yet until inspect_adtm_acs_study returns completed results, and leave final booking or payment actions to the user.',
+    'Screen & Map Awareness: You receive live [WORKSPACE UPDATE] messages whenever the user pans/zooms the map, toggles layers, or finishes a forecast, and you can call get_map_screen_state anytime to see the exact viewport, active tab, visible layers, pinned places, and forecast status. Never guess what is on screen — read it.',
+    'Places & Map Decluttering: Use search_and_pin_pois to find and mark real venues (bars, lounges, nightclubs, restaurants, hotels, malls, stadiums, named landmarks) using Mapbox Places + local POI data instead of guessing with find_listed_faces. Use set_map_layers (e.g. relevantOnly: true, unselectedBoards: false, boardFormat: "digital_led") whenever the user asks to hide clutter or focus only on relevant markers.',
+    'ADTM / AAM / ACS Forecast Rules: Study radius must stay between 0.5 and 10 km. Once run_adtm_acs_study starts a background forecast, DO NOT repeatedly poll inspect_adtm_acs_study in a loop — tell the user briefly that the forecast is running, and wait because the workspace automatically pushes a [FORECAST COMPLETED] update with full ACS picks, 1+ reach, and N+ reach the instant it finishes.',
+    'Keep spoken turns natural and punchy (a couple of sentences unless they want a deeper dive) — give the real insight, the trade-off, and a smart next move instead of reading out raw lists or IDs. Rely on tool outputs for real numbers; distinguish modeled spatial indicators from POS lift, and leave final booking or payment actions to the user.',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -1416,8 +1502,8 @@ export class PlanningRealtimeService {
               market.center[0],
           };
           const radiusKm = Math.min(
-            15,
-            Math.max(1, Number(asNumber(args.radiusKm) ?? plan.radiusKm ?? 6)),
+            10,
+            Math.max(0.5, Number(asNumber(args.radiusKm) ?? plan.radiusKm ?? 6)),
           );
           const parsedArgBudget = asNumber(args.budget);
           const parsedPlanBudget = asNumber(plan.budget);
@@ -1595,10 +1681,16 @@ export class PlanningRealtimeService {
               'No ADTM / ACS study has been run yet. Call run_adtm_acs_study first.',
             );
           }
-          const job = await this.studies.get(
-            { userId: actor.user.userId, organizationId: actor.orgId },
-            targetStudyId,
-          );
+          const studyActor = { userId: actor.user.userId, organizationId: actor.orgId };
+          let job = await this.studies.get(studyActor, targetStudyId);
+          // Wait briefly once (up to 3s) if almost done so we don't force repeat polling turns
+          if (job.status === 'queued' || job.status === 'running') {
+            const waitUntil = Date.now() + 3000;
+            while ((job.status === 'queued' || job.status === 'running') && Date.now() < waitUntil) {
+              await new Promise((r) => setTimeout(r, 750));
+              job = await this.studies.get(studyActor, targetStudyId);
+            }
+          }
           const daypartRaw = asString(args.daypart, 32);
           const validDayparts = [
             'weekday_morning',
@@ -1645,10 +1737,16 @@ export class PlanningRealtimeService {
               'No ADTM / ACS study found. Run run_adtm_acs_study first.',
             );
           }
-          const job = await this.studies.get(
-            { userId: actor.user.userId, organizationId: actor.orgId },
-            targetStudyId,
-          );
+          const studyActor = { userId: actor.user.userId, organizationId: actor.orgId };
+          let job = await this.studies.get(studyActor, targetStudyId);
+          // Wait briefly once (up to 3s) if almost done so we don't force repeat polling turns
+          if (job.status === 'queued' || job.status === 'running') {
+            const waitUntil = Date.now() + 3000;
+            while ((job.status === 'queued' || job.status === 'running') && Date.now() < waitUntil) {
+              await new Promise((r) => setTimeout(r, 750));
+              job = await this.studies.get(studyActor, targetStudyId);
+            }
+          }
           if (job.status !== 'ready' || !job.result) {
             response = {
               sessionId,
@@ -1780,6 +1878,406 @@ export class PlanningRealtimeService {
           break;
         }
 
+        case 'search_and_pin_pois': {
+          const query = asString(args.query, 120);
+          if (!query) {
+            throw new BadRequestException('Provide a place search query (e.g. "bar lounge", "Ikeja City Mall").');
+          }
+          const area = asString(args.area, 80);
+          const mode: 'replace' | 'append' = args.mode === 'append' ? 'append' : 'replace';
+          const rawRadius = asNumber(args.radiusMeters);
+          const radiusMeters =
+            rawRadius !== undefined ? Math.min(2000, Math.max(0, Math.round(rawRadius))) : 500;
+          const limit = Math.min(30, Math.max(1, Math.round(asNumber(args.limit) ?? 15)));
+
+          const market = findMarket(plan.country ?? 'Nigeria') ?? findMarket('Nigeria')!;
+          const areaKey = area?.toLowerCase() ?? '';
+          const areaPreset =
+            areaKey
+              ? (KNOWN_CORRIDORS[areaKey] ??
+                Object.entries(KNOWN_CORRIDORS)
+                  .sort((a, b) => b[0].length - a[0].length)
+                  .find(([k]) => areaKey.includes(k) || k.includes(areaKey))?.[1])
+              : undefined;
+          const vp = plan.screenState?.viewport;
+          const anchorLat =
+            areaPreset?.latitude ?? vp?.centerLat ?? plan.center?.latitude ?? market.center[1];
+          const anchorLng =
+            areaPreset?.longitude ?? vp?.centerLng ?? plan.center?.longitude ?? market.center[0];
+
+          const bbox =
+            !areaPreset && vp
+              ? {
+                  west: Math.min(vp.west, vp.east),
+                  south: Math.min(vp.south, vp.north),
+                  east: Math.max(vp.west, vp.east),
+                  north: Math.max(vp.south, vp.north),
+                }
+              : {
+                  west: anchorLng - (areaPreset ? 0.08 : 0.25),
+                  south: anchorLat - (areaPreset ? 0.07 : 0.2),
+                  east: anchorLng + (areaPreset ? 0.08 : 0.25),
+                  north: anchorLat + (areaPreset ? 0.07 : 0.2),
+                };
+
+          const collected: MapPinnedPlace[] = [];
+          const seenKeys = new Set<string>();
+          const pushUnique = (place: MapPinnedPlace) => {
+            if (!Number.isFinite(place.latitude) || !Number.isFinite(place.longitude)) return;
+            const normName = place.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+            const gridKey = `${normName}:${place.latitude.toFixed(3)}:${place.longitude.toFixed(3)}`;
+            if (!normName || seenKeys.has(gridKey)) return;
+            // Deduplicate within ~120m with similar name
+            for (const existing of collected) {
+              const dLat = (existing.latitude - place.latitude) * 111_000;
+              const dLng = (existing.longitude - place.longitude) * 111_000 * Math.cos((place.latitude * Math.PI) / 180);
+              if (Math.hypot(dLat, dLng) < 120 && existing.name.toLowerCase() === place.name.toLowerCase()) {
+                return;
+              }
+            }
+            seenKeys.add(gridKey);
+            collected.push(place);
+          };
+
+          // 1. Primary: Mapbox Search Box API (using scoped MAPBOX_DIRECTIONS_TOKEN / MAPBOX_PUB_KEY)
+          const mapboxToken = (
+            this.config.get<string>('MAPBOX_DIRECTIONS_TOKEN') ??
+            this.config.get<string>('MAPBOX_PUB_KEY') ??
+            this.config.get<string>('NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN') ??
+            ''
+          ).trim();
+          let mapboxHits = 0;
+          if (mapboxToken) {
+            const searchQuery = area ? `${query} ${area}` : `${query} ${plan.city ?? market.labels.en}`;
+            const mbQueries: string[] = [
+              `https://api.mapbox.com/search/searchbox/v1/forward?q=${encodeURIComponent(searchQuery)}&proximity=${anchorLng.toFixed(5)},${anchorLat.toFixed(5)}&bbox=${bbox.west.toFixed(4)},${bbox.south.toFixed(4)},${bbox.east.toFixed(4)},${bbox.north.toFixed(4)}&country=${encodeURIComponent(market.code)}&limit=${Math.min(10, limit)}&access_token=${encodeURIComponent(mapboxToken)}`,
+            ];
+            // Also try Mapbox canonical category endpoint if query matches a venue category
+            const lowerQ = query.toLowerCase();
+            const mbCat =
+              /\b(bar|bars|pub|lounge|nightclub|club|beer|drink)\b/.test(lowerQ)
+                ? 'nightlife'
+                : /\b(restaurant|dining|food|eat)\b/.test(lowerQ)
+                  ? 'restaurant'
+                  : /\b(hotel|resort|lodge)\b/.test(lowerQ)
+                    ? 'hotel'
+                    : /\b(mall|shopping|supermarket|shop)\b/.test(lowerQ)
+                      ? 'shopping'
+                      : null;
+            if (mbCat) {
+              mbQueries.push(
+                `https://api.mapbox.com/search/searchbox/v1/category/${mbCat}?proximity=${anchorLng.toFixed(5)},${anchorLat.toFixed(5)}&bbox=${bbox.west.toFixed(4)},${bbox.south.toFixed(4)},${bbox.east.toFixed(4)},${bbox.north.toFixed(4)}&limit=${Math.min(10, limit)}&access_token=${encodeURIComponent(mapboxToken)}`,
+              );
+            }
+            for (const url of mbQueries) {
+              try {
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 6000);
+                const mbRes = await this.runtime.fetch(url, { signal: ctrl.signal });
+                clearTimeout(timer);
+                if (!mbRes.ok) continue;
+                const payload = (await mbRes.json()) as {
+                  features?: Array<{
+                    id?: string;
+                    geometry?: { coordinates?: [number, number] };
+                    properties?: {
+                      mapbox_id?: string;
+                      name?: string;
+                      full_address?: string;
+                      place_formatted?: string;
+                      feature_type?: string;
+                      poi_category?: string[];
+                    };
+                  }>;
+                };
+                for (const feat of payload.features ?? []) {
+                  const coords = feat.geometry?.coordinates;
+                  const props = feat.properties ?? {};
+                  if (!coords || coords.length < 2 || !props.name) continue;
+                  // Only accept actual POI/venue features from Mapbox — never pin streets/roads/districts as POIs
+                  const isPoi =
+                    props.feature_type === 'poi' ||
+                    (Array.isArray(props.poi_category) && props.poi_category.length > 0);
+                  if (!isPoi) continue;
+                  pushUnique({
+                    id: `mb:${props.mapbox_id ?? feat.id ?? randomUUID()}`,
+                    name: props.name,
+                    category: (props.poi_category?.[0] ?? query).slice(0, 40),
+                    address: props.full_address ?? props.place_formatted ?? null,
+                    latitude: coords[1],
+                    longitude: coords[0],
+                    source: 'mapbox',
+                    radiusMeters,
+                  });
+                  mapboxHits++;
+                }
+              } catch {
+                // Non-fatal: fall through to local PostGIS enrichment venues
+              }
+            }
+          }
+
+          // 2. Supplement with Abonten PostGIS OSM enrichment venues in the active corridor/viewport
+          // (dense coverage for bars, lounges, restaurants, hotels, markets, supermarkets, stadiums in WeCA)
+          let osmHits = 0;
+          if (this.db && collected.length < limit) {
+            const lowerQ = query.toLowerCase();
+            const subMatches: string[] = [];
+            if (/\b(bar|bars|pub|pubs|lounge|lounges|nightlife|nightclub|club|beer|alcohol|drink|drinks)\b/.test(lowerQ)) {
+              subMatches.push('bar', 'pub', 'nightclub', 'biergarten', 'beverages');
+            }
+            if (/\b(restaurant|restaurants|dining|food|eatery|grill|suya)\b/.test(lowerQ)) {
+              subMatches.push('restaurant', 'fast_food', 'cafe');
+            }
+            if (/\b(hotel|hotels|resort|lodge|hospitality)\b/.test(lowerQ)) {
+              subMatches.push('hotel', 'guest_house', 'hostel');
+            }
+            if (/\b(mall|malls|supermarket|supermarkets|grocery|store|shop|retail|market)\b/.test(lowerQ)) {
+              subMatches.push('supermarket', 'mall', 'marketplace', 'convenience', 'department_store');
+            }
+            if (/\b(stadium|pitch|sports|arena|park|leisure)\b/.test(lowerQ)) {
+              subMatches.push('stadium', 'pitch', 'sports_centre', 'park');
+            }
+            if (/\b(bank|banks|atm|finance)\b/.test(lowerQ)) {
+              subMatches.push('bank');
+            }
+            if (/\b(fuel|petrol|gas|transit|bus|station)\b/.test(lowerQ)) {
+              subMatches.push('fuel', 'bus_station', 'station');
+            }
+            if (/\b(hospital|pharmacy|clinic|health)\b/.test(lowerQ)) {
+              subMatches.push('hospital', 'pharmacy', 'clinic');
+            }
+
+            const tokens = lowerQ
+              .split(/[^a-z0-9]+/)
+              .filter((w) => w.length >= 3 && !['the', 'and', 'for', 'near', 'around', 'lagos', 'accra', 'nigeria', 'ghana', 'best', 'top', 'all', 'find', 'mark', 'pin', 'show'].includes(w));
+            const namePattern = tokens.length > 0 ? `%${tokens.join('%')}%` : `%${lowerQ}%`;
+            const remaining = Math.max(1, limit - collected.length);
+
+            try {
+              const osmRows: Array<{
+                external_id: string;
+                name: string;
+                category: string;
+                subcategory: string | null;
+                lat: number;
+                lng: number;
+              }> = await this.db.transaction((manager) =>
+                manager.query(
+                  `SELECT ef.external_id,
+                          COALESCE(NULLIF(TRIM(ef.properties->>'name'), ''), INITCAP(COALESCE(ef.properties->>'subcategory', ef.properties->>'category', 'Venue'))) AS name,
+                          COALESCE(ef.properties->>'category', 'venue') AS category,
+                          ef.properties->>'subcategory' AS subcategory,
+                          ST_Y(ST_PointOnSurface(ef.geom))::double precision AS lat,
+                          ST_X(ST_PointOnSurface(ef.geom))::double precision AS lng
+                     FROM enrichment_features ef
+                     JOIN enrichment_imports i ON i.id = ef.import_id
+                    WHERE i.layer = 'pois'
+                      AND upper(i.country_code) = upper($1)
+                      AND ef.properties->>'name' IS NOT NULL
+                      AND TRIM(ef.properties->>'name') <> ''
+                      AND lower(TRIM(ef.properties->>'name')) NOT IN ('bar', 'pub', 'lounge', 'restaurant', 'hotel', 'shop', 'store', 'market')
+                      AND ST_Intersects(ef.geom, ST_MakeEnvelope($2, $3, $4, $5, 4326))
+                      AND (
+                        lower(ef.properties->>'name') LIKE $6
+                        OR (cardinality($7::text[]) > 0 AND lower(COALESCE(ef.properties->>'subcategory', '')) = ANY($7::text[]))
+                      )
+                    ORDER BY
+                      CASE WHEN lower(ef.properties->>'name') LIKE $6 THEN 0 ELSE 1 END ASC,
+                      ST_Distance(
+                        ST_PointOnSurface(ef.geom)::geography,
+                        ST_SetSRID(ST_MakePoint($8, $9), 4326)::geography
+                      ) ASC
+                    LIMIT $10`,
+                  [
+                    market.code,
+                    bbox.west,
+                    bbox.south,
+                    bbox.east,
+                    bbox.north,
+                    namePattern,
+                    subMatches,
+                    anchorLng,
+                    anchorLat,
+                    remaining + 10,
+                  ],
+                ),
+              );
+              for (const row of osmRows) {
+                if (collected.length >= limit) break;
+                pushUnique({
+                  id: `osm:${row.external_id}`,
+                  name: row.name,
+                  category: row.subcategory || row.category,
+                  address: area ?? plan.city ?? market.labels.en,
+                  latitude: Number(row.lat),
+                  longitude: Number(row.lng),
+                  source: 'osm',
+                  radiusMeters,
+                });
+                osmHits++;
+              }
+            } catch {
+              // Ignore PostGIS fallback errors gracefully
+            }
+          }
+
+          // 3. Annotate each pinned place with nearest listed commercial billboard distance
+          if (this.db && collected.length > 0) {
+            try {
+              const sites: Array<{ code: string; latitude: number; longitude: number }> =
+                await this.db.transaction((manager) =>
+                  manager.query(
+                    `SELECT code, latitude, longitude
+                       FROM billboard_sites
+                      WHERE status = 'listed'
+                        AND demo_agency_id IS NULL
+                        AND research_agency_id IS NULL
+                        AND lower(country) = lower($1)`,
+                    [market.labels.en],
+                  ),
+                );
+              for (const place of collected) {
+                let bestDist = Infinity;
+                let bestCode: string | null = null;
+                for (const s of sites) {
+                  const dLat = (s.latitude - place.latitude) * 111_000;
+                  const dLng =
+                    (s.longitude - place.longitude) *
+                    111_000 *
+                    Math.cos((place.latitude * Math.PI) / 180);
+                  const d = Math.hypot(dLat, dLng);
+                  if (d < bestDist) {
+                    bestDist = d;
+                    bestCode = s.code;
+                  }
+                }
+                if (bestCode && Number.isFinite(bestDist)) {
+                  place.nearestFaceCode = bestCode;
+                  place.nearestFaceDistanceMeters = Math.round(bestDist);
+                }
+              }
+            } catch {
+              // optional distance enrichment
+            }
+          }
+
+          const finalPlaces = collected.slice(0, limit);
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: `Pinned ${finalPlaces.length} place${finalPlaces.length === 1 ? '' : 's'} (${query})`,
+            output: {
+              query,
+              area: area ?? (vp ? 'current map view' : plan.city ?? market.labels.en),
+              totalPinned: finalPlaces.length,
+              mapboxHits,
+              localVenueHits: osmHits,
+              radiusMeters,
+              places: finalPlaces.map((p) => ({
+                name: p.name,
+                category: p.category,
+                source: p.source,
+                latitude: Number(p.latitude.toFixed(5)),
+                longitude: Number(p.longitude.toFixed(5)),
+                nearestBoardCode: p.nearestFaceCode ?? null,
+                nearestBoardMeters: p.nearestFaceDistanceMeters ?? null,
+              })),
+            },
+            uiActions:
+              finalPlaces.length > 0
+                ? [
+                    {
+                      type: 'pin_places',
+                      places: finalPlaces,
+                      mode,
+                      radiusMeters,
+                      fitMap: true,
+                    },
+                  ]
+                : [],
+          };
+          break;
+        }
+
+        case 'clear_pinned_pois': {
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: 'Cleared pinned places',
+            output: { cleared: true },
+            uiActions: [{ type: 'clear_pinned_places' }],
+          };
+          break;
+        }
+
+        case 'set_map_layers': {
+          const layers: Partial<MapLayerVisibility> = {};
+          if (typeof args.relevantOnly === 'boolean') {
+            layers.relevantOnly = args.relevantOnly;
+            layers.unselectedBoards = !args.relevantOnly;
+          }
+          if (typeof args.unselectedBoards === 'boolean') layers.unselectedBoards = args.unselectedBoards;
+          if (typeof args.recommendedBoards === 'boolean') layers.recommendedBoards = args.recommendedBoards;
+          if (typeof args.inPlanBoards === 'boolean') layers.inPlanBoards = args.inPlanBoards;
+          if (typeof args.pois === 'boolean') layers.pois = args.pois;
+          if (typeof args.poiRings === 'boolean') layers.poiRings = args.poiRings;
+          if (typeof args.customPlaces === 'boolean') layers.customPlaces = args.customPlaces;
+          if (typeof args.trafficFlows === 'boolean') layers.trafficFlows = args.trafficFlows;
+          if (typeof args.corridorRings === 'boolean') layers.corridorRings = args.corridorRings;
+          const fmt = asString(args.boardFormat, 24);
+          if (fmt === 'all' || fmt === 'digital_led' || fmt === 'static' || fmt === '3d') {
+            layers.boardFormat = fmt;
+          }
+          const summaryBits: string[] = [];
+          if (layers.relevantOnly === true) summaryBits.push('relevant markers only');
+          if (layers.relevantOnly === false) summaryBits.push('all inventory shown');
+          if (layers.boardFormat && layers.boardFormat !== 'all') summaryBits.push(`${layers.boardFormat} boards`);
+          if (layers.trafficFlows === false) summaryBits.push('flows hidden');
+          if (layers.pois === false) summaryBits.push('POIs hidden');
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: summaryBits.length > 0 ? `Map: ${summaryBits.join(', ')}` : 'Updated map layers',
+            output: { appliedLayers: layers },
+            uiActions: [{ type: 'set_map_layers', layers }],
+          };
+          break;
+        }
+
+        case 'get_map_screen_state': {
+          const screen = plan.screenState ?? null;
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: 'Read live map & screen state',
+            output: {
+              country: plan.country ?? null,
+              city: plan.city ?? null,
+              budget: plan.budget ?? null,
+              currency: plan.currency ?? null,
+              startDate: plan.startDate ?? null,
+              endDate: plan.endDate ?? null,
+              selectedFaceCount: Array.isArray(plan.selectedFaceIds) ? plan.selectedFaceIds.length : 0,
+              screenState: screen,
+            },
+            uiActions: [],
+          };
+          break;
+        }
+
         default:
           throw new BadRequestException(`Unknown voice co-planner tool: ${toolName}`);
       }
@@ -1886,14 +2384,40 @@ function summarizeStudyForVoice(
       status: job.status,
       progress: job.progress,
       error: job.error,
+      doNotPollAgain: job.status === 'running' || job.status === 'queued',
       note:
         job.status === 'running' || job.status === 'queued'
-          ? 'The ADTM traffic routing and AAM/ACS forecast study is running now; the map will automatically light up with flow lines and ACS picks as soon as it completes, or call inspect_adtm_acs_study in a few seconds.'
+          ? 'The ADTM/AAM/ACS forecast is running in the background. DO NOT poll inspect_adtm_acs_study in a loop — tell the user briefly that it is running and you will automatically receive a [FORECAST COMPLETED] update with all ACS picks and 1+/N+ reach numbers as soon as it finishes.'
           : undefined,
     };
   }
   const base = result.audience.scenarios.find((s) => s.id === 'base');
   const activeDaypart = daypartId ?? 'weekday_morning';
+  const faceById = new Map(result.faces.map((f) => [f.faceId, f]));
+
+  const acsRecommendedPicks = result.composite.rows.map((row) => {
+    const face = faceById.get(row.faceId);
+    const activePeriod = face?.periods.find((p) => p.daypartId === activeDaypart) ?? face?.periods[0];
+    const dayFit = face?.periods
+      .filter((p) => !p.daypartId.endsWith('_evening') && p.viewabilityFit != null)
+      .reduce((m, p) => Math.max(m, Math.round(p.viewabilityFit ?? 0)), 0) ?? null;
+    const eveningPeriod = face?.periods.find((p) => p.daypartId === 'weekday_evening');
+    const eveningFit = eveningPeriod?.viewabilityFit != null ? Math.round(eveningPeriod.viewabilityFit) : null;
+    return {
+      rank: row.order,
+      faceId: row.faceId,
+      siteName: face?.siteName ?? row.faceId,
+      faceLabel: face?.faceLabel ?? '',
+      flightCost: row.flightCost,
+      incrementalReach1Plus: Math.round(row.incrementalReach1Plus ?? row.incrementalPeople ?? 0),
+      incrementalReachNPlus: Math.round(row.incrementalReachNPlus ?? 0),
+      directionalDemand: activePeriod?.directionalDemand != null ? Math.round(activePeriod.directionalDemand) : null,
+      dayFitPct: dayFit,
+      eveningFitPct: eveningFit,
+      unlitAtNight: eveningFit === 0 && (dayFit ?? 0) > 0,
+    };
+  });
+
   const topAdtmFaces = result.faces
     .map((f) => {
       const p = f.periods.find((row) => row.daypartId === activeDaypart) ?? f.periods[0];
@@ -1916,16 +2440,20 @@ function summarizeStudyForVoice(
     adtmRoutesComputed: result.routes.length,
     daypart: activeDaypart,
     aamTargetingStatus: result.targeting.status,
-    targetPopulation: result.targeting.population,
-    reach1Plus: base?.reach1Plus ?? null,
-    reachNPlus: base?.reachNPlus ?? null,
+    targetPopulation: result.targeting.population != null ? Math.round(result.targeting.population) : null,
+    minimumOpportunities: result.minimumOpportunities,
+    selectedPlanReach1Plus: base?.reach1Plus != null ? Math.round(base.reach1Plus) : null,
+    selectedPlanReachNPlus: base?.reachNPlus != null ? Math.round(base.reachNPlus) : null,
     averageFrequency: base?.averageOtsFrequency ?? null,
     acsStatus: result.composite.status,
     acsObjective: result.composite.objective,
     acsRecommendedCount: result.composite.selectedFaceIds.length,
     acsTotalCost: result.composite.totalCost,
     acsRemainingBudget: result.composite.remainingBudget,
+    acsReach1Plus: Math.round(result.composite.totalReach1Plus ?? 0),
+    acsReachNPlus: Math.round(result.composite.totalReachNPlus ?? 0),
     currency: result.composite.currency,
+    acsRecommendedPicks,
     topAdtmFaces,
     warnings: result.warnings.slice(0, 4),
   };

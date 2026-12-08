@@ -203,6 +203,70 @@ export interface RealtimeUsageReportRequest {
   standbySeconds?: number;
 }
 
+export interface MapLayerVisibility {
+  unselectedBoards: boolean;
+  recommendedBoards: boolean;
+  inPlanBoards: boolean;
+  pois: boolean;
+  poiRings: boolean;
+  trafficFlows: boolean;
+  corridorRings: boolean;
+  customPlaces: boolean;
+  boardFormat?: 'all' | 'digital_led' | 'static' | '3d';
+  relevantOnly?: boolean;
+}
+
+export interface MapPinnedPlace {
+  id: string;
+  name: string;
+  category: string;
+  address?: string | null;
+  latitude: number;
+  longitude: number;
+  source: 'mapbox' | 'osm' | 'custom';
+  radiusMeters?: number;
+  nearestFaceCode?: string | null;
+  nearestFaceDistanceMeters?: number | null;
+}
+
+export interface LiveScreenState {
+  activeTab: 'inventory' | 'strategy' | 'models' | 'plan';
+  daypart: string;
+  viewport?: {
+    centerLat: number;
+    centerLng: number;
+    zoom: number;
+    north: number;
+    south: number;
+    east: number;
+    west: number;
+    visibleBoardCount: number;
+  };
+  layers: MapLayerVisibility;
+  inspectedSite?: { id: string; code?: string; name: string; format?: string } | null;
+  pinnedPlacesCount: number;
+  pinnedPlaceNames: string[];
+  poiSummary?: {
+    totalPois: number;
+    coveredPois: number;
+    radiusMeters: number;
+    activeScenario: string;
+    categories: string[];
+  } | null;
+  studyState?: {
+    studyId: string | null;
+    status: 'idle' | 'queued' | 'running' | 'ready' | 'failed';
+    resultStatus?: 'ready' | 'partial' | 'unavailable' | null;
+    progress?: { completed: number; total: number; stage: string } | null;
+    picksCount?: number;
+    recommendedTotalCost?: number;
+    recommendedReach1Plus?: number;
+    recommendedReachNPlus?: number;
+    targetPopulation?: number | null;
+    error?: string | null;
+  };
+}
+
 export type RealtimeUiAction =
   | { type: 'plot_poi_strategy'; strategy: PoiStrategyResponse }
   | { type: 'select_scenario'; scenarioId: StrategyScenarioId }
@@ -236,6 +300,19 @@ export type RealtimeUiAction =
       startDate?: string;
       endDate?: string;
       objective?: 'reach' | 'frequency' | 'reach_and_frequency';
+    }
+  | {
+      type: 'pin_places';
+      places: MapPinnedPlace[];
+      mode: 'replace' | 'append';
+      radiusMeters?: number;
+      fitMap?: boolean;
+    }
+  | { type: 'clear_pinned_places' }
+  | {
+      type: 'set_map_layers';
+      layers: Partial<MapLayerVisibility>;
+      focusSiteIds?: string[] | null;
     };
 
 export interface RealtimeToolCallRequest {
@@ -260,6 +337,7 @@ export interface RealtimeToolCallRequest {
     objective?: 'reach' | 'frequency' | 'reach_and_frequency';
     minimumOpportunities?: number;
     target?: Record<string, unknown>;
+    screenState?: LiveScreenState;
   };
 }
 

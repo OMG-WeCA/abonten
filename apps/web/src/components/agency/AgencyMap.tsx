@@ -3,7 +3,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LayerGroup, Map as LeafletMap, Marker, TileLayer } from 'leaflet';
 import { Compass, LocateFixed, MapPin, Minus, Plus, RotateCw } from 'lucide-react';
-import type { StrategyPoiFeature } from '@abonten/contracts/poi-strategy';
+import type {
+  MapLayerVisibility,
+  MapPinnedPlace,
+  StrategyPoiFeature,
+} from '@abonten/contracts/poi-strategy';
 import { displayNumber } from '../../lib/locale-format';
 import { straightLineDistanceKm } from '../../lib/agency-planning';
 import {
@@ -18,10 +22,22 @@ import './agency-map.css';
 export interface AgencyMapSite {
   id: string;
   name: string;
+  format?: string;
   isDemo?: boolean;
   isResearchReference?: boolean;
   latitude: number;
   longitude: number;
+}
+
+export interface AgencyMapViewport {
+  centerLat: number;
+  centerLng: number;
+  zoom: number;
+  north: number;
+  south: number;
+  east: number;
+  west: number;
+  visibleBoardCount: number;
 }
 
 export interface AgencyMapProps {
@@ -37,6 +53,11 @@ export interface AgencyMapProps {
   routes?: readonly AgencyMapRoute[];
   pois?: readonly StrategyPoiFeature[];
   poiRadiusMeters?: number;
+  pinnedPlaces?: readonly MapPinnedPlace[];
+  pinnedPlacesVersion?: number;
+  layerVisibility?: MapLayerVisibility;
+  onToggleLayer?: (key: keyof MapLayerVisibility) => void;
+  onViewportChange?: (viewport: AgencyMapViewport) => void;
   flyToTarget?: { latitude: number; longitude: number; zoom?: number; version: number } | null;
   showUntiled?: boolean;
   panelLayout?: string;
@@ -153,16 +174,34 @@ export function AgencyMap({
   routes,
   pois,
   poiRadiusMeters = 500,
+  pinnedPlaces = [],
+  pinnedPlacesVersion = 0,
+  layerVisibility,
+  onToggleLayer,
+  onViewportChange,
   flyToTarget = null,
   showUntiled = false,
   panelLayout,
 }: AgencyMapProps) {
+  const layers: MapLayerVisibility = {
+    unselectedBoards: layerVisibility?.unselectedBoards ?? true,
+    recommendedBoards: layerVisibility?.recommendedBoards ?? true,
+    inPlanBoards: layerVisibility?.inPlanBoards ?? true,
+    pois: layerVisibility?.pois ?? true,
+    poiRings: layerVisibility?.poiRings ?? true,
+    trafficFlows: layerVisibility?.trafficFlows ?? true,
+    corridorRings: layerVisibility?.corridorRings ?? true,
+    customPlaces: layerVisibility?.customPlaces ?? true,
+    boardFormat: layerVisibility?.boardFormat ?? 'all',
+    relevantOnly: layerVisibility?.relevantOnly ?? false,
+  };
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<LeafletMap | null>(null);
   const leafletRef = useRef<typeof import('leaflet') | null>(null);
   const markersRef = useRef(new Map<string, { marker: Marker; state: string }>());
   const distanceLayerRef = useRef<LayerGroup | null>(null);
   const onSelectRef = useRef(onSelect);
+  const onViewportChangeRef = useRef(onViewportChange);
   const sitesRef = useRef(sites);
   const selectedRef = useRef(selectedId);
   const [ready, setReady] = useState(false);
@@ -171,6 +210,7 @@ export function AgencyMap({
   const [failed, setFailed] = useState(false);
   const [retryVersion, setRetryVersion] = useState(0);
   onSelectRef.current = onSelect;
+  onViewportChangeRef.current = onViewportChange;
   sitesRef.current = sites;
   selectedRef.current = selectedId;
   const fr = locale === 'fr';
@@ -306,7 +346,18 @@ export function AgencyMap({
     const map = mapRef.current;
     const L = leafletRef.current;
     if (!ready || !map || !L) return;
-    const visibleSites = sites.filter(validPoint);
+    const formatFilter = layers.boardFormat ?? 'all';
+    const visibleSites = sites.filter((site) => {
+      if (!validPoint(site)) return false;
+      const selected = selectedId === site.id;
+      const inPlan = shortlistIds.includes(site.id);
+      const recommended = recommendedIds.includes(site.id);
+      if (selected) return true;
+      if (formatFilter !== 'all' && site.format && site.format !== formatFilter) return false;
+      if (inPlan) return layers.inPlanBoards;
+      if (recommended) return layers.recommendedBoards;
+      return layers.unselectedBoards;
+    });
     const visibleIds = new Set(visibleSites.map((site) => site.id));
     for (const [id, entry] of markersRef.current) {
       if (!visibleIds.has(id)) {
@@ -412,12 +463,24 @@ export function AgencyMap({
           className: 'agency-map-name-tooltip',
         });
     }
-  }, [ready, mapVersion, sites, selectedId, shortlistIds, recommendedIds, locale]);
+  }, [
+    ready,
+    mapVersion,
+    sites,
+    selectedId,
+    shortlistIds,
+    recommendedIds,
+    locale,
+    layers.unselectedBoards,
+    layers.recommendedBoards,
+    layers.inPlanBoards,
+    layers.boardFormat,
+  ]);
 
   useEffect(() => {
     const map = mapRef.current;
     const L = leafletRef.current;
-    if (!ready || !map || !L || !studyArea) return;
+    if (!ready || !map || !L || !studyArea || !layers.corridorRings) return;
     const { center: c, radiusKm } = studyArea;
     if (!Number.isFinite(c.latitude) || !Number.isFinite(c.longitude) || radiusKm <= 0) return;
     const group = L.layerGroup().addTo(map);
@@ -441,7 +504,7 @@ export function AgencyMap({
     return () => {
       group.remove();
     };
-  }, [ready, mapVersion, studyArea?.center.latitude, studyArea?.center.longitude, studyArea?.radiusKm]);
+  }, [ready, mapVersion, studyArea?.center.latitude, studyArea?.center.longitude, studyArea?.radiusKm, layers.corridorRings]);
 
   useEffect(() => {
     if (ready) fitInventory();
@@ -558,7 +621,7 @@ export function AgencyMap({
   useEffect(() => {
     const map = mapRef.current;
     const L = leafletRef.current;
-    if (!ready || !map || !L || !routes?.length) return;
+    if (!ready || !map || !L || !routes?.length || !layers.trafficFlows) return;
     const chains = aggregateDirectionalFlows(routes, validPoint);
     if (!chains.length) return;
 
@@ -693,13 +756,13 @@ export function AgencyMap({
       map.off('zoomend', drawFlows);
       group.remove();
     };
-  }, [ready, mapVersion, routes]);
+  }, [ready, mapVersion, routes, layers.trafficFlows]);
 
   // Slice 7: Map-Sourced POI markers & trade-zone radius rings
   useEffect(() => {
     const map = mapRef.current;
     const L = leafletRef.current;
-    if (!ready || !map || !L || !pois || pois.length === 0) return;
+    if (!ready || !map || !L || !pois || pois.length === 0 || !layers.pois) return;
 
     const group = L.layerGroup().addTo(map);
     const validPois = pois.filter(
@@ -719,14 +782,16 @@ export function AgencyMap({
             : 'is-unselected';
 
       // Trade-zone radius ring
-      L.circle([poi.latitude, poi.longitude], {
-        radius: poiRadiusMeters,
-        className: `agency-map-poi-ring ${statusClass}`,
-        weight: poi.coverageStatus === 'covered' ? 1.8 : 1.5,
-        dashArray: poi.coverageStatus === 'no_listed_inventory' ? '5 5' : '6 4',
-        fillOpacity: poi.coverageStatus === 'covered' ? 0.11 : poi.coverageStatus === 'no_listed_inventory' ? 0.13 : 0.06,
-        interactive: false,
-      }).addTo(group);
+      if (layers.poiRings) {
+        L.circle([poi.latitude, poi.longitude], {
+          radius: poiRadiusMeters,
+          className: `agency-map-poi-ring ${statusClass}`,
+          weight: poi.coverageStatus === 'covered' ? 1.8 : 1.5,
+          dashArray: poi.coverageStatus === 'no_listed_inventory' ? '5 5' : '6 4',
+          fillOpacity: poi.coverageStatus === 'covered' ? 0.11 : poi.coverageStatus === 'no_listed_inventory' ? 0.13 : 0.06,
+          interactive: false,
+        }).addTo(group);
+      }
 
       // Safe DOM-built POI pin icon (never uses innerHTML on untrusted names)
       const pinEl = document.createElement('span');
@@ -775,7 +840,136 @@ export function AgencyMap({
     return () => {
       group.remove();
     };
-  }, [ready, mapVersion, pois, poiRadiusMeters, fr]);
+  }, [ready, mapVersion, pois, poiRadiusMeters, fr, layers.pois, layers.poiRings]);
+
+  // Mapbox / Venue Pinned Places (labeled pins + optional proximity rings)
+  useEffect(() => {
+    const map = mapRef.current;
+    const L = leafletRef.current;
+    if (!ready || !map || !L || !pinnedPlaces.length || !layers.customPlaces) return;
+
+    const group = L.layerGroup().addTo(map);
+    const validPlaces = pinnedPlaces.filter(
+      (p) =>
+        Number.isFinite(p.latitude) &&
+        Number.isFinite(p.longitude) &&
+        Math.abs(p.latitude) <= 90 &&
+        Math.abs(p.longitude) <= 180,
+    );
+    const showInlineLabels = validPlaces.length <= 18;
+
+    for (const place of validPlaces) {
+      if (layers.poiRings && place.radiusMeters && place.radiusMeters > 0) {
+        L.circle([place.latitude, place.longitude], {
+          radius: place.radiusMeters,
+          className: 'agency-map-place-ring',
+          weight: 1.4,
+          dashArray: '5 4',
+          fillOpacity: 0.08,
+          interactive: false,
+        }).addTo(group);
+      }
+
+      const wrapEl = document.createElement('span');
+      wrapEl.className = 'agency-map-place-wrap';
+      const dotEl = document.createElement('span');
+      dotEl.className = 'agency-map-place-dot';
+      wrapEl.append(dotEl);
+      if (showInlineLabels) {
+        const lblEl = document.createElement('span');
+        lblEl.className = 'agency-map-place-label';
+        lblEl.textContent = place.name;
+        wrapEl.append(lblEl);
+      }
+
+      const tooltipEl = document.createElement('div');
+      tooltipEl.className = 'agency-map-poi-tip';
+      const titleEl = document.createElement('strong');
+      titleEl.textContent = place.name;
+      const metaEl = document.createElement('span');
+      const srcLabel = place.source === 'mapbox' ? 'Mapbox Places' : place.source === 'osm' ? 'OSM Venue' : 'Pinned';
+      const boardMeta =
+        place.nearestFaceCode && place.nearestFaceDistanceMeters != null
+          ? ` · ${fr ? 'Panneau le plus proche' : 'Nearest board'}: ${place.nearestFaceCode} (${place.nearestFaceDistanceMeters} m)`
+          : '';
+      metaEl.textContent = `${place.category} · ${srcLabel}${boardMeta}`;
+      tooltipEl.append(titleEl, metaEl);
+
+      const marker = L.marker([place.latitude, place.longitude], {
+        pane: 'markerPane',
+        zIndexOffset: 500,
+        icon: L.divIcon({
+          html: wrapEl,
+          className: 'agency-map-place-marker',
+          iconSize: [24, 24],
+          iconAnchor: [11, 11],
+        }),
+      }).addTo(group);
+      marker.bindTooltip(tooltipEl, { direction: 'top', offset: [0, -14], opacity: 0.96 });
+    }
+
+    return () => {
+      group.remove();
+    };
+  }, [ready, mapVersion, pinnedPlaces, layers.customPlaces, layers.poiRings, fr]);
+
+  // Auto-fit map when new pinned places are dropped by Co-Planner
+  useEffect(() => {
+    const map = mapRef.current;
+    const L = leafletRef.current;
+    if (!ready || !map || !L || !pinnedPlacesVersion || !pinnedPlaces.length) return;
+    const valid = pinnedPlaces.filter(
+      (p) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude),
+    );
+    if (!valid.length) return;
+    if (valid.length === 1) {
+      map.flyTo([valid[0].latitude, valid[0].longitude], 14, { animate: motionAllowed(), duration: 0.6 });
+    } else {
+      map.fitBounds(
+        L.latLngBounds(valid.map((p) => [p.latitude, p.longitude] as [number, number])),
+        { ...mapPadding(map, selectedRef.current !== null), maxZoom: 14, animate: motionAllowed() },
+      );
+    }
+  }, [ready, mapVersion, pinnedPlacesVersion]);
+
+  // Report live map viewport (bounds, center, zoom, visible boards) to workspace & Live Voice Co-Planner
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const emit = () => {
+      const cb = onViewportChangeRef.current;
+      if (!cb) return;
+      const bounds = map.getBounds();
+      const c = map.getCenter();
+      let visibleBoardCount = 0;
+      for (const s of sitesRef.current) {
+        if (validPoint(s) && bounds.contains([s.latitude, s.longitude])) visibleBoardCount++;
+      }
+      cb({
+        centerLat: Number(c.lat.toFixed(5)),
+        centerLng: Number(c.lng.toFixed(5)),
+        zoom: map.getZoom(),
+        north: Number(bounds.getNorth().toFixed(5)),
+        south: Number(bounds.getSouth().toFixed(5)),
+        east: Number(bounds.getEast().toFixed(5)),
+        west: Number(bounds.getWest().toFixed(5)),
+        visibleBoardCount,
+      });
+    };
+    const scheduleEmit = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(emit, 250);
+    };
+    emit();
+    map.on('moveend', scheduleEmit);
+    map.on('zoomend', scheduleEmit);
+    return () => {
+      if (timer) clearTimeout(timer);
+      map.off('moveend', scheduleEmit);
+      map.off('zoomend', scheduleEmit);
+    };
+  }, [ready, mapVersion]);
 
   // Live camera flyTo from Strategy panel or Live Voice Co-Planner
   useEffect(() => {
@@ -879,48 +1073,122 @@ export function AgencyMap({
           </div>
           <div
             className="agency-map-legend"
-            aria-label={fr ? 'Légende des panneaux' : 'Billboard legend'}
+            aria-label={fr ? 'Légende et calques de la carte' : 'Map legend and layers'}
           >
-            <span>
-              <i className="agency-map-legend-symbol" aria-hidden="true" />
-              {labels.registered}
-            </span>
-            {recommendedIds.length > 0 && (
+            {onToggleLayer ? (
+              <button
+                type="button"
+                className={`agency-map-legend-btn${!layers.unselectedBoards ? ' is-off' : ''}`}
+                aria-pressed={layers.unselectedBoards}
+                onClick={() => onToggleLayer('unselectedBoards')}
+                title={fr ? 'Afficher/masquer les panneaux disponibles' : 'Toggle unselected background boards'}
+              >
+                <i className="agency-map-legend-symbol" aria-hidden="true" />
+                {labels.registered}
+              </button>
+            ) : (
               <span>
-                <i className="agency-map-legend-symbol is-recommended" aria-hidden="true" />
-                {labels.recommended}
+                <i className="agency-map-legend-symbol" aria-hidden="true" />
+                {labels.registered}
               </span>
             )}
-            <span>
-              <i className="agency-map-legend-symbol is-shortlisted" aria-hidden="true">
-                #
-              </i>
-              {labels.shortlisted}
-            </span>
+            {recommendedIds.length > 0 &&
+              (onToggleLayer ? (
+                <button
+                  type="button"
+                  className={`agency-map-legend-btn${!layers.recommendedBoards ? ' is-off' : ''}`}
+                  aria-pressed={layers.recommendedBoards}
+                  onClick={() => onToggleLayer('recommendedBoards')}
+                >
+                  <i className="agency-map-legend-symbol is-recommended" aria-hidden="true" />
+                  {labels.recommended}
+                </button>
+              ) : (
+                <span>
+                  <i className="agency-map-legend-symbol is-recommended" aria-hidden="true" />
+                  {labels.recommended}
+                </span>
+              ))}
+            {onToggleLayer ? (
+              <button
+                type="button"
+                className={`agency-map-legend-btn${!layers.inPlanBoards ? ' is-off' : ''}`}
+                aria-pressed={layers.inPlanBoards}
+                onClick={() => onToggleLayer('inPlanBoards')}
+              >
+                <i className="agency-map-legend-symbol is-shortlisted" aria-hidden="true">
+                  #
+                </i>
+                {labels.shortlisted}
+              </button>
+            ) : (
+              <span>
+                <i className="agency-map-legend-symbol is-shortlisted" aria-hidden="true">
+                  #
+                </i>
+                {labels.shortlisted}
+              </span>
+            )}
             <span>
               <i className="agency-map-legend-symbol is-selected" aria-hidden="true" />
               {labels.selected}
             </span>
-            {routes && routes.length > 0 && (
-              <span>
-                <i className="agency-map-legend-flow" aria-hidden="true" />
-                {fr ? 'Flux modélisé relatif' : 'Relative modeled flow'}
-              </span>
-            )}
-            {studyArea && (
-              <span>
-                <i className="agency-map-legend-rings" aria-hidden="true" />
-                {fr
-                  ? `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km bassin`
-                  : `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km feeder`}
-              </span>
-            )}
+            {routes && routes.length > 0 &&
+              (onToggleLayer ? (
+                <button
+                  type="button"
+                  className={`agency-map-legend-btn${!layers.trafficFlows ? ' is-off' : ''}`}
+                  aria-pressed={layers.trafficFlows}
+                  onClick={() => onToggleLayer('trafficFlows')}
+                >
+                  <i className="agency-map-legend-flow" aria-hidden="true" />
+                  {fr ? 'Flux modélisé relatif' : 'Relative modeled flow'}
+                </button>
+              ) : (
+                <span>
+                  <i className="agency-map-legend-flow" aria-hidden="true" />
+                  {fr ? 'Flux modélisé relatif' : 'Relative modeled flow'}
+                </span>
+              ))}
+            {studyArea &&
+              (onToggleLayer ? (
+                <button
+                  type="button"
+                  className={`agency-map-legend-btn${!layers.corridorRings ? ' is-off' : ''}`}
+                  aria-pressed={layers.corridorRings}
+                  onClick={() => onToggleLayer('corridorRings')}
+                >
+                  <i className="agency-map-legend-rings" aria-hidden="true" />
+                  {fr
+                    ? `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km bassin`
+                    : `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km feeder`}
+                </button>
+              ) : (
+                <span>
+                  <i className="agency-map-legend-rings" aria-hidden="true" />
+                  {fr
+                    ? `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km bassin`
+                    : `${studyArea.radiusKm} km local · ${studyOuterRadiusKm(studyArea.radiusKm)} km feeder`}
+                </span>
+              ))}
             {pois && pois.length > 0 && (
               <>
-                <span>
-                  <i className="agency-map-legend-poi is-covered" aria-hidden="true" />
-                  {fr ? `POI couvert (${poiRadiusMeters} m)` : `Covered POI (${poiRadiusMeters}m)`}
-                </span>
+                {onToggleLayer ? (
+                  <button
+                    type="button"
+                    className={`agency-map-legend-btn${!layers.pois ? ' is-off' : ''}`}
+                    aria-pressed={layers.pois}
+                    onClick={() => onToggleLayer('pois')}
+                  >
+                    <i className="agency-map-legend-poi is-covered" aria-hidden="true" />
+                    {fr ? `POI couvert (${poiRadiusMeters} m)` : `Covered POI (${poiRadiusMeters}m)`}
+                  </button>
+                ) : (
+                  <span>
+                    <i className="agency-map-legend-poi is-covered" aria-hidden="true" />
+                    {fr ? `POI couvert (${poiRadiusMeters} m)` : `Covered POI (${poiRadiusMeters}m)`}
+                  </span>
+                )}
                 <span>
                   <i className="agency-map-legend-poi is-gap" aria-hidden="true" />
                   {fr ? 'Écart magasin' : 'Floor gap'}
@@ -932,6 +1200,40 @@ export function AgencyMap({
                   </span>
                 )}
               </>
+            )}
+            {pinnedPlaces.length > 0 &&
+              (onToggleLayer ? (
+                <button
+                  type="button"
+                  className={`agency-map-legend-btn${!layers.customPlaces ? ' is-off' : ''}`}
+                  aria-pressed={layers.customPlaces}
+                  onClick={() => onToggleLayer('customPlaces')}
+                >
+                  <i className="agency-map-legend-poi is-place" aria-hidden="true" />
+                  {fr ? `Lieux épinglés (${pinnedPlaces.length})` : `Pinned places (${pinnedPlaces.length})`}
+                </button>
+              ) : (
+                <span>
+                  <i className="agency-map-legend-poi is-place" aria-hidden="true" />
+                  {fr ? `Lieux épinglés (${pinnedPlaces.length})` : `Pinned places (${pinnedPlaces.length})`}
+                </span>
+              ))}
+            {onToggleLayer && (recommendedIds.length > 0 || shortlistIds.length > 0 || pinnedPlaces.length > 0 || (pois && pois.length > 0)) && (
+              <button
+                type="button"
+                data-testid="map-relevant-only-toggle"
+                className={`agency-map-legend-btn is-focus-pill${!layers.unselectedBoards ? ' is-active' : ''}`}
+                aria-pressed={!layers.unselectedBoards}
+                onClick={() => onToggleLayer('relevantOnly')}
+              >
+                {!layers.unselectedBoards
+                  ? fr
+                    ? 'Afficher tout l’inventaire'
+                    : 'Show all inventory'
+                  : fr
+                    ? 'Pertinents uniquement'
+                    : 'Relevant only'}
+              </button>
             )}
           </div>
         </>

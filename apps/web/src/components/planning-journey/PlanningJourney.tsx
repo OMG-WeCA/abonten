@@ -28,7 +28,7 @@ import { AccountLoading, AccountRecovery } from '../account/WorkspaceFrame';
 import { useAuth, type OrganizationSummary } from '../auth/AuthProvider';
 import { useLocale } from '../LocaleProvider';
 import { useTheme } from '../ThemeProvider';
-import { AgencyMap, type AgencyMapSite } from '../agency/AgencyMap';
+import { AgencyMap, type AgencyMapSite, type AgencyMapViewport } from '../agency/AgencyMap';
 import { PlanningDraftDialog } from '../agency/PlanningDraftDialog';
 import { PlanningReplacementDialog } from '../agency/PlanningReplacementDialog';
 import { workspaceAccessState } from '../../lib/account-session-recovery';
@@ -86,6 +86,9 @@ import {
   fetchPoiCategories,
 } from '../../lib/poi-strategy-api';
 import type {
+  LiveScreenState,
+  MapLayerVisibility,
+  MapPinnedPlace,
   PoiCategoryMeta,
   PoiStrategyRequest,
   PoiStrategyResponse,
@@ -342,6 +345,21 @@ function Workspace({
     zoom?: number;
     version: number;
   } | null>(null);
+  const [pinnedPlaces, setPinnedPlaces] = useState<MapPinnedPlace[]>([]);
+  const [pinnedPlacesVersion, setPinnedPlacesVersion] = useState(0);
+  const [layerVisibility, setLayerVisibility] = useState<MapLayerVisibility>({
+    unselectedBoards: true,
+    recommendedBoards: true,
+    inPlanBoards: true,
+    pois: true,
+    poiRings: true,
+    trafficFlows: true,
+    corridorRings: true,
+    customPlaces: true,
+    boardFormat: 'all',
+    relevantOnly: false,
+  });
+  const [mapViewport, setMapViewport] = useState<AgencyMapViewport | null>(null);
   const autoStrategyLoadedRef = useRef<string>('');
   const strategyAbortRef = useRef<AbortController | null>(null);
   const strategyReqGenRef = useRef(0);
@@ -1004,6 +1022,7 @@ function Workspace({
         records.set(record.id, {
           id: record.id,
           name: record.name,
+          format: record.format,
           ...point,
           isDemo: record.isDemo,
           isResearchReference: record.isResearchReference,
@@ -1233,6 +1252,12 @@ function Workspace({
         },
       }));
       if (action.openForecast) {
+        setLayerVisibility((prev) => ({
+          ...prev,
+          recommendedBoards: true,
+          trafficFlows: true,
+          corridorRings: true,
+        }));
         setRailCollapsed(false);
         setInspectedSiteId(null);
         setRailTab('models');
@@ -1243,6 +1268,26 @@ function Workspace({
       setRailCollapsed(false);
       setInspectedSiteId(null);
       setRailTab(action.tab);
+    } else if (action.type === 'pin_places') {
+      setPinnedPlaces((prev) =>
+        action.mode === 'append'
+          ? [...prev, ...action.places.filter((p) => !prev.some((x) => x.id === p.id))]
+          : action.places,
+      );
+      setLayerVisibility((prev) => ({ ...prev, customPlaces: true }));
+      if (action.fitMap !== false) {
+        setPinnedPlacesVersion((v) => v + 1);
+      }
+    } else if (action.type === 'clear_pinned_places') {
+      setPinnedPlaces([]);
+    } else if (action.type === 'set_map_layers') {
+      setLayerVisibility((prev) => {
+        const next = { ...prev, ...action.layers };
+        if (typeof action.layers.relevantOnly === 'boolean') {
+          next.unselectedBoards = !action.layers.relevantOnly;
+        }
+        return next;
+      });
     } else if (action.type === 'update_plan_brief') {
       setDraft((prev) => ({
         ...prev,
@@ -1311,6 +1356,88 @@ function Workspace({
         `POI · ${poiStrategy!.radiusMeters} m · ${activePoiScenario.poisCovered}/${activePoiScenario.totalPois}`,
       )
     : null;
+
+  function handleToggleMapLayer(key: keyof MapLayerVisibility) {
+    setLayerVisibility((prev) => {
+      if (key === 'relevantOnly') {
+        const nextRelevant = prev.unselectedBoards;
+        return {
+          ...prev,
+          relevantOnly: nextRelevant,
+          unselectedBoards: !nextRelevant,
+        };
+      }
+      if (key === 'boardFormat') return prev;
+      const nextVal = !prev[key];
+      return {
+        ...prev,
+        [key]: nextVal,
+        ...(key === 'unselectedBoards' ? { relevantOnly: !nextVal } : {}),
+      };
+    });
+  }
+
+  const liveScreenState = useMemo<LiveScreenState>(() => {
+    const inspectedSite = inspectedSiteId
+      ? mapSites.find((s) => s.id === inspectedSiteId) ?? null
+      : null;
+    const jobStatus = study.job?.status;
+    const studyStatus: NonNullable<LiveScreenState['studyState']>['status'] =
+      jobStatus === 'queued' ||
+      jobStatus === 'running' ||
+      jobStatus === 'ready' ||
+      jobStatus === 'failed'
+        ? jobStatus
+        : 'idle';
+    const effectiveResult = study.result ?? study.job?.result ?? null;
+    return {
+      activeTab: railTab,
+      daypart,
+      ...(mapViewport ? { viewport: mapViewport } : {}),
+      layers: layerVisibility,
+      inspectedSite: inspectedSite
+        ? { id: inspectedSite.id, name: inspectedSite.name, format: inspectedSite.format }
+        : null,
+      pinnedPlacesCount: pinnedPlaces.length,
+      pinnedPlaceNames: pinnedPlaces.slice(0, 10).map((p) => p.name),
+      poiSummary:
+        poiStrategy && activePoiScenario
+          ? {
+              totalPois: activePoiScenario.totalPois,
+              coveredPois: activePoiScenario.poisCovered,
+              radiusMeters: poiStrategy.radiusMeters,
+              activeScenario: activePoiScenario.id,
+              categories: Array.from(new Set(poiStrategy.pois.map((p) => p.category))),
+            }
+          : null,
+      studyState: {
+        studyId: study.job?.id ?? draft.modelControls?.studyId ?? null,
+        status: studyStatus,
+        resultStatus: effectiveResult?.status ?? null,
+        progress: study.job?.progress ?? null,
+        picksCount: effectiveResult?.composite?.selectedFaceIds?.length,
+        recommendedTotalCost: effectiveResult?.composite?.totalCost,
+        recommendedReach1Plus: effectiveResult?.composite?.totalReach1Plus,
+        recommendedReachNPlus: effectiveResult?.composite?.totalReachNPlus,
+        targetPopulation: effectiveResult?.targeting?.population ?? null,
+        error: study.job?.error?.message ?? (study.error || null),
+      },
+    };
+  }, [
+    railTab,
+    daypart,
+    mapViewport,
+    layerVisibility,
+    inspectedSiteId,
+    mapSites,
+    pinnedPlaces,
+    poiStrategy,
+    activePoiScenario,
+    study.job,
+    study.result,
+    study.error,
+    draft.modelControls?.studyId,
+  ]);
 
   useUnsavedNavigation(
     work.saveState === 'saving' ||
@@ -1998,6 +2125,11 @@ function Workspace({
             studyArea={studyAreaOverlay}
             pois={poiStrategy?.pois}
             poiRadiusMeters={poiStrategy?.radiusMeters ?? strategyConfig.radiusMeters}
+            pinnedPlaces={pinnedPlaces}
+            pinnedPlacesVersion={pinnedPlacesVersion}
+            layerVisibility={layerVisibility}
+            onToggleLayer={handleToggleMapLayer}
+            onViewportChange={setMapViewport}
             flyToTarget={flyToTarget}
             onSelect={(siteId) => {
               setInspectedSiteId(siteId);
@@ -2086,6 +2218,7 @@ function Workspace({
               minimumOpportunities={Math.max(1, Number(threshold) || 4)}
               target={(draft.planning?.targetGroup.criteria ?? modelControls.target ?? {}) as Record<string, unknown>}
               strategy={poiStrategy}
+              screenState={liveScreenState}
               onUiAction={handleRealtimeUiAction}
               onOpenChat={() => {
                 setVoiceOpen(false);

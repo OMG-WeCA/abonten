@@ -573,3 +573,95 @@
   border-color: var(--color-warning);
   background: color-mix(in srgb, var(--color-warning) 30%, transparent);
 }
+.agency-map-legend-poi.is-place {
+  border-style: solid;
+  border-color: var(--color-accent-violet, var(--color-primary));
+  background: color-mix(in srgb, var(--color-accent-violet, var(--color-primary)) 35%, transparent);
+}
+.agency-map-legend-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: opacity 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.agency-map-legend-btn:hover {
+  background: color-mix(in srgb, var(--color-foreground) 8%, transparent);
+}
+.agency-map-legend-btn.is-off {
+  opacity: 0.42;
+  text-decoration: line-through;
+}
+.agency-map-legend-btn.is-focus-pill {
+  margin-top: 2px;
+  padding: 3px 8px;
+  border-color: color-mix(in srgb, var(--color-border) 90%, transparent);
+  background: color-mix(in srgb, var(--color-surface) 85%, transparent);
+  font-weight: 600;
+}
+.agency-map-legend-btn.is-focus-pill.is-active {
+  border-color: var(--color-accent-gold, var(--color-warning));
+  color: var(--color-accent-gold, var(--color-warning));
+  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+}
+
+/* Custom Mapbox / Venue Pinned Places */
+.agency-map-place-ring {
+  stroke: var(--color-accent-violet, var(--color-primary));
+  fill: var(--color-accent-violet, var(--color-primary));
+}
+.agency-map-place-marker {
+  background: transparent;
+  border: 0;
+}
+.agency-map-place-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transform: translate(-11px, -11px);
+  pointer-events: auto;
+}
+.agency-map-place-dot {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  background: var(--color-accent-violet, var(--color-primary));
+  border: 2px solid var(--color-background);
+  box-shadow: 0 3px 8px color-mix(in srgb, var(--color-background) 80%, transparent);
+}
+.agency-map-place-dot::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-foreground);
+}
+.agency-map-place-label {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--color-foreground);
+  background: color-mix(in srgb, var(--color-background) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-accent-violet, var(--color-primary)) 55%, var(--color-border));
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--color-background) 70%, transparent);
+}

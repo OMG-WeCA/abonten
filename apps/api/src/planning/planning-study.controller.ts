@@ -70,6 +70,15 @@ export class PlanningStudyController {
     res.once('close', cancel);
     try {
       return await run(abort.signal);
+    } catch (err) {
+      // Client disconnected or superseded an in-flight study request — do not log as a 500 crash.
+      if (
+        abort.signal.aborted &&
+        (err instanceof Error && (err.name === 'AbortError' || err.message.includes('aborted')))
+      ) {
+        return undefined as T;
+      }
+      throw err;
     } finally {
       req.off('aborted', cancel);
       res.off('close', cancel);

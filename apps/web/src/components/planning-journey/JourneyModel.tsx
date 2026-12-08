@@ -926,11 +926,31 @@ export function JourneyModel({
                                   {t('Demand', 'Demande')} {Math.round(period.directionalDemand)}
                                 </span>
                               )}
-                              {period?.viewabilityFit != null && (
-                                <span className="acs-metric-pill">
-                                  {t('Fit', 'Visib.')} {Math.round(period.viewabilityFit)}%
-                                </span>
-                              )}
+                              {period?.viewabilityFit != null && (() => {
+                                const fitPct = Math.round(period.viewabilityFit);
+                                const isEvening = daypart.endsWith('_evening');
+                                const bestDayFit = face?.periods
+                                  .filter((p) => !p.daypartId.endsWith('_evening') && p.viewabilityFit != null)
+                                  .reduce((max, p) => Math.max(max, Math.round(p.viewabilityFit ?? 0)), 0) ?? 0;
+                                const unlitAtNight = isEvening && fitPct === 0 && bestDayFit > 0;
+                                return (
+                                  <span
+                                    className="acs-metric-pill"
+                                    title={
+                                      unlitAtNight
+                                        ? t(
+                                            `Unlit during evening/night hours (Daytime Viewability Fit: ${bestDayFit}%)`,
+                                            `Non éclairé le soir/nuit (Visibilité jour : ${bestDayFit} %)`,
+                                          )
+                                        : undefined
+                                    }
+                                  >
+                                    {unlitAtNight
+                                      ? t(`Night unlit · Day ${bestDayFit}%`, `Nuit non éclairé · Jour ${bestDayFit}%`)
+                                      : `${t('Fit', 'Visib.')} ${fitPct}%`}
+                                  </span>
+                                );
+                              })()}
                             </div>
                           </div>
                         </button>

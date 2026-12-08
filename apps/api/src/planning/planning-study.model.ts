@@ -1759,17 +1759,36 @@ export function composeStudy(
   const unresolved = evidence.periods.some((period) =>
     periodHasBlockingRoutingGap(period.pairs, used),
   );
-  for (const face of scored)
-    if (face.periods.some((period) => period.passingWeight > 0 && period.viewabilityFit === null))
+  const nonBlockingFaceWarnings: string[] = [];
+  const unresolvedFaces = scored.filter((face) =>
+    face.periods.some((period) => period.passingWeight > 0 && period.viewabilityFit === null),
+  );
+  // In a large corridor study (>= 5 faces), a small minority (< 20%) of unselected faces with
+  // an ambiguous interchange crossing should be warned and excluded from ACS rather than
+  // flipping the entire corridor forecast to `partial`.
+  const minorUnselectedOnly =
+    scored.length >= 5 &&
+    unresolvedFaces.length > 0 &&
+    unresolvedFaces.length / scored.length < 0.2 &&
+    unresolvedFaces.every((face) => !face.selected);
+  for (const face of unresolvedFaces) {
+    const action = face.periods
+      .flatMap((period) => period.unavailableReasons)
+      .filter((value, index, all) => all.indexOf(value) === index)
+      .join(' ');
+    if (minorUnselectedOnly) {
+      nonBlockingFaceWarnings.push(
+        `${face.siteName}, ${face.faceLabel}: excluded from viewability scoring (${action || 'unresolved road crossing'}).`,
+      );
+    } else {
       issues.push({
         code: 'FACE_VIEWABILITY_UNRESOLVED',
         faceId: face.faceId,
         message: `${face.siteName}, ${face.faceLabel}: viewability is unresolved.`,
-        action: face.periods
-          .flatMap((period) => period.unavailableReasons)
-          .filter((value, index, all) => all.indexOf(value) === index)
-          .join(' '),
+        action,
       });
+    }
+  }
   if (!diagnostics.stable && (unresolved || diagnostics.referenceCount < 24))
     issues.push({
       code: 'SAMPLE_REFERENCE_SHORTFALL',
@@ -2225,6 +2244,7 @@ export function composeStudy(
     issues,
     warnings: [
       ...evidence.warnings,
+      ...nonBlockingFaceWarnings,
       ...(failures.get('no_route') && !unresolved
         ? [
             `${failures.get('no_route')} directed-pair departures had no drivable road connection (e.g., unbridged island or waterway) and carry zero vehicular flow.`,

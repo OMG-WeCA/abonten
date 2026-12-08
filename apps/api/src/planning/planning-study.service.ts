@@ -1207,7 +1207,7 @@ export class PlanningStudyService implements OnModuleDestroy {
           generatedByHomePurpose,
         };
         for (let start = 0; start < pairIds.length;) {
-          const batchSize = this.running.size > 1 ? 1 : 2;
+          const batchSize = this.running.size > 1 ? 2 : 4;
           const batch = pairIds.slice(start, start + batchSize);
           start += batch.length;
           const entries = await Promise.all(
