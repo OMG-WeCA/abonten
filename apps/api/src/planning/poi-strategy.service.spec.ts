@@ -379,6 +379,7 @@ describe('PlanningRealtimeService', () => {
       return origEval(...args);
     };
 
+    let capturedPayload: Record<string, unknown> | null = null;
     const svc = new PlanningRealtimeService(
       makeConfig({ OPENAI_API_KEY: 'sk-test', OPENAI_REALTIME_ENABLED: 'true' }),
       redis,
@@ -387,17 +388,37 @@ describe('PlanningRealtimeService', () => {
       makeMarketplace(),
       {
         timeoutMs: 5000,
-        fetch: (async () =>
-          new Response(JSON.stringify({ value: 'ek_ephemeral_123', expires_at: 9999999999 }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })) as typeof fetch,
+        fetch: (async (_url, init) => {
+          capturedPayload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          return new Response(
+            JSON.stringify({
+              session: { id: 'live_test_123' },
+              transport: { type: 'webrtc', sdp: 'v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\n' },
+            }),
+            {
+              status: 201,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }) as typeof fetch,
       },
     );
 
-    const s1 = await svc.createSession({ user: ACTOR.user as never, orgId: ACTOR.orgId }, { locale: 'en' });
-    const s2 = await svc.createSession({ user: ACTOR.user as never, orgId: ACTOR.orgId }, { locale: 'fr' });
-    assert.equal(s1.clientSecret, 'ek_ephemeral_123');
+    const s1 = await svc.createSession(
+      { user: ACTOR.user as never, orgId: ACTOR.orgId },
+      { locale: 'en', sdp: 'v=0\r\no=browser 1 1 IN IP4 0.0.0.0\r\n' },
+    );
+    const s2 = await svc.createSession(
+      { user: ACTOR.user as never, orgId: ACTOR.orgId },
+      { locale: 'fr', sdp: 'v=0\r\no=browser 2 2 IN IP4 0.0.0.0\r\n' },
+    );
+    assert.equal(s1.protocol, 'live');
+    assert.equal(s1.model, 'gpt-live-1.1');
+    assert.equal(s1.delegationModel, 'gpt-6.2-sol');
+    assert.equal(s1.delegationReasoningEffort, 'medium');
+    assert.equal(s1.liveSessionId, 'live_test_123');
+    assert.ok(s1.sdpAnswer?.startsWith('v=0'));
+    assert.equal((capturedPayload as { session?: { delegation?: { responses?: { model?: string } } } } | null)?.session?.delegation?.responses?.model, 'gpt-6.2-sol');
     assert.ok(s2.sessionId !== s1.sessionId);
 
     // 3rd concurrent session must fail with 429
@@ -509,7 +530,10 @@ describe('PlanningRealtimeService', () => {
       NotFoundException,
     );
 
-    const s3 = await svc.createSession({ user: ACTOR.user as never, orgId: ACTOR.orgId }, { locale: 'en' });
+    const s3 = await svc.createSession(
+      { user: ACTOR.user as never, orgId: ACTOR.orgId },
+      { locale: 'en', sdp: 'v=0\r\no=browser 3 3 IN IP4 0.0.0.0\r\n' },
+    );
     assert.ok(s3.sessionId);
   });
 });

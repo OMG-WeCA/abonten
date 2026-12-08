@@ -49,11 +49,14 @@ export interface RealtimeActor {
 
 interface RealtimeLeaseRecord {
   sessionId: string;
+  liveSessionId?: string;
+  protocol: 'live' | 'realtime';
   userId: string;
   orgId: string;
   contextKey: string;
   locale: 'en' | 'fr';
   model: string;
+  delegationModel?: string;
   createdAt: number;
   maxSessionSeconds: number;
   expiresAtMs: number;
@@ -81,7 +84,10 @@ interface StoredSessionStrategy {
   }>;
 }
 
-const DEFAULT_REALTIME_MODEL = 'gpt-realtime';
+const DEFAULT_LIVE_MODEL = 'gpt-live-1.1';
+const DEFAULT_DELEGATION_MODEL = 'gpt-6.2-sol';
+const DEFAULT_DELEGATION_REASONING_EFFORT: 'low' | 'medium' | 'high' = 'medium';
+const DEFAULT_STANDBY_IDLE_SECONDS = 30;
 const DEFAULT_VOICE = 'cedar';
 const ALLOWED_VOICES = new Set([
   'alloy',
@@ -520,7 +526,30 @@ export class PlanningRealtimeService {
   }
 
   get model(): string {
-    return (this.config.get<string>('OPENAI_REALTIME_MODEL') ?? DEFAULT_REALTIME_MODEL).trim();
+    return (
+      this.config.get<string>('OPENAI_LIVE_MODEL') ??
+      this.config.get<string>('OPENAI_REALTIME_MODEL') ??
+      DEFAULT_LIVE_MODEL
+    ).trim();
+  }
+
+  get isLiveProtocol(): boolean {
+    return this.model.toLowerCase().startsWith('gpt-live');
+  }
+
+  get delegationModel(): string {
+    return (
+      this.config.get<string>('OPENAI_LIVE_DELEGATION_MODEL') ?? DEFAULT_DELEGATION_MODEL
+    ).trim();
+  }
+
+  get delegationReasoningEffort(): 'low' | 'medium' | 'high' {
+    const raw = (
+      this.config.get<string>('OPENAI_LIVE_REASONING_EFFORT') ?? DEFAULT_DELEGATION_REASONING_EFFORT
+    )
+      .trim()
+      .toLowerCase();
+    return raw === 'low' || raw === 'high' ? raw : 'medium';
   }
 
   get configured(): boolean {
@@ -651,11 +680,13 @@ export class PlanningRealtimeService {
     }
     const lease: RealtimeLeaseRecord = {
       sessionId,
+      protocol: this.isLiveProtocol ? 'live' : 'realtime',
       userId: actor.user.userId,
       orgId: actor.orgId,
       contextKey,
       locale,
       model: this.model,
+      ...(this.isLiveProtocol ? { delegationModel: this.delegationModel } : {}),
       createdAt: nowMs,
       maxSessionSeconds,
       expiresAtMs: sessionDeadlineAt,
@@ -692,6 +723,132 @@ export class PlanningRealtimeService {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.runtime.timeoutMs);
+
+    // Primary path: OpenAI GPT-Live (`/v1/live/sessions`) with full-duplex voice,
+    // WebRTC standby billing ($0.02/min idle vs $0.05/min active), and Responses delegation
+    // to `gpt-6.2-sol` with `reasoning.effort = "medium"`.
+    if (this.isLiveProtocol) {
+      const rawSdp = typeof body.sdp === 'string' ? body.sdp : '';
+      const offerSdp = rawSdp.trim()
+        ? `${rawSdp.replace(/\r?\n/g, '\r\n').trimEnd()}\r\n`
+        : '';
+      if (!offerSdp) {
+        await releaseReservedSlot();
+        clearTimeout(timer);
+        throw new BadRequestException('WebRTC SDP offer (sdp) is required to start a live voice session.');
+      }
+
+      let liveSessionId = '';
+      let sdpAnswer = '';
+      try {
+        const res = await this.runtime.fetch('https://api.openai.com/v1/live/sessions', {
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            Authorization: `Bearer ${this.apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            session: {
+              model: this.model,
+              instructions,
+              audio: {
+                output: {
+                  voice,
+                },
+              },
+              idle_timeout_s: DEFAULT_STANDBY_IDLE_SECONDS,
+              wake_policy: { type: 'speech' },
+              delegation: {
+                type: 'responses',
+                responses: {
+                  model: this.delegationModel,
+                  reasoning: { effort: this.delegationReasoningEffort },
+                  tools: REALTIME_COPLANNER_TOOLS,
+                },
+              },
+              client: {
+                data_channel: {
+                  allowed_client_events: [
+                    'response.item.create',
+                    'response.create',
+                    'session.input_audio.mute',
+                    'session.input_audio.unmute',
+                    'session.close',
+                  ],
+                  allowed_server_events: 'all',
+                },
+              },
+            },
+            transport: {
+              type: 'webrtc',
+              sdp: offerSdp,
+            },
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          if (res.status === 429) {
+            throw new HttpException('Voice service is busy. Please try again in a moment.', 429);
+          }
+          if (res.status === 401 || res.status === 403) {
+            throw new ServiceUnavailableException(
+              'Voice credentials are not authorized for OpenAI GPT-Live.',
+            );
+          }
+          throw new BadGatewayException(
+            `Could not initialize GPT-Live session (upstream HTTP ${res.status}${errText ? `: ${errText.slice(0, 160)}` : ''}).`,
+          );
+        }
+
+        const payload = (await res.json()) as {
+          session?: { id?: string };
+          transport?: { type?: string; sdp?: string };
+        };
+        liveSessionId = payload.session?.id ?? '';
+        sdpAnswer = payload.transport?.sdp ?? '';
+        if (!sdpAnswer) {
+          throw new BadGatewayException('OpenAI GPT-Live did not return a WebRTC SDP answer.');
+        }
+
+        lease.liveSessionId = liveSessionId || undefined;
+        await this.redis.instance.set(
+          this.leaseKey(sessionId),
+          JSON.stringify(lease),
+          'EX',
+          maxSessionSeconds,
+        );
+      } catch (error) {
+        await releaseReservedSlot();
+        if (error instanceof HttpException) throw error;
+        throw new BadGatewayException('Could not reach OpenAI GPT-Live service.');
+      } finally {
+        clearTimeout(timer);
+      }
+
+      return {
+        sessionId,
+        protocol: 'live',
+        liveSessionId: liveSessionId || undefined,
+        sdpAnswer,
+        clientSecret: '',
+        expiresAt: Math.floor(sessionDeadlineAt / 1000),
+        model: this.model,
+        delegationModel: this.delegationModel,
+        delegationReasoningEffort: this.delegationReasoningEffort,
+        voice,
+        leaseSeconds: maxSessionSeconds,
+        maxSessionSeconds,
+        sessionDeadlineAt,
+        realtimeUrl: 'https://api.openai.com/v1/live/sessions',
+        instructions,
+        tools: REALTIME_COPLANNER_TOOLS,
+      };
+    }
+
+    // Legacy fallback path when OPENAI_REALTIME_MODEL is explicitly set to `gpt-realtime*`.
     let clientSecret: string;
     let expiresAt = Math.floor(Date.now() / 1000) + 120;
     try {
@@ -762,6 +919,7 @@ export class PlanningRealtimeService {
 
     return {
       sessionId,
+      protocol: 'realtime',
       clientSecret,
       expiresAt,
       model: this.model,
@@ -789,17 +947,28 @@ export class PlanningRealtimeService {
       throw new BadRequestException('sessionId and providerResponseId are required.');
     }
     const leaseRaw = await this.redis.instance.get(this.leaseKey(sessionId));
-    let model = this.model;
+    let model = asString(body.model, 80) ?? this.model;
     let durationSeconds: number | null =
       typeof body.durationSeconds === 'number' && Number.isFinite(body.durationSeconds)
         ? Math.max(0, Math.round(body.durationSeconds))
         : null;
+    const activeSeconds: number | null =
+      typeof body.activeSeconds === 'number' && Number.isFinite(body.activeSeconds)
+        ? Math.max(0, Math.round(body.activeSeconds))
+        : null;
+    const standbySeconds: number | null =
+      typeof body.standbySeconds === 'number' && Number.isFinite(body.standbySeconds)
+        ? Math.max(0, Math.round(body.standbySeconds))
+        : null;
+
     if (leaseRaw) {
       const lease = JSON.parse(leaseRaw) as RealtimeLeaseRecord;
       if (lease.userId !== actor.user.userId || lease.orgId !== actor.orgId) {
         throw new ForbiddenException('Voice session does not belong to the active user/organization.');
       }
-      model = lease.model;
+      if (!body.model) {
+        model = lease.protocol === 'live' && body.usage ? (lease.delegationModel ?? lease.model) : lease.model;
+      }
       if (durationSeconds === null) {
         durationSeconds = Math.max(0, Math.round((Date.now() - lease.createdAt) / 1000));
       }
@@ -809,7 +978,11 @@ export class PlanningRealtimeService {
     }
 
     const parsed = parseOpenAiUsage(body.usage);
-    if (this.aiUsage && parsed.totalTokens > 0) {
+    const isLiveDurationEvent =
+      model.toLowerCase().startsWith('gpt-live') &&
+      ((durationSeconds ?? 0) > 0 || (activeSeconds ?? 0) > 0 || (standbySeconds ?? 0) > 0);
+
+    if (this.aiUsage && (parsed.totalTokens > 0 || isLiveDurationEvent)) {
       await this.aiUsage.recordUsage({
         organizationId: actor.orgId,
         userId: actor.user.userId,
@@ -818,7 +991,13 @@ export class PlanningRealtimeService {
         sessionId,
         providerResponseId,
         usage: parsed,
-        durationSeconds,
+        durationSeconds:
+          durationSeconds ??
+          (activeSeconds !== null || standbySeconds !== null
+            ? (activeSeconds ?? 0) + (standbySeconds ?? 0)
+            : null),
+        activeSeconds,
+        standbySeconds,
         status: 'succeeded',
       });
     }
@@ -833,6 +1012,23 @@ export class PlanningRealtimeService {
       const lease = JSON.parse(raw) as RealtimeLeaseRecord;
       if (lease.userId !== actor.user.userId || lease.orgId !== actor.orgId) {
         throw new ForbiddenException('Session belongs to another user or organization.');
+      }
+      // Ensure GPT-Live duration cost is always accounted on session close (idempotent on providerResponseId).
+      if (this.aiUsage && lease.protocol === 'live') {
+        const elapsedSec = Math.max(1, Math.round((Date.now() - lease.createdAt) / 1000));
+        await this.aiUsage.recordUsage({
+          organizationId: actor.orgId,
+          userId: actor.user.userId,
+          feature: 'live_voice',
+          model: lease.model,
+          sessionId: cleanId,
+          providerResponseId: `live-duration:${cleanId}`,
+          usage: parseOpenAiUsage(null),
+          durationSeconds: elapsedSec,
+          activeSeconds: elapsedSec,
+          standbySeconds: 0,
+          status: 'succeeded',
+        });
       }
       await this.redis.instance.del(this.leaseKey(cleanId));
       await this.redis.instance.del(this.sessionStrategyKey(cleanId));

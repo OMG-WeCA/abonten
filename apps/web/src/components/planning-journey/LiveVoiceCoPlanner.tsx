@@ -154,7 +154,12 @@ export function LiveVoiceCoPlanner({
     let attemptAudioCtx: AudioContext | null = null;
     let connectTimer: ReturnType<typeof setTimeout> | null = null;
     let deadlineInterval: ReturnType<typeof setInterval> | null = null;
-    let sessionStartedAtMs = Date.now();
+    let sessionStartedAtMs = 0;
+    let attemptProtocol: 'live' | 'realtime' = 'live';
+    let attemptModel = 'gpt-live-1.1';
+    let attemptDelegationModel = 'gpt-6.2-sol';
+    let standbyEnteredAtMs: number | null = null;
+    let accumulatedStandbyMs = 0;
     const abort = new AbortController();
 
     // Per-attempt call tracking & response-level tool coordination (prevents duplicate sends & early response.create)
@@ -163,6 +168,7 @@ export function LiveVoiceCoPlanner({
     const completedResponses = new Set<string>();
 
     const cleanupAttempt = () => {
+      if (attemptCancelled) return;
       attemptCancelled = true;
       abort.abort();
       if (connectTimer !== null) {
@@ -173,6 +179,7 @@ export function LiveVoiceCoPlanner({
         clearInterval(deadlineInterval);
         deadlineInterval = null;
       }
+      setRemainingSeconds(null);
       inputAnalyserRef.current = null;
       outputAnalyserRef.current = null;
       try {
@@ -199,7 +206,27 @@ export function LiveVoiceCoPlanner({
       if (attemptSessionId) {
         const sid = attemptSessionId;
         attemptSessionId = null;
-        void endRealtimeSession(orgId, sid);
+        if (attemptProtocol === 'live' && sessionStartedAtMs > 0) {
+          const now = Date.now();
+          const finalStandbyMs =
+            accumulatedStandbyMs +
+            (standbyEnteredAtMs !== null ? Math.max(0, now - standbyEnteredAtMs) : 0);
+          const totalSec = Math.max(1, Math.round((now - sessionStartedAtMs) / 1000));
+          const standbySec = Math.min(totalSec, Math.round(finalStandbyMs / 1000));
+          const activeSec = Math.max(0, totalSec - standbySec);
+          void reportRealtimeUsage(orgId, {
+            sessionId: sid,
+            providerResponseId: `live-duration:${sid}`,
+            model: attemptModel,
+            durationSeconds: totalSec,
+            activeSeconds: activeSec,
+            standbySeconds: standbySec,
+          }).finally(() => {
+            void endRealtimeSession(orgId, sid);
+          });
+        } else {
+          void endRealtimeSession(orgId, sid);
+        }
       }
     };
 
@@ -238,43 +265,6 @@ export function LiveVoiceCoPlanner({
       }, CONNECT_TIMEOUT_MS);
 
       try {
-        const session = await createRealtimeSession(
-          orgId,
-          {
-            locale,
-            contextKey: planSnapshotRef.current.contextKey,
-            country: planSnapshotRef.current.country,
-            city: planSnapshotRef.current.city,
-            budget: planSnapshotRef.current.budget,
-            currency: planSnapshotRef.current.currency,
-          },
-          abort.signal,
-        );
-        if (attemptCancelled) {
-          void endRealtimeSession(orgId, session.sessionId);
-          return;
-        }
-        attemptSessionId = session.sessionId;
-        sessionStartedAtMs = Date.now();
-        const maxSec = session.maxSessionSeconds || session.leaseSeconds || 900;
-        const deadlineMs = session.sessionDeadlineAt || sessionStartedAtMs + maxSec * 1000;
-        setRemainingSeconds(Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000)));
-        deadlineInterval = setInterval(() => {
-          if (attemptCancelled) return;
-          const left = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
-          setRemainingSeconds(left);
-          if (left <= 0) {
-            const mins = Math.max(1, Math.round(maxSec / 60));
-            failAndCleanup(
-              'fallback',
-              t(
-                `Session duration limit (${mins} min) reached. Start a new voice session or continue in Text Chat.`,
-                `Limite de durée (${mins} min) atteinte. Relancez une session vocale ou continuez par chat texte.`,
-              ),
-            );
-          }
-        }, 1000);
-
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
           failAndCleanup(
             'fallback',
@@ -412,6 +402,146 @@ export function LiveVoiceCoPlanner({
           }
         };
 
+        const dispatchToolCall = (
+          callId: string,
+          responseId: string,
+          toolName: string,
+          rawArguments: unknown,
+        ) => {
+          if (!callId || !toolName || handledCalls.has(callId)) return;
+          handledCalls.add(callId);
+
+          let parsedArgs: Record<string, unknown> = {};
+          if (typeof rawArguments === 'string') {
+            try {
+              parsedArgs = JSON.parse(rawArguments || '{}') as Record<string, unknown>;
+            } catch {
+              parsedArgs = {};
+            }
+          } else if (rawArguments && typeof rawArguments === 'object') {
+            parsedArgs = rawArguments as Record<string, unknown>;
+          }
+
+          pendingByResponse.set(responseId, (pendingByResponse.get(responseId) ?? 0) + 1);
+          setPhase('tool_running');
+          setToolChips((prev) => [
+            ...prev.slice(-3),
+            { id: callId, label: toolName.replace(/_/g, ' '), status: 'running' },
+          ]);
+
+          void (async () => {
+            const sid = attemptSessionId;
+            const sentSnap = { ...planSnapshotRef.current };
+            let outputForModel: Record<string, unknown> = { error: 'Tool could not run.' };
+
+            try {
+              if (!sid || attemptCancelled) return;
+              const result = await executeRealtimeTool(
+                orgId,
+                {
+                  sessionId: sid,
+                  callId,
+                  contextKey: sentSnap.contextKey,
+                  toolName,
+                  arguments: parsedArgs,
+                  locale,
+                  currentPlan: {
+                    country: sentSnap.country,
+                    city: sentSnap.city,
+                    budget: sentSnap.budget,
+                    currency: sentSnap.currency,
+                    startDate: sentSnap.startDate,
+                    endDate: sentSnap.endDate,
+                    selectedFaceIds: sentSnap.selectedFaceIds,
+                    ...(sentSnap.studyId ? { studyId: sentSnap.studyId } : {}),
+                    ...(sentSnap.center ? { center: sentSnap.center } : {}),
+                    ...(sentSnap.radiusKm ? { radiusKm: sentSnap.radiusKm } : {}),
+                    ...(sentSnap.candidates?.length ? { candidates: sentSnap.candidates } : {}),
+                    ...(sentSnap.objective ? { objective: sentSnap.objective } : {}),
+                    ...(sentSnap.minimumOpportunities
+                      ? { minimumOpportunities: sentSnap.minimumOpportunities }
+                      : {}),
+                    ...(sentSnap.target ? { target: sentSnap.target } : {}),
+                  },
+                },
+                abort.signal,
+              );
+              if (attemptCancelled) return;
+
+              outputForModel = result.output;
+              if (!result.deduplicated) {
+                const draftChanged = planSnapshotRef.current.contextKey !== sentSnap.contextKey;
+                for (const action of result.uiActions) {
+                  if (
+                    (action.type === 'apply_faces_to_plan' ||
+                      action.type === 'apply_acs_recommendation') &&
+                    draftChanged
+                  ) {
+                    outputForModel = {
+                      ...result.output,
+                      appliedToPlan: false,
+                      reason:
+                        'The planner edited their working plan while this call was running, so no faces were overwritten.',
+                    };
+                    continue;
+                  }
+                  onUiActionRef.current(action);
+                }
+              }
+              setToolChips((prev) =>
+                prev.map((c) =>
+                  c.id === callId
+                    ? { ...c, label: result.label, status: result.status }
+                    : c,
+                ),
+              );
+            } catch (toolErr) {
+              const errMsg =
+                toolErr instanceof Error ? toolErr.message : 'Tool execution failed.';
+              outputForModel = { error: errMsg };
+              setToolChips((prev) =>
+                prev.map((c) => (c.id === callId ? { ...c, status: 'failed' } : c)),
+              );
+              if (errMsg.toLowerCase().includes('lease') || errMsg.includes('404')) {
+                failAndCleanup(
+                  'error',
+                  t(
+                    'Your live voice session expired after inactivity. Restart Live Voice to continue.',
+                    'Votre session vocale a expiré. Relancez le mode vocal pour continuer.',
+                  ),
+                );
+                return;
+              }
+            } finally {
+              if (!attemptCancelled && attemptDc?.readyState === 'open') {
+                attemptDc.send(
+                  JSON.stringify({
+                    type:
+                      attemptProtocol === 'live'
+                        ? 'response.item.create'
+                        : 'conversation.item.create',
+                    item: {
+                      type: 'function_call_output',
+                      call_id: callId,
+                      output: JSON.stringify(outputForModel),
+                    },
+                  }),
+                );
+              }
+              const left = Math.max(0, (pendingByResponse.get(responseId) ?? 1) - 1);
+              pendingByResponse.set(responseId, left);
+              maybeContinueResponse(responseId);
+            }
+          })();
+        };
+
+        const exitStandbyIfActive = () => {
+          if (standbyEnteredAtMs !== null) {
+            accumulatedStandbyMs += Math.max(0, Date.now() - standbyEnteredAtMs);
+            standbyEnteredAtMs = null;
+          }
+        };
+
         let assistantDraft = '';
         dc.onmessage = (event) => {
           if (attemptCancelled) return;
@@ -419,191 +549,253 @@ export function LiveVoiceCoPlanner({
             const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
             const type = String(msg.type ?? '');
 
-            if (type === 'input_audio_buffer.speech_started') {
+            if (type === 'session.started') {
+              exitStandbyIfActive();
+              setPhase('listening');
+              return;
+            }
+            if (type === 'session.paused' || type === 'standby.entered') {
+              if (standbyEnteredAtMs === null) standbyEnteredAtMs = Date.now();
+              setPhase('listening');
+              return;
+            }
+            if (type === 'session.resumed' || type === 'standby.exited') {
+              exitStandbyIfActive();
+              setPhase('listening');
+              return;
+            }
+            if (type === 'session.delegation.created') {
+              exitStandbyIfActive();
+              assistantDraft = '';
+              setPhase('thinking');
+              return;
+            }
+            if (type === 'session.input_transcript.delta' || type === 'session.input_transcript.done') {
+              exitStandbyIfActive();
               assistantDraft = '';
               setPhase('listening');
-            } else if (type === 'input_audio_buffer.speech_stopped') {
+              return;
+            }
+            if (type === 'session.output_transcript.delta') {
+              exitStandbyIfActive();
+              setPhase('speaking');
+              assistantDraft += String(msg.delta ?? '');
+              setCaption(assistantDraft.trim());
+              return;
+            }
+            if (type === 'session.output_transcript.done') {
+              const full = String(msg.transcript ?? msg.text ?? assistantDraft).trim();
+              if (full) setCaption(full);
+              return;
+            }
+
+            // GPT-Live Responses Delegation envelope (`response.event` wrapping Responses API events)
+            if (type === 'response.event') {
+              const inner = (msg.event && typeof msg.event === 'object'
+                ? msg.event
+                : null) as Record<string, unknown> | null;
+              const innerType = String(inner?.type ?? '');
+              const respObj = inner?.response as
+                | { id?: string; model?: string; usage?: Record<string, unknown> }
+                | undefined;
+              // Use delegation_id as the canonical correlation key across output_item.done and response.completed
+              const delegationKey = String(
+                msg.delegation_id ?? inner?.response_id ?? respObj?.id ?? msg.response_id ?? 'default',
+              );
+
+              if (innerType === 'response.output_item.done') {
+                const item = inner?.item as Record<string, unknown> | undefined;
+                if (item?.type === 'function_call') {
+                  const callId = String(item.call_id ?? item.id ?? crypto.randomUUID());
+                  dispatchToolCall(callId, delegationKey, String(item.name ?? ''), item.arguments);
+                }
+              } else if (innerType === 'response.function_call_arguments.done') {
+                const callId = String(inner?.call_id ?? crypto.randomUUID());
+                dispatchToolCall(callId, delegationKey, String(inner?.name ?? ''), inner?.arguments);
+              } else if (innerType === 'response.completed' || innerType === 'response.done') {
+                if (attemptSessionId && respObj?.id && respObj?.usage) {
+                  const elapsedSec = Math.max(
+                    0,
+                    Math.round((Date.now() - sessionStartedAtMs) / 1000),
+                  );
+                  void reportRealtimeUsage(orgId, {
+                    sessionId: attemptSessionId,
+                    providerResponseId: String(respObj.id),
+                    model: respObj.model || attemptDelegationModel,
+                    usage: respObj.usage,
+                    durationSeconds: elapsedSec,
+                  });
+                }
+                if (pendingByResponse.has(delegationKey)) {
+                  completedResponses.add(delegationKey);
+                  maybeContinueResponse(delegationKey);
+                } else {
+                  setPhase('listening');
+                }
+              } else if (
+                innerType === 'response.output_audio_transcript.delta' ||
+                innerType === 'response.audio_transcript.delta'
+              ) {
+                exitStandbyIfActive();
+                setPhase('speaking');
+                assistantDraft += String(inner?.delta ?? '');
+                setCaption(assistantDraft.trim());
+              } else if (
+                innerType === 'response.output_audio_transcript.done' ||
+                innerType === 'response.audio_transcript.done'
+              ) {
+                const full = String(inner?.transcript ?? assistantDraft).trim();
+                if (full) setCaption(full);
+              } else if (!inner && typeof msg.delta === 'string') {
+                exitStandbyIfActive();
+                setPhase('speaking');
+                assistantDraft += msg.delta;
+                setCaption(assistantDraft.trim());
+              }
+              return;
+            }
+
+            if (
+              type === 'input_audio_buffer.speech_started' ||
+              type === 'user.speech.started' ||
+              type === 'speech.started'
+            ) {
+              exitStandbyIfActive();
+              assistantDraft = '';
+              setPhase('listening');
+            } else if (
+              type === 'input_audio_buffer.speech_stopped' ||
+              type === 'user.speech.stopped' ||
+              type === 'speech.stopped'
+            ) {
               setPhase('thinking');
             } else if (
               type === 'response.audio_transcript.delta' ||
-              type === 'response.output_audio_transcript.delta'
+              type === 'response.output_audio_transcript.delta' ||
+              type === 'output_audio_transcript.delta' ||
+              type === 'transcript.delta' ||
+              type === 'audio.transcript.delta'
             ) {
+              exitStandbyIfActive();
               setPhase('speaking');
               assistantDraft += String(msg.delta ?? '');
               setCaption(assistantDraft.trim());
             } else if (
               type === 'response.audio_transcript.done' ||
-              type === 'response.output_audio_transcript.done'
+              type === 'response.output_audio_transcript.done' ||
+              type === 'output_audio_transcript.done' ||
+              type === 'transcript.done' ||
+              type === 'audio.transcript.done'
             ) {
-              const full = String(msg.transcript ?? assistantDraft).trim();
+              const full = String(msg.transcript ?? msg.text ?? assistantDraft).trim();
               if (full) setCaption(full);
-            } else if (type === 'response.done') {
-              const resp = msg.response as { id?: string; usage?: Record<string, unknown> } | undefined;
+            } else if (type === 'response.done' || type === 'response.completed') {
+              const resp = msg.response as
+                | { id?: string; model?: string; usage?: Record<string, unknown> }
+                | undefined;
               const respId = String(resp?.id ?? 'default');
               if (attemptSessionId && resp?.id && resp?.usage) {
                 const elapsedSec = Math.max(0, Math.round((Date.now() - sessionStartedAtMs) / 1000));
                 void reportRealtimeUsage(orgId, {
                   sessionId: attemptSessionId,
                   providerResponseId: String(resp.id),
+                  model:
+                    resp.model ||
+                    (attemptProtocol === 'live' ? attemptDelegationModel : attemptModel),
                   usage: resp.usage,
                   durationSeconds: elapsedSec,
                 });
               }
-              completedResponses.add(respId);
-              if ((pendingByResponse.get(respId) ?? 0) === 0) {
-                setPhase('listening');
-              } else {
+              if (pendingByResponse.has(respId)) {
+                completedResponses.add(respId);
                 maybeContinueResponse(respId);
+              } else {
+                setPhase('listening');
               }
             } else if (type === 'error') {
               const errObj = msg.error as { message?: string } | undefined;
               if (errObj?.message) {
                 setCaption(errObj.message);
               }
+            } else if (type === 'response.output_item.done') {
+              const item = msg.item as Record<string, unknown> | undefined;
+              if (item?.type === 'function_call') {
+                const callId = String(item.call_id ?? item.id ?? crypto.randomUUID());
+                const responseId = String(msg.response_id ?? 'default');
+                dispatchToolCall(callId, responseId, String(item.name ?? ''), item.arguments);
+              }
             } else if (type === 'response.function_call_arguments.done') {
               const callId = String(msg.call_id ?? crypto.randomUUID());
               const responseId = String(msg.response_id ?? 'default');
-              if (handledCalls.has(callId)) return;
-              handledCalls.add(callId);
-
-              const toolName = String(msg.name ?? '');
-              let parsedArgs: Record<string, unknown> = {};
-              try {
-                parsedArgs = JSON.parse(String(msg.arguments ?? '{}')) as Record<string, unknown>;
-              } catch {
-                parsedArgs = {};
-              }
-
-              pendingByResponse.set(responseId, (pendingByResponse.get(responseId) ?? 0) + 1);
-              setPhase('tool_running');
-              setToolChips((prev) => [
-                ...prev.slice(-3),
-                { id: callId, label: toolName.replace(/_/g, ' '), status: 'running' },
-              ]);
-
-              void (async () => {
-                const sid = attemptSessionId;
-                const sentSnap = { ...planSnapshotRef.current };
-                let outputForModel: Record<string, unknown> = { error: 'Tool could not run.' };
-
-                try {
-                  if (!sid || attemptCancelled) return;
-                  const result = await executeRealtimeTool(
-                    orgId,
-                    {
-                      sessionId: sid,
-                      callId,
-                      contextKey: sentSnap.contextKey,
-                      toolName,
-                      arguments: parsedArgs,
-                      locale,
-                      currentPlan: {
-                        country: sentSnap.country,
-                        city: sentSnap.city,
-                        budget: sentSnap.budget,
-                        currency: sentSnap.currency,
-                        startDate: sentSnap.startDate,
-                        endDate: sentSnap.endDate,
-                        selectedFaceIds: sentSnap.selectedFaceIds,
-                        ...(sentSnap.studyId ? { studyId: sentSnap.studyId } : {}),
-                        ...(sentSnap.center ? { center: sentSnap.center } : {}),
-                        ...(sentSnap.radiusKm ? { radiusKm: sentSnap.radiusKm } : {}),
-                        ...(sentSnap.candidates?.length ? { candidates: sentSnap.candidates } : {}),
-                        ...(sentSnap.objective ? { objective: sentSnap.objective } : {}),
-                        ...(sentSnap.minimumOpportunities
-                          ? { minimumOpportunities: sentSnap.minimumOpportunities }
-                          : {}),
-                        ...(sentSnap.target ? { target: sentSnap.target } : {}),
-                      },
-                    },
-                    abort.signal,
-                  );
-                  if (attemptCancelled) return;
-
-                  outputForModel = result.output;
-                  if (!result.deduplicated) {
-                    const draftChanged = planSnapshotRef.current.contextKey !== sentSnap.contextKey;
-                    for (const action of result.uiActions) {
-                      if (
-                        (action.type === 'apply_faces_to_plan' ||
-                          action.type === 'apply_acs_recommendation') &&
-                        draftChanged
-                      ) {
-                        outputForModel = {
-                          ...result.output,
-                          appliedToPlan: false,
-                          reason:
-                            'The planner edited their working plan while this call was running, so no faces were overwritten.',
-                        };
-                        continue;
-                      }
-                      onUiActionRef.current(action);
-                    }
-                  }
-                  setToolChips((prev) =>
-                    prev.map((c) =>
-                      c.id === callId
-                        ? { ...c, label: result.label, status: result.status }
-                        : c,
-                    ),
-                  );
-                } catch (toolErr) {
-                  const errMsg =
-                    toolErr instanceof Error ? toolErr.message : 'Tool execution failed.';
-                  outputForModel = { error: errMsg };
-                  setToolChips((prev) =>
-                    prev.map((c) => (c.id === callId ? { ...c, status: 'failed' } : c)),
-                  );
-                  if (errMsg.toLowerCase().includes('lease') || errMsg.includes('404')) {
-                    failAndCleanup(
-                      'error',
-                      t(
-                        'Your live voice session expired after inactivity. Restart Live Voice to continue.',
-                        'Votre session vocale a expiré. Relancez le mode vocal pour continuer.',
-                      ),
-                    );
-                    return;
-                  }
-                } finally {
-                  if (!attemptCancelled && attemptDc?.readyState === 'open') {
-                    attemptDc.send(
-                      JSON.stringify({
-                        type: 'conversation.item.create',
-                        item: {
-                          type: 'function_call_output',
-                          call_id: callId,
-                          output: JSON.stringify(outputForModel),
-                        },
-                      }),
-                    );
-                  }
-                  const left = Math.max(0, (pendingByResponse.get(responseId) ?? 1) - 1);
-                  pendingByResponse.set(responseId, left);
-                  maybeContinueResponse(responseId);
-                }
-              })();
+              dispatchToolCall(callId, responseId, String(msg.name ?? ''), msg.arguments);
             }
           } catch {
             // ignore malformed event frames
           }
         };
 
+        // Generate browser SDP offer first so our server can establish GPT-Live (`/v1/live/sessions`) directly
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
 
-        const sdpRes = await fetch(session.realtimeUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${session.clientSecret}`,
-            'Content-Type': 'application/sdp',
+        const session = await createRealtimeSession(
+          orgId,
+          {
+            locale,
+            contextKey: planSnapshotRef.current.contextKey,
+            sdp: offer.sdp ?? '',
+            country: planSnapshotRef.current.country,
+            city: planSnapshotRef.current.city,
+            budget: planSnapshotRef.current.budget,
+            currency: planSnapshotRef.current.currency,
           },
-          body: offer.sdp ?? '',
-          signal: abort.signal,
-        });
-        if (!sdpRes.ok) {
-          throw new Error(`OpenAI Realtime WebRTC handshake failed (HTTP ${sdpRes.status}).`);
+          abort.signal,
+        );
+        if (attemptCancelled) {
+          void endRealtimeSession(orgId, session.sessionId);
+          return;
         }
-        const answerSdp = await sdpRes.text();
+        attemptSessionId = session.sessionId;
+        attemptProtocol = session.protocol ?? (session.sdpAnswer ? 'live' : 'realtime');
+        attemptModel = session.model || 'gpt-live-1.1';
+        attemptDelegationModel = session.delegationModel || 'gpt-6.2-sol';
+        sessionStartedAtMs = Date.now();
+        const maxSec = session.maxSessionSeconds || session.leaseSeconds || 900;
+        const deadlineMs = session.sessionDeadlineAt || sessionStartedAtMs + maxSec * 1000;
+        setRemainingSeconds(Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000)));
+        deadlineInterval = setInterval(() => {
+          if (attemptCancelled) return;
+          const left = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+          setRemainingSeconds(left);
+          if (left <= 0) {
+            const mins = Math.max(1, Math.round(maxSec / 60));
+            failAndCleanup(
+              'fallback',
+              t(
+                `Session duration limit (${mins} min) reached. Start a new voice session or continue in Text Chat.`,
+                `Limite de durée (${mins} min) atteinte. Relancez une session vocale ou continuez par chat texte.`,
+              ),
+            );
+          }
+        }, 1000);
+
+        let answerSdp = session.sdpAnswer ?? '';
+        if (!answerSdp) {
+          // Legacy fallback when backend is configured for `gpt-realtime*`
+          const sdpRes = await fetch(session.realtimeUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.clientSecret}`,
+              'Content-Type': 'application/sdp',
+            },
+            body: offer.sdp ?? '',
+            signal: abort.signal,
+          });
+          if (!sdpRes.ok) {
+            throw new Error(`OpenAI Realtime WebRTC handshake failed (HTTP ${sdpRes.status}).`);
+          }
+          answerSdp = await sdpRes.text();
+        }
         if (attemptCancelled) return;
         await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
       } catch (err) {

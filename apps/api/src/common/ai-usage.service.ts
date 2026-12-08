@@ -26,6 +26,8 @@ export interface RecordAiUsageInput {
   providerResponseId?: string | null;
   usage: ParsedTokenUsage;
   durationSeconds?: number | null;
+  activeSeconds?: number | null;
+  standbySeconds?: number | null;
   status?: 'succeeded' | 'failed';
 }
 
@@ -157,7 +159,23 @@ export function rateCardForModel(model: string): ModelRateCardUsdPerMillion {
   };
 }
 
-export function estimateUsageCostUsd(model: string, usage: ParsedTokenUsage): number {
+export function estimateUsageCostUsd(
+  model: string,
+  usage: ParsedTokenUsage,
+  duration?: { durationSeconds?: number | null; activeSeconds?: number | null; standbySeconds?: number | null },
+): number {
+  const m = model.toLowerCase();
+  // OpenAI GPT-Live (`gpt-live-1` / `gpt-live-1.1`) bills by WebRTC duration:
+  // $0.05/min active + $0.02/min standby (billed per second).
+  if (m.startsWith('gpt-live') && !m.includes('transcribe')) {
+    const activeSec = Math.max(0, Number(duration?.activeSeconds ?? 0) || 0);
+    const standbySec = Math.max(0, Number(duration?.standbySeconds ?? 0) || 0);
+    const totalSec = Math.max(0, Number(duration?.durationSeconds ?? 0) || 0);
+    const effectiveActive = activeSec > 0 || standbySec > 0 ? activeSec : totalSec;
+    const cost = (effectiveActive * 0.05 + standbySec * 0.02) / 60;
+    return Math.round(cost * 1_000_000) / 1_000_000;
+  }
+
   const rates = rateCardForModel(model);
   const uncachedTextIn = Math.max(0, usage.inputTextTokens - usage.cachedInputTextTokens);
   const uncachedAudioIn = Math.max(0, usage.inputAudioTokens - usage.cachedInputAudioTokens);
@@ -181,18 +199,22 @@ export class AiUsageService {
   constructor(private readonly db: DatabaseService) {}
 
   /**
-   * Append one content-free token usage record.
+   * Append one content-free token/duration usage record.
    * Never throws into caller flows so accounting outages cannot break planning UX.
    */
   async recordUsage(input: RecordAiUsageInput): Promise<void> {
     if (!input.organizationId) return;
-    const costUsd = estimateUsageCostUsd(input.model, input.usage);
     const duration =
       typeof input.durationSeconds === 'number' &&
       Number.isFinite(input.durationSeconds) &&
       input.durationSeconds >= 0
         ? Math.min(86_400, Math.round(input.durationSeconds))
         : null;
+    const costUsd = estimateUsageCostUsd(input.model, input.usage, {
+      durationSeconds: duration,
+      activeSeconds: input.activeSeconds,
+      standbySeconds: input.standbySeconds,
+    });
 
     try {
       await this.db.transaction((manager) =>
