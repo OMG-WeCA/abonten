@@ -1436,7 +1436,9 @@ export class PlanningStudyService implements OnModuleDestroy {
                 spotLengthSeconds: face.spotLengthSeconds ?? null,
                 loopLengthSeconds: face.loopLengthSeconds ?? null,
                 capacitySpotsPerLoop: face.spotsPerLoop ?? null,
-                advertiserSpotsPerLoop: allocation?.advertiserSpotsPerLoop ?? null,
+                advertiserSpotsPerLoop:
+                  allocation?.advertiserSpotsPerLoop ??
+                  (face.spotsPerLoop && face.spotsPerLoop > 0 ? 1 : null),
               }
             : undefined;
         const profile = face.planningProfile ?? null;

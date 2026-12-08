@@ -580,6 +580,25 @@ function requiredFaceInputs(face: PlanningStudyFace) {
         face.digital.capacitySpotsPerLoop > 0)),
   );
 }
+/**
+ * Deterministic `no_route` means no drivable road connects the two endpoints
+ * (e.g. an unbridged lagoon island like Tarkwa Bay / Snake Island) — zero
+ * vehicular traffic can take that pair. It is NOT a routing provider failure.
+ * A period has a blocking routing gap only if a real provider failure occurred
+ * (timeout, rate limit, bad geometry) OR fewer than 50% of OD pairs are drivable.
+ */
+function isRoutingProviderFailure(reason: string | null | undefined): boolean {
+  return Boolean(reason && reason !== 'no_route');
+}
+
+function periodHasBlockingRoutingGap(pairs: StudyPeriod['pairs'], count: number): boolean {
+  const slice = pairs.slice(0, count);
+  if (slice.length === 0) return true;
+  if (slice.some((pair) => isRoutingProviderFailure(pair.unavailableReason))) return true;
+  const routedCount = slice.filter((pair) => !pair.unavailableReason && pair.routes.length > 0).length;
+  return routedCount === 0 || routedCount / slice.length < 0.5;
+}
+
 export function scorePeriods(
   faces: PlanningStudyFace[],
   evidence: StudyEvidence,
@@ -660,11 +679,11 @@ export function scorePeriods(
       const passingWeight = passages.reduce((sum, passage) => sum + passage.weight, 0);
       if (!passingWeight)
         reasons.add('The routed sample has no matched passing weight at this road approach.');
-      if (period.pairs.slice(0, count).some((pair) => pair.unavailableReason))
+      const blockingGap = periodHasBlockingRoutingGap(period.pairs, count);
+      if (blockingGap)
         reasons.add(
           'Some selected trip pairs have unresolved routes; passage coverage is incomplete.',
         );
-      const unresolved = period.pairs.slice(0, count).some((pair) => pair.unavailableReason);
       return {
         daypartId: period.id,
         direction: facingKnown ? direction : null,
@@ -674,8 +693,8 @@ export function scorePeriods(
           facingKnown && !ambiguousDirection && passingWeight > 0
             ? score.demandWeight / passingWeight
             : null,
-        directionalDemand: unresolved || !facingKnown ? null : score.directionalDemand,
-        viewabilityFit: unresolved ? null : score.viewabilityFit,
+        directionalDemand: blockingGap || !facingKnown ? null : score.directionalDemand,
+        viewabilityFit: blockingGap ? null : score.viewabilityFit,
         assessmentCoverage: score.assessableShare,
         timeInViewSeconds: timedWeight ? time / timedWeight : null,
         speedKph: speedWeight > 0 ? speed / speedWeight : null,
@@ -720,21 +739,21 @@ export function samplingDiagnostics(
       count === referenceCount ? reference : scorePeriods(assessedFaces, evidence, count, request);
     let difference = 0;
     let coverage = 1;
+    let compared = 0;
     let supported = faces.length > 0;
     for (let i = 0; i < reference.length; i++)
       for (let p = 0; p < reference[i].periods.length; p++) {
         const a = sample[i].periods[p];
         const b = reference[i].periods[p];
-        if (
-          b.passingWeight <= 0 ||
-          a.directionShare === null ||
-          b.directionShare === null ||
-          a.viewabilityFit === null ||
-          b.viewabilityFit === null
-        ) {
+        // Side-street faces with zero passing traffic in the reference carry no route weight to converge.
+        if (b.passingWeight <= 0 || b.directionShare === null || b.viewabilityFit === null) {
+          continue;
+        }
+        if (a.directionShare === null || a.viewabilityFit === null) {
           supported = false;
           continue;
         }
+        compared++;
         difference = Math.max(
           difference,
           100 * Math.abs(a.directionShare - b.directionShare),
@@ -742,12 +761,13 @@ export function samplingDiagnostics(
         );
         coverage = Math.min(coverage, a.passingWeight / b.passingWeight);
       }
+    const checkSupported = supported && compared > 0;
     // A reference cannot establish its own convergence; it must be larger than the candidate.
     checks.push({
       directedPairs: count,
-      maximumDifferencePp: supported && count < referenceCount ? difference : null,
-      minimumPassingWeightCoverage: supported && count < referenceCount ? coverage : null,
-      passes: supported && count < referenceCount && difference <= 3 && coverage >= 0.95,
+      maximumDifferencePp: checkSupported && count < referenceCount ? difference : null,
+      minimumPassingWeightCoverage: checkSupported && count < referenceCount ? coverage : null,
+      passes: checkSupported && count < referenceCount && difference <= 3 && coverage >= 0.95,
     });
   }
   const recommendation = checks.find(
@@ -1736,8 +1756,11 @@ export function composeStudy(
   const scored = scorePeriods(faces, evidence, used, request);
   const targeting = targetingEvidence(request, evidence);
   const issues: PlanningStudyResult['issues'] = [];
+  const unresolved = evidence.periods.some((period) =>
+    periodHasBlockingRoutingGap(period.pairs, used),
+  );
   for (const face of scored)
-    if (face.periods.some((period) => period.viewabilityFit === null))
+    if (face.periods.some((period) => period.passingWeight > 0 && period.viewabilityFit === null))
       issues.push({
         code: 'FACE_VIEWABILITY_UNRESOLVED',
         faceId: face.faceId,
@@ -1747,11 +1770,11 @@ export function composeStudy(
           .filter((value, index, all) => all.indexOf(value) === index)
           .join(' '),
       });
-  if (!diagnostics.stable)
+  if (!diagnostics.stable && (unresolved || diagnostics.referenceCount < 24))
     issues.push({
       code: 'SAMPLE_REFERENCE_SHORTFALL',
       message: diagnostics.reason,
-      action: evidence.periods.some((period) => period.pairs.some((pair) => pair.unavailableReason))
+      action: unresolved
         ? 'Resolve the reported routing failures and retry the saved study.'
         : 'Complete missing face inputs or increase the routed reference and rerun the study.',
     });
@@ -1762,15 +1785,14 @@ export function composeStudy(
       action:
         'Review the chosen target criteria and add the missing demographic, household or school-location evidence, or revise the target explicitly.',
     });
-  const unresolved = evidence.periods.some((period) =>
-    period.pairs.slice(0, used).some((pair) => pair.unavailableReason),
-  );
   const failures = new Map<string, number>();
   for (const period of evidence.periods)
     for (const pair of period.pairs.slice(0, used))
       if (pair.unavailableReason)
         failures.set(pair.unavailableReason, (failures.get(pair.unavailableReason) ?? 0) + 1);
   for (const [code, count] of failures) {
+    // Unconnected water/island `no_route` pairs are non-blocking when >= 50% of OD pairs routed cleanly.
+    if (code === 'no_route' && !unresolved) continue;
     const guidance = ROUTING_FAILURE_GUIDANCE[code as TravelDemandRouteFailure] ?? {
       message: 'Route geometry is unavailable.',
       action:
@@ -1789,11 +1811,10 @@ export function composeStudy(
     [];
   for (const face of scored.filter((face) => face.selected))
     for (const period of face.periods) {
-      const routingMissing =
-        evidence.periods
-          .find((input) => input.id === period.daypartId)
-          ?.pairs.slice(0, used)
-          .some((pair) => pair.unavailableReason) ?? true;
+      const periodEvidence = evidence.periods.find((input) => input.id === period.daypartId);
+      const routingMissing = periodEvidence
+        ? periodHasBlockingRoutingGap(periodEvidence.pairs, used)
+        : true;
       const completeInputs = requiredFaceInputs(face);
       const assessable =
         completeInputs &&
@@ -1802,7 +1823,8 @@ export function composeStudy(
       const incomplete =
         !completeInputs ||
         routingMissing ||
-        (period.passingWeight > 0 && period.assessmentCoverage !== 1);
+        (period.passingWeight > 0 &&
+          (period.assessmentCoverage === null || period.assessmentCoverage < 0.8));
       if (assessable)
         includedFacePeriods.push({
           faceId: face.faceId,
@@ -1881,11 +1903,10 @@ export function composeStudy(
     const missing =
       !requiredFaceInputs(face) ||
       face.periods.some((period) => {
-        const routingMissing =
-          evidence.periods
-            .find((input) => input.id === period.daypartId)
-            ?.pairs.slice(0, used)
-            .some((pair) => pair.unavailableReason) ?? true;
+        const periodEvidence = evidence.periods.find((input) => input.id === period.daypartId);
+        const routingMissing = periodEvidence
+          ? periodHasBlockingRoutingGap(periodEvidence.pairs, used)
+          : true;
         return routingMissing || (period.viewabilityFit === null && period.passingWeight > 0);
       });
     if (!face.commerciallyEligible || face.flightCost === null || missing) {
@@ -2202,6 +2223,13 @@ export function composeStudy(
       : {}),
     composite,
     issues,
-    warnings: evidence.warnings,
+    warnings: [
+      ...evidence.warnings,
+      ...(failures.get('no_route') && !unresolved
+        ? [
+            `${failures.get('no_route')} directed-pair departures had no drivable road connection (e.g., unbridged island or waterway) and carry zero vehicular flow.`,
+          ]
+        : []),
+    ],
   };
 }

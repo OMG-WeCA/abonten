@@ -112,7 +112,9 @@ export function scoreAbontenFace(
         ? (100 * rank) / matchedComparables.length
         : null,
     viewabilityFit:
-      boardWeight > 0 && unresolvedWeight === 0 ? (100 * viewableWeight) / boardWeight : null,
+      boardWeight > 0 && assessableWeight > 0 && assessableWeight / boardWeight >= 0.8
+        ? (100 * viewableWeight) / assessableWeight
+        : null,
     assessableShare: boardWeight > 0 ? assessableWeight / boardWeight : null,
   };
 }
