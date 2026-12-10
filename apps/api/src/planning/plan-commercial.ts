@@ -728,6 +728,80 @@ export function commercialModelLabel(model: PlanCommercialModel): string {
   return model === 'principal_margin' ? 'Principal Margin' : 'Transparent Fee';
 }
 
+const COMPASS_8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+
+/**
+ * Convert numeric orientation degrees (0–360) into human-readable compass facing
+ * (e.g. 135° -> 'SE', optionally qualified with road/traffic direction like 'SE · Inbound').
+ */
+export function formatCompassFacing(
+  orientationDeg?: number | null,
+  roadDirectionHint?: string | null,
+): string | null {
+  const hint = roadDirectionHint?.trim() || '';
+  if (typeof orientationDeg !== 'number' || !Number.isFinite(orientationDeg)) {
+    return hint || null;
+  }
+  const normalized = ((orientationDeg % 360) + 360) % 360;
+  const idx = Math.round(normalized / 45) % 8;
+  const compass = COMPASS_8[idx];
+  return hint ? `${compass} · ${hint}` : compass;
+}
+
+/**
+ * Resolve OOH commercial billing unit & quantity from flight dates and format (#1059).
+ * - Static / 3D boards are billed by calendar month when the flight covers exact
+ *   calendar months (e.g. 2027-01-01 to 2027-02-01 = 31 days = 1 month) or standard
+ *   28/30/31-day single-month flights; otherwise weeks/days.
+ * - Digital LED boards are billed by week (7-day multiples) or day.
+ */
+export function resolveBillingDuration(
+  startDate: string,
+  endDate: string,
+  format: string,
+  fallbackDays = 28,
+): { billingUnit: PlanBillingUnit; billingQuantity: number; flightDays: number } {
+  const startMs = Date.parse(`${startDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00Z`);
+  const flightDays =
+    Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+      ? Math.round((endMs - startMs) / 86_400_000)
+      : Math.max(1, Math.round(fallbackDays));
+
+  if (format === 'digital_led') {
+    if (flightDays >= 7 && flightDays % 7 === 0) {
+      return { billingUnit: 'week', billingQuantity: flightDays / 7, flightDays };
+    }
+    return { billingUnit: 'day', billingQuantity: flightDays, flightDays };
+  }
+
+  // Static / 3D: check exact whole calendar-month spans (e.g. Jan 1 -> Feb 1 = 1 month)
+  if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+    const s = new Date(startMs);
+    const e = new Date(endMs);
+    const monthDiff =
+      (e.getUTCFullYear() - s.getUTCFullYear()) * 12 + (e.getUTCMonth() - s.getUTCMonth());
+    if (monthDiff >= 1 && e.getUTCDate() === s.getUTCDate()) {
+      return { billingUnit: 'month', billingQuantity: monthDiff, flightDays };
+    }
+    // Also treat 28–31 day single-month flights as 1 month in WeCA static OOH
+    if (flightDays >= 28 && flightDays <= 31) {
+      return { billingUnit: 'month', billingQuantity: 1, flightDays };
+    }
+    if (flightDays >= 56 && flightDays <= 62) {
+      return { billingUnit: 'month', billingQuantity: 2, flightDays };
+    }
+    if (flightDays >= 84 && flightDays <= 92) {
+      return { billingUnit: 'month', billingQuantity: 3, flightDays };
+    }
+  }
+
+  if (flightDays >= 7 && flightDays % 7 === 0) {
+    return { billingUnit: 'week', billingQuantity: flightDays / 7, flightDays };
+  }
+  return { billingUnit: 'day', billingQuantity: flightDays, flightDays };
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -813,6 +887,7 @@ export function normalizeCommercialConfig(value: unknown): PlanCommercialConfig 
     'arconVettingFee',
     'permitDefaultMode',
     'holdWindowHours',
+    'linkedCampaignId',
     'poiFocusEnabled',
     'activeStage',
     'mustHaveSiteIds',
@@ -869,6 +944,14 @@ export function normalizeCommercialConfig(value: unknown): PlanCommercialConfig 
       throw new Error('Invalid holdWindowHours.');
     }
     holdWindowHours = input.holdWindowHours;
+  }
+
+  let linkedCampaignId: string | undefined;
+  if (input.linkedCampaignId !== undefined && input.linkedCampaignId !== '') {
+    if (typeof input.linkedCampaignId !== 'string' || !UUID_RE.test(input.linkedCampaignId)) {
+      throw new Error('Invalid linkedCampaignId.');
+    }
+    linkedCampaignId = input.linkedCampaignId.toLowerCase();
   }
 
   let poiFocusEnabled: boolean | undefined;
@@ -992,6 +1075,7 @@ export function normalizeCommercialConfig(value: unknown): PlanCommercialConfig 
     arconVettingFee,
     permitDefaultMode,
     ...(holdWindowHours !== undefined ? { holdWindowHours } : {}),
+    ...(linkedCampaignId ? { linkedCampaignId } : {}),
     ...(poiFocusEnabled !== undefined ? { poiFocusEnabled } : {}),
     ...(activeStage !== undefined ? { activeStage } : {}),
     ...(mustHaveSiteIds?.length ? { mustHaveSiteIds } : {}),

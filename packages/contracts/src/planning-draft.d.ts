@@ -91,6 +91,8 @@ export interface PlanCommercialConfig {
   permitDefaultMode: PlanPermitMode;
   /** Preferred partner option-hold window in hours. */
   holdWindowHours?: 48 | 72 | 120 | 168;
+  /** Org-owned Campaign ID once partner holds or versioned snapshots are created (#1050). */
+  linkedCampaignId?: string;
   /** Optional POI Focus toggle (folds former Strategy tab into Stage 1/2). */
   poiFocusEnabled?: boolean;
   /** Last active stage in the 3-stage guided stepper. */

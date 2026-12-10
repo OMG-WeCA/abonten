@@ -29,7 +29,7 @@ export interface CreateCampaignFromPlanInput {
   flightStart: string;
   flightEnd: string;
   totalBudget?: number | null;
-  holdRequestedHours?: 48 | 72;
+  holdRequestedHours?: 48 | 72 | 120 | 168;
   items: CreateCampaignFromPlanItemInput[];
 }
 

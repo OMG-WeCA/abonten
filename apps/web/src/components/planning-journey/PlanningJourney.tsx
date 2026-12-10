@@ -48,9 +48,13 @@ import {
   computePlanCommercialSummary,
   DEFAULT_COMMERCIAL_CONFIG,
   defaultCommercialConfigForCountry,
+  formatCompassFacing,
   marketCommercialDefaults,
+  resolveBillingDuration,
   type PlanCommercialLineInput,
 } from '../../lib/plan-commercial';
+import { getCampaignPlanStatus } from '../../lib/plan-versions-api';
+import type { CampaignPlanStatusResponse } from '@abonten/contracts/plan-versions';
 import {
   applicableFaceCurrencies,
   estimateFaceCost,
@@ -373,6 +377,33 @@ function Workspace({
 
   const commercial: PlanCommercialConfig =
     draft.commercial ?? defaultCommercialConfigForCountry(draft.country || org.country);
+  const [campaignPlanStatus, setCampaignPlanStatus] =
+    useState<CampaignPlanStatusResponse | null>(null);
+
+  const refreshCampaignPlanStatus = (overrideCampaignId?: string) => {
+    const cid = overrideCampaignId ?? commercial.linkedCampaignId;
+    if (!cid) {
+      setCampaignPlanStatus(null);
+      return;
+    }
+    void getCampaignPlanStatus(orgId, cid)
+      .then((res) => setCampaignPlanStatus(res))
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    if (!commercial.linkedCampaignId) {
+      setCampaignPlanStatus(null);
+      return;
+    }
+    const controller = new AbortController();
+    void getCampaignPlanStatus(orgId, commercial.linkedCampaignId, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setCampaignPlanStatus(res);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [orgId, commercial.linkedCampaignId]);
 
   function setCommercial(next: PlanCommercialConfig) {
     setDraft((current) => ({ ...current, commercial: next }));
@@ -939,54 +970,60 @@ function Workspace({
       study.result?.audience.status !== 'unavailable'
         ? study.result?.audience.scenarios.find((s) => s.id === 'base')
         : undefined;
+    const liveHoldByFace = new Map(
+      (campaignPlanStatus?.lines ?? []).map((line) => [line.faceId, line]),
+    );
     const lines: PlanCommercialLineInput[] = shortlist.map((item) => {
       const ov = commercial.lineOverrides?.find((o) => o.faceId === item.ref.faceId);
+      const liveHold = liveHoldByFace.get(item.ref.faceId);
       const ready = item.estimate?.status === 'ready' ? item.estimate : null;
-      const buyTotal = ready ? ready.amount : 0;
-      const rackTotal = ready ? (ready.rackAmount ?? ready.amount) : 0;
-      const isDigital = item.site?.format === 'digital_led';
-      const billingUnit = isDigital
-        ? 'week'
-        : ready?.basis === 'perWeek'
-          ? 'week'
-          : days >= 28 && days % 28 === 0
-            ? 'month'
-            : 'day';
-      const billingQuantity =
-        billingUnit === 'month'
-          ? days / 28
-          : billingUnit === 'week'
-            ? Math.max(1, Math.round((days / 7) * 10) / 10)
-            : days;
+      const buyTotal = ready ? ready.amount : (liveHold?.rate ?? 0);
+      const rackTotal = ready ? (ready.rackAmount ?? ready.amount) : (liveHold?.rackRate ?? buyTotal);
+      const lineStart = ov?.startDate ?? liveHold?.startDate ?? draft.window.startDate;
+      const lineEnd = ov?.endDate ?? liveHold?.endDate ?? draft.window.endDate;
+      const billing = resolveBillingDuration(
+        lineStart,
+        lineEnd,
+        item.site?.format ?? liveHold?.format ?? 'static',
+        days,
+      );
       return {
         siteId: item.ref.siteId,
         faceId: item.ref.faceId,
-        siteName: item.site?.name,
-        faceName: item.face?.faceLabel ? `Face ${item.face.faceLabel}` : undefined,
-        vendorName: item.site?.code ? `Partner (${item.site.code})` : undefined,
-        market: item.site?.city ?? undefined,
-        format: item.site?.format ?? undefined,
+        siteName: item.site?.name ?? liveHold?.siteName,
+        faceName: item.face?.faceLabel
+          ? `Face ${item.face.faceLabel}`
+          : liveHold
+            ? `Face ${liveHold.faceLabel}`
+            : undefined,
+        vendorName: liveHold?.vendorName ?? 'Media Partner',
+        market: item.site?.city ?? liveHold?.market ?? undefined,
+        format: item.site?.format ?? liveHold?.format ?? undefined,
         illuminated: item.site
           ? item.site.illuminationType !== 'none' && item.site.illuminationType !== 'unlit'
-          : null,
-        dimensions: item.face ? `${item.face.width}×${item.face.height}${item.face.units}` : null,
+          : (liveHold?.illuminated ?? null),
+        dimensions: item.face
+          ? `${item.face.width}×${item.face.height}${item.face.units}`
+          : (liveHold?.dimensions ?? null),
         facing:
-          item.site?.orientationDeg != null ? `${Math.round(item.site.orientationDeg)}°` : null,
+          formatCompassFacing(item.site?.orientationDeg) ?? liveHold?.facing ?? null,
         gps:
           item.site && Number.isFinite(Number(item.site.latitude)) && Number.isFinite(Number(item.site.longitude))
             ? { latitude: Number(item.site.latitude), longitude: Number(item.site.longitude) }
             : null,
-        flightDays: days,
-        billingUnit,
-        billingQuantity,
+        flightDays: billing.flightDays,
+        billingUnit: billing.billingUnit,
+        billingQuantity: billing.billingQuantity,
         rateCardTotal: rackTotal,
         agencyBuyTotal: buyTotal,
         clientMediaTotal: ov?.clientMediaTotal,
         productionCost: ov?.productionCost ?? 0,
         permitMode: ov?.permitMode ?? commercial.permitDefaultMode,
         permitCost: ov?.permitCost ?? 0,
-        startDate: ov?.startDate ?? draft.window.startDate,
-        endDate: ov?.endDate ?? draft.window.endDate,
+        startDate: lineStart,
+        endDate: lineEnd,
+        holdStatus: liveHold?.effectiveHoldStatus,
+        holdExpiresAt: liveHold?.holdExpiresAt ?? null,
         isMustHave: mustHaveSiteIdSet.has(item.ref.siteId),
         internalNote: ov?.internalNote ?? ov?.notes,
         clientNote: ov?.clientNote,
@@ -1019,9 +1056,12 @@ function Workspace({
     shortlist,
     flightDays,
     commercial,
+    campaignPlanStatus,
     draft.currency,
+    draft.country,
     draft.window.startDate,
     draft.window.endDate,
+    org.country,
     budgetAmount,
     study.result,
     threshold,
@@ -2341,6 +2381,8 @@ function Workspace({
                 {railTab === 'plan' && planStage === 'hold_send' && (
                   <div data-testid="plan-stage-hold-send-body">
                     <PlanCart
+                      orgId={orgId}
+                      sourceDraftId={work.meta?.recordId ?? null}
                       locale={locale}
                       t={t}
                       draft={draft}
@@ -2349,6 +2391,8 @@ function Workspace({
                       commercial={commercial}
                       commercialSummary={planCommercialSummary}
                       onCommercialChange={setCommercial}
+                      campaignPlanStatus={campaignPlanStatus}
+                      onRefreshCampaignStatus={refreshCampaignPlanStatus}
                       studyResult={study.result}
                       inCorridorFaceIds={inCorridorFaceIds}
                       modelControls={modelControls}

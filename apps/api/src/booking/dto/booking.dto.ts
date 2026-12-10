@@ -88,11 +88,11 @@ export class CreateCampaignFromPlanDto {
   @Min(0)
   totalBudget?: number | null;
 
-  @ApiPropertyOptional({ enum: [48, 72], default: 48 })
+  @ApiPropertyOptional({ enum: [48, 72, 120, 168], default: 72 })
   @IsOptional()
   @Type(() => Number)
-  @IsIn([48, 72])
-  holdRequestedHours?: 48 | 72;
+  @IsIn([48, 72, 120, 168])
+  holdRequestedHours?: 48 | 72 | 120 | 168;
 
   @ApiProperty({ type: [CreateCampaignFromPlanItemDto] })
   @IsArray()

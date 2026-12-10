@@ -1,0 +1,107 @@
+import { apiJson } from './api';
+import type {
+  CampaignPlanStatusResponse,
+  ClientApprovalRecord,
+  OrgPlanSummaryListResponse,
+  PlanVersionAudienceSnapshot,
+  PlanVersionSummaryRecord,
+} from '@abonten/contracts/plan-versions';
+import type { PlanCommercialConfig } from '@abonten/contracts/planning-draft';
+
+const headers = (orgId?: string): Record<string, string> => ({
+  'Content-Type': 'application/json',
+  ...(orgId ? { 'X-Org-Id': orgId } : {}),
+});
+
+export function listOrgPlansSummary(
+  orgId: string,
+  signal?: AbortSignal,
+): Promise<OrgPlanSummaryListResponse> {
+  return apiJson('/api/planning/v1/plans/org-summary', {
+    headers: headers(orgId),
+    signal,
+  });
+}
+
+export function getCampaignPlanStatus(
+  orgId: string,
+  campaignId: string,
+  signal?: AbortSignal,
+): Promise<CampaignPlanStatusResponse> {
+  return apiJson(`/api/planning/v1/plans/campaign/${encodeURIComponent(campaignId)}/status`, {
+    headers: headers(orgId),
+    signal,
+  });
+}
+
+export function extendCampaignHolds(
+  orgId: string,
+  campaignId: string,
+  holdHours: 48 | 72 | 120 | 168,
+): Promise<CampaignPlanStatusResponse> {
+  return apiJson(`/api/planning/v1/plans/campaign/${encodeURIComponent(campaignId)}/extend-holds`, {
+    method: 'POST',
+    headers: headers(orgId),
+    body: JSON.stringify({ holdHours }),
+  });
+}
+
+export function lockPlanVersion(
+  orgId: string,
+  campaignId: string,
+  payload: {
+    sourceDraftId?: string | null;
+    countryCode?: string | null;
+    commercial: PlanCommercialConfig;
+    audience?: PlanVersionAudienceSnapshot | null;
+    fxRef?: string | null;
+  },
+): Promise<PlanVersionSummaryRecord> {
+  return apiJson(`/api/planning/v1/plans/campaign/${encodeURIComponent(campaignId)}/versions`, {
+    method: 'POST',
+    headers: headers(orgId),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sendPlanVersionToClient(
+  orgId: string,
+  versionId: string,
+): Promise<PlanVersionSummaryRecord> {
+  return apiJson(`/api/planning/v1/plans/versions/${encodeURIComponent(versionId)}/send`, {
+    method: 'POST',
+    headers: headers(orgId),
+  });
+}
+
+export function confirmApprovedPlanVersion(
+  orgId: string,
+  versionId: string,
+): Promise<PlanVersionSummaryRecord> {
+  return apiJson(`/api/planning/v1/plans/versions/${encodeURIComponent(versionId)}/confirm`, {
+    method: 'POST',
+    headers: headers(orgId),
+  });
+}
+
+export function listClientApprovals(
+  orgId?: string,
+  signal?: AbortSignal,
+): Promise<{ items: ClientApprovalRecord[] }> {
+  return apiJson('/api/planning/v1/client-approvals', {
+    headers: headers(orgId),
+    signal,
+  });
+}
+
+export function approveClientPlanVersion(
+  versionId: string,
+  note?: string,
+  orgId?: string,
+): Promise<ClientApprovalRecord> {
+  return apiJson(`/api/planning/v1/client-approvals/${encodeURIComponent(versionId)}/approve`, {
+    method: 'POST',
+    headers: headers(orgId),
+    body: JSON.stringify({ ...(note ? { note } : {}) }),
+  });
+}

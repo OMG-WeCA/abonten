@@ -20,6 +20,10 @@ import {
 } from 'lucide-react';
 import type { BrandClientOption } from '@abonten/contracts/booking-workflow';
 import type {
+  CampaignPlanStatusResponse,
+  PlanVersionAudienceSnapshot,
+} from '@abonten/contracts/plan-versions';
+import type {
   PlanCommercialConfig,
   PlanCommercialLineOverride,
   PlanPermitMode,
@@ -29,6 +33,12 @@ import type { PlanningStudyResult } from '@abonten/contracts/planning-study';
 import type { AgencyDraft } from '../../lib/agency-draft';
 import { planningDays, planningLastDay } from '../../lib/agency-planning';
 import { createCampaignFromPlan, listBrandClients } from '../../lib/booking-api';
+import {
+  confirmApprovedPlanVersion,
+  extendCampaignHolds,
+  lockPlanVersion,
+  sendPlanVersionToClient,
+} from '../../lib/plan-versions-api';
 import { displayNumber } from '../../lib/locale-format';
 import { formatMoney, parseAmount } from '../../lib/number-format';
 import {
@@ -48,6 +58,8 @@ function csvCell(value: unknown): string {
 }
 
 export function PlanCart({
+  orgId,
+  sourceDraftId,
   locale,
   t,
   draft,
@@ -56,6 +68,8 @@ export function PlanCart({
   commercial,
   commercialSummary,
   onCommercialChange,
+  campaignPlanStatus,
+  onRefreshCampaignStatus,
   studyResult,
   inCorridorFaceIds,
   modelControls,
@@ -69,6 +83,8 @@ export function PlanCart({
   onSaveAlternative,
   onCompare,
 }: {
+  orgId: string;
+  sourceDraftId?: string | null;
   locale: JourneyLocale;
   t: Translate;
   draft: AgencyDraft;
@@ -83,6 +99,8 @@ export function PlanCart({
   commercial: PlanCommercialConfig;
   commercialSummary: PlanCommercialSummary;
   onCommercialChange: (next: PlanCommercialConfig) => void;
+  campaignPlanStatus?: CampaignPlanStatusResponse | null;
+  onRefreshCampaignStatus?: (campaignId?: string) => void;
   studyResult: PlanningStudyResult | null;
   inCorridorFaceIds: Set<string>;
   modelControls: PlanningModelControls;
@@ -100,8 +118,8 @@ export function PlanCart({
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [campaignName, setCampaignName] = useState(commercial.campaignName ?? '');
   const [clientOrgId, setClientOrgId] = useState(commercial.clientOrgId ?? '');
-  const [holdHours, setHoldHours] = useState<48 | 72>(
-    commercial.holdWindowHours === 72 ? 72 : 48,
+  const [holdHours, setHoldHours] = useState<48 | 72 | 120 | 168>(
+    commercial.holdWindowHours ?? 72,
   );
   const [clients, setClients] = useState<BrandClientOption[]>([]);
   const [faceSchedules, setFaceSchedules] = useState<
@@ -109,6 +127,15 @@ export function PlanCart({
   >({});
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [versionBusy, setVersionBusy] = useState<string | null>(null);
+  const [versionError, setVersionError] = useState<string | null>(null);
+  const [versionNotice, setVersionNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (commercial.holdWindowHours) {
+      setHoldHours(commercial.holdWindowHours);
+    }
+  }, [commercial.holdWindowHours]);
 
   const updateCommercial = (patch: Partial<PlanCommercialConfig>) => {
     onCommercialChange({
@@ -415,15 +442,69 @@ export function PlanCart({
               {t('1. Partner Holds (Before Sending)', '1. Options partenaires (avant envoi)')}
             </span>
             <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-muted">
-              {bookableItems.length}/{shortlist.length} {t('bookable', 'réservables')}
+              {campaignPlanStatus
+                ? `${campaignPlanStatus.holds.heldCount + campaignPlanStatus.holds.confirmedCount}/${campaignPlanStatus.holds.totalLines} ${t('held', 'en option')}${
+                    campaignPlanStatus.holds.requestedCount > 0
+                      ? ` · ${campaignPlanStatus.holds.requestedCount} ${t('requested', 'demandées')}`
+                      : ''
+                  }`
+                : `${bookableItems.length}/${shortlist.length} ${t('bookable', 'réservables')}`}
             </span>
           </div>
-          <p className="text-[11px] text-muted">
-            {t(
-              'Place partner inventory holds before sending the schedule to your client so dates stay locked while they approve.',
-              'Posez les options partenaires avant d’envoyer le plan au client pour sécuriser les dates.',
-            )}
-          </p>
+
+          {campaignPlanStatus?.holds.earliestHoldExpiresAt ? (
+            <div
+              className="rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px] font-semibold text-warning"
+              data-testid="stage3-hold-deadline-banner"
+            >
+              {t(
+                `Approve by ${new Date(campaignPlanStatus.holds.earliestHoldExpiresAt).toISOString().slice(0, 16).replace('T', ' ')} UTC or holds lapse`,
+                `Approuver avant ${new Date(campaignPlanStatus.holds.earliestHoldExpiresAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+              )}
+            </div>
+          ) : (
+            <p className="text-[11px] text-muted">
+              {t(
+                'Request partner inventory holds before sending the schedule to your client so dates stay locked while they approve.',
+                'Demandez les options partenaires avant d’envoyer le plan au client pour sécuriser les dates.',
+              )}
+            </p>
+          )}
+
+          {campaignPlanStatus && campaignPlanStatus.lines.length > 0 && (
+            <ul className="space-y-1 text-[11px]" data-testid="stage3-live-hold-lines">
+              {campaignPlanStatus.lines.map((line) => (
+                <li
+                  key={line.bookingId}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-2 py-1"
+                >
+                  <div className="min-w-0">
+                    <span className="block truncate font-medium text-foreground">
+                      {line.siteName} · {t('Face', 'Face')} {line.faceLabel}
+                    </span>
+                    <span className="block truncate text-[10px] text-muted">
+                      {line.vendorName}
+                      {line.holdExpiresAt
+                        ? ` · ${t('Expires', 'Expire')} ${new Date(line.holdExpiresAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+                        : ''}
+                    </span>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                      line.effectiveHoldStatus === 'confirmed' || line.effectiveHoldStatus === 'held'
+                        ? 'border-success/40 bg-success/10 text-success'
+                        : line.effectiveHoldStatus === 'lapsed'
+                          ? 'border-error/40 bg-error/10 text-error'
+                          : 'border-warning/40 bg-warning/10 text-warning'
+                    }`}
+                  >
+                    {line.effectiveHoldStatus}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1" role="radiogroup" aria-label={t('Hold window', 'Durée d’option')}>
               {PLAN_HOLD_WINDOWS_HOURS.map((hrs) => {
@@ -435,7 +516,11 @@ export function PlanCart({
                     type="button"
                     role="radio"
                     aria-checked={active}
-                    onClick={() => updateCommercial({ holdWindowHours: hrs })}
+                    data-testid={`hold-window-${label}`}
+                    onClick={() => {
+                      setHoldHours(hrs);
+                      updateCommercial({ holdWindowHours: hrs });
+                    }}
                     className={`rounded-md border px-2 py-1 text-[11px] font-semibold ${
                       active
                         ? 'border-primary bg-primary/15 text-foreground'
@@ -447,14 +532,52 @@ export function PlanCart({
                 );
               })}
             </div>
-            <button
-              type="button"
-              className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
-              disabled={bookableItems.length === 0}
-              onClick={() => setHandoffOpen(true)}
-            >
-              {t('Place Partner Holds', 'Poser les options')}
-            </button>
+            <div className="flex items-center gap-1.5">
+              {campaignPlanStatus && (
+                <button
+                  type="button"
+                  disabled={versionBusy === 'extend'}
+                  data-testid="extend-holds-btn"
+                  onClick={() => {
+                    void (async () => {
+                      setVersionBusy('extend');
+                      setVersionError(null);
+                      try {
+                        await extendCampaignHolds(
+                          orgId,
+                          campaignPlanStatus.campaignId,
+                          commercial.holdWindowHours ?? 72,
+                        );
+                        setVersionNotice(
+                          t('Partner hold window extended.', 'Durée d’option prolongée.'),
+                        );
+                        onRefreshCampaignStatus?.(campaignPlanStatus.campaignId);
+                      } catch (err) {
+                        setVersionError(
+                          err instanceof Error ? err.message : t('Could not extend holds.', 'Échec de prolongation.'),
+                        );
+                      } finally {
+                        setVersionBusy(null);
+                      }
+                    })();
+                  }}
+                  className="rounded-md border border-border bg-surface px-2.5 py-1 text-[11px] font-semibold text-foreground hover:border-primary disabled:opacity-50"
+                >
+                  {versionBusy === 'extend' ? t('Extending…', 'En cours…') : t('Extend Holds', 'Prolonger')}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="request-partner-holds-btn"
+                className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                disabled={bookableItems.length === 0}
+                onClick={() => setHandoffOpen(true)}
+              >
+                {campaignPlanStatus
+                  ? t('New Hold Request', 'Nouvelle option')
+                  : t('Request Partner Holds', 'Demander options')}
+              </button>
+            </div>
           </div>
         </section>
       )}
@@ -644,6 +767,195 @@ export function PlanCart({
               </div>
             </div>
           )}
+        </section>
+      )}
+
+      {campaignPlanStatus && (
+        <section
+          className="rounded-xl border border-border bg-surface-2 p-3 space-y-2.5"
+          aria-label={t('Version snapshots and client sign-off', 'Versions et validation client')}
+          data-testid="stage3-versions-panel"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              {t('3. Versioned Snapshots & Client Sign-off', '3. Versions & Validation client')}
+            </span>
+            {campaignPlanStatus.versions[0] && (
+              <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-foreground">
+                v{campaignPlanStatus.versions[0].versionNumber} · {campaignPlanStatus.versions[0].status}
+              </span>
+            )}
+          </div>
+
+          {versionError && (
+            <div role="alert" className="rounded-md border border-error/40 bg-error/10 px-2.5 py-1.5 text-[11px] text-error">
+              {versionError}
+            </div>
+          )}
+          {versionNotice && (
+            <div role="status" className="rounded-md border border-success/40 bg-success/10 px-2.5 py-1.5 text-[11px] text-success">
+              {versionNotice}
+            </div>
+          )}
+
+          {campaignPlanStatus.versions.length > 0 && (
+            <ul className="space-y-1 text-[11px]">
+              {campaignPlanStatus.versions.slice(0, 4).map((ver) => (
+                <li
+                  key={ver.id}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-2 py-1"
+                >
+                  <div>
+                    <strong className="text-foreground">v{ver.versionNumber}</strong>{' '}
+                    <span className="text-muted">
+                      · {formatMoney(ver.grandTotalPayable, ver.currency, locale)} · {ver.lineCount}{' '}
+                      {t('lines', 'lignes')}
+                    </span>
+                  </div>
+                  <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold uppercase text-foreground">
+                    {ver.status}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              disabled={versionBusy !== null}
+              data-testid="lock-version-btn"
+              onClick={() => {
+                void (async () => {
+                  setVersionBusy('lock');
+                  setVersionError(null);
+                  setVersionNotice(null);
+                  try {
+                    const audiencePayload: PlanVersionAudienceSnapshot | null = baseAudience
+                      ? {
+                          targetDescription: draft.audiencePlan?.targetAudience || 'Target audience',
+                          modeledOts: baseAudience.modeledOtsImpressions,
+                          reach1Plus: baseAudience.reach1Plus,
+                          reachNPlus: baseAudience.reachNPlus,
+                          targetThreshold: Number(threshold) || 4,
+                          avgFrequency: baseAudience.averageOtsFrequency,
+                          localCoverage1PlusPct: studyResult?.composite.localCoverage1PlusPct ?? null,
+                          localCoverageNPlusPct: studyResult?.composite.localCoverageNPlusPct ?? null,
+                          feederReach1Plus: studyResult?.composite.feederReach1Plus ?? null,
+                          corridorCeiling1PlusPct:
+                            studyResult?.composite.corridorCeiling?.localReach1PlusPct ?? null,
+                          distribution: baseAudience.distribution,
+                        }
+                      : null;
+                    const locked = await lockPlanVersion(orgId, campaignPlanStatus.campaignId, {
+                      sourceDraftId: sourceDraftId ?? null,
+                      countryCode: draft.country || 'NG',
+                      commercial,
+                      audience: audiencePayload,
+                    });
+                    setVersionNotice(
+                      t(`Locked immutable snapshot v${locked.versionNumber}.`, `Version v${locked.versionNumber} verrouillée.`),
+                    );
+                    onRefreshCampaignStatus?.(campaignPlanStatus.campaignId);
+                  } catch (err) {
+                    setVersionError(
+                      err instanceof Error ? err.message : t('Could not lock version.', 'Échec verrouillage.'),
+                    );
+                  } finally {
+                    setVersionBusy(null);
+                  }
+                })();
+              }}
+              className="flex-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-foreground hover:border-primary disabled:opacity-50"
+            >
+              {versionBusy === 'lock'
+                ? t('Locking…', 'Verrouillage…')
+                : t(
+                    `Lock Version v${(campaignPlanStatus.versions[0]?.versionNumber ?? 0) + 1}`,
+                    `Verrouiller v${(campaignPlanStatus.versions[0]?.versionNumber ?? 0) + 1}`,
+                  )}
+            </button>
+
+            {campaignPlanStatus.versions[0]?.status === 'locked' && (
+              <button
+                type="button"
+                disabled={versionBusy !== null}
+                data-testid="send-version-client-btn"
+                onClick={() => {
+                  const latest = campaignPlanStatus.versions[0];
+                  void (async () => {
+                    setVersionBusy('send');
+                    setVersionError(null);
+                    setVersionNotice(null);
+                    try {
+                      await sendPlanVersionToClient(orgId, latest.id);
+                      setVersionNotice(
+                        t(
+                          `Sent v${latest.versionNumber} to ${latest.clientName || 'client'} for approval.`,
+                          `v${latest.versionNumber} envoyé au client pour validation.`,
+                        ),
+                      );
+                      onRefreshCampaignStatus?.(campaignPlanStatus.campaignId);
+                    } catch (err) {
+                      setVersionError(
+                        err instanceof Error ? err.message : t('Could not send version.', 'Échec d’envoi.'),
+                      );
+                    } finally {
+                      setVersionBusy(null);
+                    }
+                  })();
+                }}
+                className="flex-1 rounded-md bg-primary px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              >
+                {versionBusy === 'send'
+                  ? t('Sending…', 'Envoi…')
+                  : t(
+                      `Send v${campaignPlanStatus.versions[0].versionNumber} to Client`,
+                      `Envoyer v${campaignPlanStatus.versions[0].versionNumber} au client`,
+                    )}
+              </button>
+            )}
+
+            {campaignPlanStatus.versions[0]?.status === 'approved' && (
+              <button
+                type="button"
+                disabled={versionBusy !== null}
+                data-testid="confirm-approved-version-btn"
+                onClick={() => {
+                  const latest = campaignPlanStatus.versions[0];
+                  void (async () => {
+                    setVersionBusy('confirm');
+                    setVersionError(null);
+                    setVersionNotice(null);
+                    try {
+                      await confirmApprovedPlanVersion(orgId, latest.id);
+                      setVersionNotice(
+                        t(
+                          `Confirmed exact client-approved v${latest.versionNumber} bookings!`,
+                          `Réservations exactes de v${latest.versionNumber} confirmées !`,
+                        ),
+                      );
+                      onRefreshCampaignStatus?.(campaignPlanStatus.campaignId);
+                    } catch (err) {
+                      setVersionError(
+                        err instanceof Error ? err.message : t('Could not confirm bookings.', 'Échec confirmation.'),
+                      );
+                    } finally {
+                      setVersionBusy(null);
+                    }
+                  })();
+                }}
+                className="flex-1 rounded-md bg-success px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {versionBusy === 'confirm'
+                  ? t('Confirming…', 'Confirmation…')
+                  : t(
+                      `Confirm Approved v${campaignPlanStatus.versions[0].versionNumber}`,
+                      `Confirmer v${campaignPlanStatus.versions[0].versionNumber}`,
+                    )}
+              </button>
+            )}
+          </div>
         </section>
       )}
 
@@ -1001,7 +1313,9 @@ export function PlanCart({
           onClick={() => setHandoffOpen(true)}
         >
           <Send size={15} aria-hidden="true" />
-          {t('Launch Campaign & Request Holds', 'Lancer la campagne et demander options')}
+          {campaignPlanStatus
+            ? t('Request Additional Partner Holds', 'Demander d’autres options partenaires')
+            : t('Request Partner Holds', 'Demander les options partenaires')}
         </button>
       </div>
 
@@ -1010,11 +1324,11 @@ export function PlanCart({
           className="buyer-modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label={t('Launch Campaign & Request Holds', 'Lancer la campagne et demander options')}
+          aria-label={t('Request Partner Holds', 'Demander les options partenaires')}
         >
           <div className="buyer-modal">
             <header className="buyer-modal-head">
-              <h3>{t('Launch Campaign & Request Holds', 'Lancer la campagne et demander options')}</h3>
+              <h3>{t('Request Partner Holds', 'Demander les options partenaires')}</h3>
               <button
                 type="button"
                 className="journey-icon"
@@ -1080,20 +1394,26 @@ export function PlanCart({
                   {t('Requested partner hold window', 'Durée d’option souhaitée')}
                 </span>
                 <div className="flex items-center gap-2">
-                  {([48, 72] as const).map((hrs) => (
-                    <button
-                      key={hrs}
-                      type="button"
-                      onClick={() => setHoldHours(hrs)}
-                      className={`rounded-lg border px-3 py-1 text-xs font-semibold transition ${
-                        holdHours === hrs
-                          ? 'border-primary bg-primary/15 text-foreground'
-                          : 'border-border bg-surface text-muted hover:text-foreground'
-                      }`}
-                    >
-                      {hrs}h {t('Hold', 'Option')}
-                    </button>
-                  ))}
+                  {PLAN_HOLD_WINDOWS_HOURS.map((hrs) => {
+                    const label = hrs >= 120 ? `${hrs / 24}d` : `${hrs}h`;
+                    return (
+                      <button
+                        key={hrs}
+                        type="button"
+                        onClick={() => {
+                          setHoldHours(hrs);
+                          updateCommercial({ holdWindowHours: hrs });
+                        }}
+                        className={`rounded-lg border px-3 py-1 text-xs font-semibold transition ${
+                          holdHours === hrs
+                            ? 'border-primary bg-primary/15 text-foreground'
+                            : 'border-border bg-surface text-muted hover:text-foreground'
+                        }`}
+                      >
+                        {label} {t('Hold', 'Option')}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1259,15 +1579,24 @@ export function PlanCart({
                           };
                         }),
                       });
+                      const matchedClient = clients.find((c) => c.id === clientOrgId);
+                      updateCommercial({
+                        linkedCampaignId: created.id,
+                        campaignName: campaignName.trim(),
+                        ...(clientOrgId
+                          ? { clientOrgId, clientName: matchedClient?.name ?? commercial.clientName }
+                          : {}),
+                        holdWindowHours: holdHours,
+                      });
                       setHandoffOpen(false);
-                      router.push(`/campaigns?id=${encodeURIComponent(created.id)}`);
+                      onRefreshCampaignStatus?.(created.id);
                     } catch (err) {
                       setLaunchError(
                         err instanceof Error
                           ? err.message
                           : t(
-                              'Could not create campaign booking requests.',
-                              'Impossible de créer la demande de campagne.',
+                              'Could not submit partner hold requests.',
+                              'Impossible de soumettre la demande d’options.',
                             ),
                       );
                     } finally {
@@ -1278,8 +1607,8 @@ export function PlanCart({
               >
                 <Send size={14} />
                 {launching
-                  ? t('Submitting Requests…', 'Envoi en cours…')
-                  : t('Create Campaign & Request Holds', 'Créer la campagne et demander options')}
+                  ? t('Requesting Holds…', 'Envoi en cours…')
+                  : t('Request Partner Holds', 'Demander les options partenaires')}
               </button>
             </footer>
           </div>

@@ -82,6 +82,7 @@ const draftSchema: SchemaObject = {
         arconVettingFee: { type: 'number', minimum: 0 },
         permitDefaultMode: { type: 'string', enum: ['included', 'pass_through'] },
         holdWindowHours: { type: 'integer', enum: [48, 72, 120, 168] },
+        linkedCampaignId: { type: 'string', format: 'uuid' },
         poiFocusEnabled: { type: 'boolean' },
         activeStage: { type: 'string', enum: ['brief', 'mix', 'hold_send'] },
         mustHaveSiteIds: {

@@ -786,7 +786,8 @@ export class BookingService {
       const itemRepo = manager.getRepository(CampaignItemEntity);
       const bookingRepo = manager.getRepository(BookingEntity);
       const quoteRepo = manager.getRepository(QuoteEntity);
-      const holdRequestedHours = dto.holdRequestedHours ?? 48;
+      const holdRequestedHours = dto.holdRequestedHours ?? 72;
+      const requestedHoldExpiresAt = new Date(Date.now() + holdRequestedHours * 3_600_000);
 
       for (const p of pricedItems) {
         const campaignItem = await itemRepo.save(
@@ -808,6 +809,7 @@ export class BookingService {
             startDate: p.startDate,
             endDate: p.endDate,
             status: 'requested',
+            holdExpiresAt: requestedHoldExpiresAt,
             rate: p.amount,
             currency: p.currency,
             fxRateRef: p.fxRate,

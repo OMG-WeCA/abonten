@@ -6,6 +6,7 @@ import { InvitationEntity } from '../../auth/entities/invitation.entity';
 // "logical outline, not a physical schema").
 export { PartnerTermsAcceptanceEntity } from './partner-terms-acceptance.entity';
 export { PlanningDraftEntity } from './planning-draft.entity';
+export { PlanVersionEntity } from './plan-version.entity';
 export { OrganizationEntity } from './organization.entity';
 export { EnrichmentImportEntity } from './enrichment-import.entity';
 export { EnrichmentFeatureEntity } from './enrichment-feature.entity';
@@ -42,6 +43,7 @@ export { OrganizationCreationRequestEntity } from '../../orgs/entities/organizat
 
 import { PartnerTermsAcceptanceEntity } from './partner-terms-acceptance.entity';
 import { PlanningDraftEntity } from './planning-draft.entity';
+import { PlanVersionEntity } from './plan-version.entity';
 import { OrganizationEntity } from './organization.entity';
 import { EnrichmentImportEntity } from './enrichment-import.entity';
 import { EnrichmentFeatureEntity } from './enrichment-feature.entity';
@@ -80,6 +82,7 @@ import { OrganizationCreationRequestEntity } from '../../orgs/entities/organizat
 export const ENTITIES = [
   InvitationEntity,
   PlanningDraftEntity,
+  PlanVersionEntity,
   PartnerTermsAcceptanceEntity,
   OrganizationEntity,
   EnrichmentImportEntity,

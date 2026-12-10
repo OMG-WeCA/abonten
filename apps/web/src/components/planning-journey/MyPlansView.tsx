@@ -16,7 +16,9 @@ import {
   Sun,
 } from 'lucide-react';
 import type { SavedAgencyPlanningDraft } from '@abonten/contracts/planning-draft';
+import type { OrgPlanSummaryItem } from '@abonten/contracts/plan-versions';
 import { listPlanningDrafts } from '../../lib/planning-drafts-api';
+import { listOrgPlansSummary } from '../../lib/plan-versions-api';
 import {
   budgetBasisLabel,
   DEFAULT_COMMERCIAL_CONFIG,
@@ -125,6 +127,7 @@ export function MyPlansView({
 }) {
   const t = (en: string, fr: string) => (locale === 'fr' ? fr : en);
   const [drafts, setDrafts] = useState<SavedAgencyPlanningDraft[]>([]);
+  const [orgPlans, setOrgPlans] = useState<OrgPlanSummaryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -134,10 +137,14 @@ export function MyPlansView({
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    void listPlanningDrafts(orgId, controller.signal)
-      .then((res) => {
+    void Promise.all([
+      listPlanningDrafts(orgId, controller.signal),
+      listOrgPlansSummary(orgId, controller.signal).catch(() => ({ items: [] as OrgPlanSummaryItem[] })),
+    ])
+      .then(([draftRes, orgRes]) => {
         if (!controller.signal.aborted) {
-          setDrafts(res.items ?? []);
+          setDrafts(draftRes.items ?? []);
+          setOrgPlans(orgRes.items ?? []);
           setLoading(false);
         }
       })
@@ -150,14 +157,58 @@ export function MyPlansView({
     return () => controller.abort();
   }, [orgId]);
 
+  const liveVersionSummaries = useMemo(() => {
+    const map: Record<string, MyPlansVersionSummary> = { ...(versionSummaries ?? {}) };
+    for (const plan of orgPlans) {
+      const summary: MyPlansVersionSummary = {
+        latestVersionNumber: plan.latestVersionNumber ?? 0,
+        status:
+          plan.latestVersionStatus === 'confirmed'
+            ? 'confirmed'
+            : plan.latestVersionStatus === 'approved'
+              ? 'approved'
+              : plan.latestVersionStatus === 'sent'
+                ? 'sent'
+                : plan.heldCount > 0 || plan.requestedCount > 0
+                  ? 'held'
+                  : 'draft',
+        earliestHoldExpiresAt: plan.earliestHoldExpiresAt,
+        heldCount: plan.heldCount + plan.confirmedCount,
+        totalLines: plan.totalLines,
+        againstBudgetAmount: plan.againstBudgetAmount,
+        againstBudgetPct: plan.againstBudgetPct,
+        currency: plan.currency,
+      };
+      if (plan.sourceDraftId) {
+        map[plan.sourceDraftId] = summary;
+      }
+      map[`campaign:${plan.campaignId}`] = summary;
+    }
+    return map;
+  }, [orgPlans, versionSummaries]);
+
   const distinctClients = useMemo(() => {
     const set = new Set<string>();
     for (const item of drafts) {
       const c = item.draft.commercial?.clientName?.trim();
       if (c) set.add(c);
     }
+    for (const plan of orgPlans) {
+      const c = plan.clientName?.trim();
+      if (c) set.add(c);
+    }
     return [...set].sort((a, b) => a.localeCompare(b));
-  }, [drafts]);
+  }, [drafts, orgPlans]);
+
+  const filteredOrgPlans = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return orgPlans.filter((plan) => {
+      const client = plan.clientName?.trim() || '';
+      if (clientFilter !== 'all' && client !== clientFilter) return false;
+      if (!q) return true;
+      return `${plan.campaignName} ${client} ${plan.countryCode}`.toLowerCase().includes(q);
+    });
+  }, [orgPlans, search, clientFilter]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -350,7 +401,7 @@ export function MyPlansView({
           <div className="rounded-xl border border-error/40 bg-error/10 p-6 text-center text-sm text-error">
             {error}
           </div>
-        ) : filtered.length === 0 ? (
+        ) : filtered.length === 0 && filteredOrgPlans.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border bg-surface p-10 text-center">
             <Layers size={28} className="mx-auto text-muted" aria-hidden="true" />
             <h2 className="mt-3 text-base font-semibold text-foreground">
@@ -384,7 +435,150 @@ export function MyPlansView({
             </div>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-border bg-surface">
+          <div className="space-y-6">
+            {filteredOrgPlans.length > 0 && (
+              <section
+                aria-label={t('Agency Active Client Plans', 'Plans clients actifs de l’agence')}
+                data-testid="my-plans-org-section"
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted">
+                    {t('Agency Active Plans (Shared Team View)', 'Plans actifs agence (partagés)')} (
+                    {filteredOrgPlans.length})
+                  </h2>
+                </div>
+                <div className="overflow-hidden rounded-xl border border-border bg-surface">
+                  <div className="hidden grid-cols-[2.2fr_1.3fr_1.4fr_1.6fr_auto] gap-4 border-b border-border bg-surface-2 px-5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted md:grid">
+                    <span>{t('Client & Campaign', 'Client & Campagne')}</span>
+                    <span>{t('Flight', 'Période')}</span>
+                    <span>{t('Against Budget', 'Sur le budget')}</span>
+                    <span>{t('Holds & Version', 'Options & Version')}</span>
+                    <span className="text-right">{t('Action', 'Action')}</span>
+                  </div>
+                  <ul className="divide-y divide-border">
+                    {filteredOrgPlans.map((plan) => {
+                      const badge =
+                        plan.latestVersionStatus === 'confirmed' || plan.confirmedCount === plan.totalLines && plan.totalLines > 0
+                          ? {
+                              label: plan.latestVersionNumber
+                                ? t(`Confirmed · v${plan.latestVersionNumber}`, `Confirmé · v${plan.latestVersionNumber}`)
+                                : t('Booked', 'Réservé'),
+                              cls: 'border-success/40 bg-success/10 text-success',
+                            }
+                          : plan.latestVersionStatus === 'approved'
+                            ? {
+                                label: t(`Approved · v${plan.latestVersionNumber}`, `Approuvé · v${plan.latestVersionNumber}`),
+                                cls: 'border-success/40 bg-success/10 text-success',
+                              }
+                            : plan.latestVersionStatus === 'sent'
+                              ? {
+                                  label: t(`Sent to Client · v${plan.latestVersionNumber}`, `Envoyé client · v${plan.latestVersionNumber}`),
+                                  cls: 'border-info/40 bg-info/10 text-info',
+                                }
+                              : plan.heldCount > 0
+                                ? {
+                                    label: t(`Held (${plan.heldCount}/${plan.totalLines})`, `En option (${plan.heldCount}/${plan.totalLines})`),
+                                    cls: 'border-warning/40 bg-warning/10 text-warning',
+                                  }
+                                : plan.requestedCount > 0
+                                  ? {
+                                      label: t(`Hold Requested (${plan.requestedCount}/${plan.totalLines})`, `Option demandée (${plan.requestedCount}/${plan.totalLines})`),
+                                      cls: 'border-warning/40 bg-warning/10 text-warning',
+                                    }
+                                  : {
+                                      label: t('Planned', 'Planifié'),
+                                      cls: 'border-border bg-surface-2 text-muted',
+                                    };
+
+                      return (
+                        <li
+                          key={plan.campaignId}
+                          data-testid={`org-plan-row-${plan.campaignId}`}
+                          className="grid grid-cols-1 items-center gap-3 px-5 py-4 hover:bg-surface-2/70 md:grid-cols-[2.2fr_1.3fr_1.4fr_1.6fr_auto]"
+                        >
+                          <div className="min-w-0">
+                            <span className="inline-flex items-center rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-muted">
+                              {plan.clientName || t('Unassigned Client', 'Client non défini')}
+                            </span>
+                            <p className="mt-1 truncate text-sm font-semibold text-foreground">
+                              {plan.campaignName}
+                            </p>
+                          </div>
+                          <div className="text-xs text-muted">
+                            {plan.flightStart && plan.flightEnd
+                              ? `${formatShortDate(plan.flightStart, locale)} – ${formatShortDate(plan.flightEnd, locale)}`
+                              : t('Dates TBC', 'Dates à définir')}
+                            <div className="mt-0.5 text-[11px]">
+                              {plan.totalLines} {plan.totalLines === 1 ? t('line', 'ligne') : t('lines', 'lignes')}
+                            </div>
+                          </div>
+                          <div className="text-xs space-y-0.5">
+                            <div className="font-semibold text-foreground">
+                              {plan.againstBudgetAmount != null
+                                ? formatMoney(plan.againstBudgetAmount, plan.currency, locale)
+                                : '—'}
+                              {plan.againstBudgetPct != null && (
+                                <span className="ml-1.5 text-muted">({plan.againstBudgetPct}%)</span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-muted">
+                              {budgetBasisLabel(plan.budgetBasis)}
+                              {plan.totalBudget != null
+                                ? ` · / ${formatMoney(plan.totalBudget, plan.currency, locale)}`
+                                : ''}
+                            </div>
+                          </div>
+                          <div className="space-y-1">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.cls}`}
+                            >
+                              {badge.label}
+                            </span>
+                            {plan.earliestHoldExpiresAt && (
+                              <p className="text-[11px] font-medium text-warning">
+                                {t(
+                                  `Approve by ${formatDeadline(plan.earliestHoldExpiresAt, locale)} UTC or holds lapse`,
+                                  `Approuver avant ${formatDeadline(plan.earliestHoldExpiresAt, locale)} UTC`,
+                                )}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            {plan.sourceDraftId ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenDraft(plan.sourceDraftId!)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs font-semibold text-foreground hover:border-primary hover:text-primary"
+                              >
+                                <span>{t('Open in Planner', 'Ouvrir')}</span>
+                                <ArrowRight size={13} aria-hidden="true" />
+                              </button>
+                            ) : (
+                              <Link
+                                href={`/campaigns?id=${encodeURIComponent(plan.campaignId)}`}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs font-semibold text-foreground no-underline hover:border-primary hover:text-primary"
+                              >
+                                <span>{t('Open Campaign', 'Voir campagne')}</span>
+                                <ArrowRight size={13} aria-hidden="true" />
+                              </Link>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </section>
+            )}
+
+            {filtered.length > 0 && (
+              <section aria-label={t('Personal Working Drafts', 'Brouillons personnels')}>
+                <div className="mb-2 flex items-center justify-between">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted">
+                    {t('Personal Working Drafts', 'Brouillons personnels')} ({filtered.length})
+                  </h2>
+                </div>
+                <div className="overflow-hidden rounded-xl border border-border bg-surface">
             <div className="hidden grid-cols-[2.2fr_1.4fr_1.4fr_1.4fr_auto] gap-4 border-b border-border bg-surface-2 px-5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted md:grid">
               <span>{t('Client & Campaign', 'Client & Campagne')}</span>
               <span>{t('Market & Flight', 'Marché & Période')}</span>
@@ -396,7 +590,11 @@ export function MyPlansView({
             <ul className="divide-y divide-border">
               {filtered.map((item) => {
                 const commercial = item.draft.commercial ?? DEFAULT_COMMERCIAL_CONFIG;
-                const versionMeta = versionSummaries?.[item.id];
+                const versionMeta =
+                  liveVersionSummaries[item.id] ??
+                  (commercial.linkedCampaignId
+                    ? liveVersionSummaries[`campaign:${commercial.linkedCampaignId}`]
+                    : undefined);
                 const status = deriveDraftStatus(item, versionMeta, locale);
                 const flightDays = planningDays(item.draft.window);
                 const lastDay = planningLastDay(item.draft.window.endDate);
@@ -508,6 +706,9 @@ export function MyPlansView({
                 );
               })}
             </ul>
+                </div>
+              </section>
+            )}
           </div>
         )}
       </div>
