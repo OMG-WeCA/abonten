@@ -183,16 +183,16 @@ export function WorkspaceFrame({
               aria-label={copy.workspace.dashboard}
             >
               <img
-                src={
+                src={`${process.env.NEXT_PUBLIC_BASE_PATH || ''}${
                   theme === 'light'
                     ? '/images/abonten-logo-horizontal.svg'
                     : '/images/abonten-logo-horizontal-dark.svg'
-                }
+                }`}
                 alt="Abonten"
                 className="hidden h-7 w-auto sm:block"
               />
               <img
-                src="/images/abonten-mark.svg"
+                src={`${process.env.NEXT_PUBLIC_BASE_PATH || ''}/images/abonten-mark.svg`}
                 alt="Abonten"
                 className="block h-7 w-7 sm:hidden"
               />
