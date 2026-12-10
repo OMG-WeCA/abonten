@@ -1,5 +1,6 @@
 import { normalizePlanningModelControls } from '../../../api/src/planning/planning-model-controls';
 import { normalizePlanningJourney } from '../../../api/src/planning/planning-journey';
+import { normalizeCommercialConfig } from '../../../api/src/planning/plan-commercial';
 export { PARENT_EXCLUSION_REQUIREMENT } from '../../../api/src/planning/planning-journey';
 import type {
   PlanningJourneyContext,
@@ -8,6 +9,7 @@ import type {
 } from '@abonten/contracts/planning-study';
 import type {
   AudiencePlanPreferences,
+  PlanCommercialConfig,
   PlanningFitPreferences,
   PlanningModelControls,
 } from '@abonten/contracts/planning-draft';
@@ -75,6 +77,7 @@ export interface AgencyDraft {
   fitPreferences?: PlanningFitPreferences;
   audiencePlan?: AudiencePlanPreferences;
   modelControls?: PlanningModelControls;
+  commercial?: PlanCommercialConfig;
   scoringVersion?: string;
   window: PlanningWindow;
   country: string;
@@ -100,6 +103,13 @@ const bounded = (value: unknown, max: number): value is string =>
 export function readModelControls(value: unknown): PlanningModelControls | null {
   try {
     return normalizePlanningModelControls(value);
+  } catch {
+    return null;
+  }
+}
+export function readCommercialConfig(value: unknown): PlanCommercialConfig | null {
+  try {
+    return normalizeCommercialConfig(value);
   } catch {
     return null;
   }
@@ -234,6 +244,8 @@ export function parseAgencyDraft(raw: string | null): AgencyDraft | null {
       row.audiencePlan === undefined ? undefined : readAudiencePlan(row.audiencePlan);
     const modelControls =
       row.modelControls === undefined ? undefined : readModelControls(row.modelControls);
+    const commercial =
+      row.commercial === undefined ? undefined : readCommercialConfig(row.commercial);
     const targetLocations =
       row.targetLocations === undefined ? undefined : readTargetLocations(row.targetLocations);
     const budgetSplits =
@@ -242,6 +254,7 @@ export function parseAgencyDraft(raw: string | null): AgencyDraft | null {
       fitPreferences === null ||
       audiencePlan === null ||
       modelControls === null ||
+      commercial === null ||
       targetLocations === null ||
       budgetSplits === null ||
       (row.scoringVersion !== undefined && !bounded(row.scoringVersion, 64))
@@ -281,6 +294,7 @@ export function parseAgencyDraft(raw: string | null): AgencyDraft | null {
       ...(fitPreferences ? { fitPreferences } : {}),
       ...(audiencePlan ? { audiencePlan } : {}),
       ...(modelControls ? { modelControls } : {}),
+      ...(commercial ? { commercial } : {}),
       ...(typeof row.scoringVersion === 'string' ? { scoringVersion: row.scoringVersion } : {}),
       ...(row.briefDerivedContext === true ? { briefDerivedContext: true as const } : {}),
     };

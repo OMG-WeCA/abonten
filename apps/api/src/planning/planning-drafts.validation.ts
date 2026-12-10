@@ -1,10 +1,12 @@
 import { normalizePlanningJourney } from './planning-journey';
 import { normalizePlanningModelControls } from './planning-model-controls';
+import { normalizeCommercialConfig } from './plan-commercial';
 import { BadRequestException } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import type {
   AgencyPlanningDraftV1,
   AudiencePlanPreferences,
+  PlanCommercialConfig,
   PlanningFitPreferences,
   PlanningModelControls,
 } from '@abonten/contracts/planning-draft';
@@ -192,6 +194,13 @@ function normalizeJourney(value: unknown) {
     throw invalid();
   }
 }
+function normalizeCommercial(value: unknown): PlanCommercialConfig {
+  try {
+    return normalizeCommercialConfig(value);
+  } catch {
+    throw invalid();
+  }
+}
 export function normalizePlanningDraft(value: unknown): AgencyPlanningDraftV1 {
   const input = object(value, [
     'version',
@@ -200,6 +209,7 @@ export function normalizePlanningDraft(value: unknown): AgencyPlanningDraftV1 {
     'fitPreferences',
     'audiencePlan',
     'modelControls',
+    'commercial',
     'scoringVersion',
     'window',
     'country',
@@ -251,6 +261,9 @@ export function normalizePlanningDraft(value: unknown): AgencyPlanningDraftV1 {
     ...(input.modelControls === undefined
       ? {}
       : { modelControls: normalizeModelControls(input.modelControls) }),
+    ...(input.commercial === undefined
+      ? {}
+      : { commercial: normalizeCommercial(input.commercial) }),
     ...(input.scoringVersion === undefined
       ? {}
       : { scoringVersion: text(input.scoringVersion, 64) }),
