@@ -2022,6 +2022,13 @@ function Workspace({
     t('Leave this page with unsaved changes?', 'Quitter cette page sans enregistrer ?'),
   );
 
+  // Hide Clear-mix Undo as soon as the planner starts building a new mix (#1150)
+  useEffect(() => {
+    if (workspaceNotice?.undoMix && draft.faces.length > 0) {
+      setWorkspaceNotice(null);
+    }
+  }, [draft.faces.length, workspaceNotice?.undoMix]);
+
   if (work.status === 'loading') return <AccountLoading locale={locale} />;
   if (work.status === 'error')
     return (
@@ -2065,13 +2072,6 @@ function Workspace({
     setPlanStageState('brief');
     setRailTab('plan');
   }
-
-  // Hide Clear-mix Undo as soon as the planner starts building a new mix (#1150)
-  useEffect(() => {
-    if (workspaceNotice?.undoMix && draft.faces.length > 0) {
-      setWorkspaceNotice(null);
-    }
-  }, [draft.faces.length, workspaceNotice?.undoMix]);
 
   /**
    * Stage 2 non-destructive 'Clear mix' (#1143, #1150): removes only the selected boards
