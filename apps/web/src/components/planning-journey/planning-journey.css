@@ -4113,3 +4113,28 @@
     justify-content: flex-end;
   }
 }
+
+/* Stage 1 Brief inside the narrow docked planner rail: stack all multi-column
+   brief/audience/demographic grids cleanly instead of squishing side-by-side (#1122, #1125, #1129) */
+[data-testid='plan-stage-brief-body'] .journey-campaign-form,
+[data-testid='plan-stage-brief-body'] .journey-audience-grid,
+[data-testid='plan-stage-brief-body'] .journey-audience-demographics,
+[data-testid='plan-stage-brief-body'] .objective-segmented {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+[data-testid='plan-stage-brief-body'] .journey-add-audience {
+  min-height: 44px;
+  flex-direction: row;
+  justify-content: center;
+  padding: 10px 14px;
+}
+
+[data-testid='plan-stage-brief-body'] .journey-sec-tags {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+[data-testid='plan-stage-brief-body'] .journey-tags {
+  gap: 6px;
+}

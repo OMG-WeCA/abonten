@@ -1290,6 +1290,7 @@ export class PlanVersionsService {
         .createQueryBuilder('v')
         .where('v.client_org_id = :orgId', { orgId: actor.organizationId })
         .andWhere("v.status IN ('sent', 'approved', 'confirmed', 'superseded')")
+        .andWhere('v.sent_at IS NOT NULL')
         .orderBy('v.sent_at', 'DESC')
         .take(50)
         .getMany();
@@ -1306,7 +1307,7 @@ export class PlanVersionsService {
       const version = await manager.getRepository(PlanVersionEntity).findOne({
         where: { id: versionId, clientOrgId: actor.organizationId },
       });
-      if (!version || version.status === 'locked') {
+      if (!version || version.status === 'locked' || !version.sentAt) {
         throw new NotFoundException('Client approval record not found.');
       }
       return this.buildClientApprovalRecord(version);
@@ -1559,7 +1560,7 @@ export class PlanVersionsService {
         if (!isAgencyOwner && !isClientViewer) {
           throw new ForbiddenException('You do not have access to this plan version.');
         }
-        if (isClientViewer && version.status === 'locked') {
+        if (isClientViewer && (version.status === 'locked' || !version.sentAt)) {
           throw new NotFoundException('Plan version has not been sent to the client.');
         }
       }

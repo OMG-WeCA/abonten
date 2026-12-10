@@ -358,7 +358,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     ),
   );
 
-  // Header metadata block (rows 4..5) placed in wide columns B..G so zero labels clip (#1073)
+  // Header metadata block (rows 4..5) merged across full table width so zero labels clip or overlap (#1073, #1127)
   const flightDisplay =
     input.flightStart && input.flightEnd
       ? `${input.flightStart} to ${inclusiveEndDate(input.flightEnd)} (inclusive)`
@@ -372,29 +372,21 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   sheet1Rows.push(
     renderRowXml(
       r++,
-      [
-        { type: 'str', value: '', style: S_DEFAULT },
-        { type: 'str', value: `Flight Window: ${flightDisplay}`, style: S_LABEL },
-        { type: 'str', value: `Currency: ${summary.currency} (${summary.fxRef ?? 'Native'})`, style: S_LABEL },
-        { type: 'str', value: `Commercial Basis: ${commercialModelDisplay}`, style: S_LABEL },
-      ],
-      18,
+      paddedBannerRow(
+        `Flight Window: ${flightDisplay}   ·   Currency: ${summary.currency} (${summary.fxRef ?? 'Native'})   ·   Commercial Basis: ${commercialModelDisplay}`,
+        S_LABEL,
+      ),
+      20,
     ),
   );
   sheet1Rows.push(
     renderRowXml(
       r++,
-      [
-        { type: 'str', value: '', style: S_DEFAULT },
-        { type: 'str', value: `Target Audience: ${input.audience?.targetDescription || 'All modeled adults'}`, style: S_LABEL },
-        { type: 'str', value: `Budget Basis: ${budgetBasisLabel(summary.budgetBasis)}`, style: S_LABEL },
-        {
-          type: 'str',
-          value: `Campaign Budget: ${summary.budgetAmount != null ? `${summary.currency} ${Math.round(summary.budgetAmount).toLocaleString('en-US')}` : 'Unset'}`,
-          style: S_LABEL,
-        },
-      ],
-      18,
+      paddedBannerRow(
+        `Target Audience: ${input.audience?.targetDescription || 'All modeled adults'}   ·   Budget Basis: ${budgetBasisLabel(summary.budgetBasis)}   ·   Campaign Budget: ${summary.budgetAmount != null ? `${summary.currency} ${Math.round(summary.budgetAmount).toLocaleString('en-US')}` : 'Unset'}`,
+        S_LABEL,
+      ),
+      20,
     ),
   );
   r++; // blank spacer row 6
@@ -813,10 +805,12 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   <sheetViews><sheetView workbookViewId="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
   ${colsXml1}
   <sheetData>${sheet1Rows.join('')}</sheetData>
-  <mergeCells count="3">
+  <mergeCells count="5">
     <mergeCell ref="A1:${lastColLetter}1"/>
     <mergeCell ref="A2:${lastColLetter}2"/>
     <mergeCell ref="A3:${lastColLetter}3"/>
+    <mergeCell ref="A4:${lastColLetter}4"/>
+    <mergeCell ref="A5:${lastColLetter}5"/>
   </mergeCells>
   <pageMargins left="0.3" right="0.3" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>
   <pageSetup paperSize="8" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
