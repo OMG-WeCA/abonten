@@ -20,6 +20,7 @@ import {
   Monitor,
   Moon,
   Plus,
+  RotateCcw,
   Save,
   Search,
   Sparkles,
@@ -569,6 +570,7 @@ function Workspace({
   const lastStrategyRequestRef = useRef<PoiStrategyRequest | null>(null);
   const [mobilePane, setMobilePane] = useState<'rail' | 'map'>('rail');
   const [inspectedSiteId, setInspectedSiteId] = useState<string | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [focusVersion, setFocusVersion] = useState(0);
   const [savingDialog, setSavingDialog] = useState(false);
@@ -2036,6 +2038,16 @@ function Workspace({
           <ArrowLeft size={14} aria-hidden="true" />
           <span>{t('My Plans', 'Mes Plans')}</span>
         </button>
+        <button
+          type="button"
+          className="journey-button"
+          data-testid="reset-plan-btn"
+          title={t('Clear working plan and start fresh', 'Réinitialiser le plan et repartir à zéro')}
+          onClick={() => setConfirmResetOpen(true)}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          <span>{t('Reset', 'Réinitialiser')}</span>
+        </button>
         <Link
           href="/campaigns"
           className="journey-button"
@@ -3123,6 +3135,97 @@ function Workspace({
           locale={locale}
           replayPending={Boolean(work.meta?.pendingCreate)}
         />
+      )}
+
+      {confirmResetOpen && (
+        <div
+          className="buyer-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Reset working plan', 'Réinitialiser le plan')}
+          data-testid="reset-plan-dialog"
+        >
+          <div className="buyer-modal-card max-w-md space-y-4 p-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  {commercial.linkedCampaignId
+                    ? t('Start a fresh blank plan?', 'Démarrer un nouveau plan vierge ?')
+                    : t('Reset this working plan?', 'Réinitialiser ce plan ?')}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-muted">
+                  {commercial.linkedCampaignId
+                    ? t(
+                        'Clears your current planner workspace (boards, brief, POIs, and forecast) so you can start a new plan from Stage 1. Your active campaign and partner holds remain safely saved in My Plans.',
+                        'Efface votre espace de travail actuel (panneaux, brief, POI et prévision) pour repartir de zéro. Votre campagne active et ses options restent enregistrées dans Mes Plans.',
+                      )
+                    : t(
+                        'Clears all selected boards, brief settings, audience targets, POIs, and forecast results so you can start fresh from Stage 1. Previously saved drafts in My Plans are untouched.',
+                        'Efface tous les panneaux sélectionnés, paramètres du brief, cibles, POI et prévisions pour repartir à zéro à l’étape 1. Vos brouillons enregistrés dans Mes Plans restent intacts.',
+                      )}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="journey-icon"
+                aria-label={t('Close', 'Fermer')}
+                onClick={() => setConfirmResetOpen(false)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                className="journey-button"
+                onClick={() => setConfirmResetOpen(false)}
+              >
+                {t('Cancel', 'Annuler')}
+              </button>
+              <button
+                type="button"
+                className="journey-primary"
+                data-testid="confirm-reset-plan-btn"
+                onClick={() => {
+                  work.resetDraft();
+                  setCampaignPlanStatus(null);
+                  setPoiStrategy(null);
+                  setPinnedPlaces([]);
+                  setLocationStudies({});
+                  setInspectedSiteId(null);
+                  setActiveLocationId(null);
+                  setLayerVisibility({
+                    unselectedBoards: true,
+                    recommendedBoards: true,
+                    inPlanBoards: true,
+                    pois: true,
+                    poiRings: true,
+                    trafficFlows: true,
+                    corridorRings: true,
+                    customPlaces: true,
+                    boardFormat: 'all',
+                    relevantOnly: false,
+                    focusSiteIds: null,
+                  });
+                  setMixLens('audience');
+                  setPlanStageState('brief');
+                  setRailTab('plan');
+                  setConfirmResetOpen(false);
+                  if (intent.draftId || intent.campaignId || intent.view || intent.focus) {
+                    router.replace('/planner?new=1');
+                  }
+                }}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>
+                  {commercial.linkedCampaignId
+                    ? t('Start Fresh', 'Nouveau plan')
+                    : t('Reset Plan', 'Réinitialiser')}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {work.replacement && (

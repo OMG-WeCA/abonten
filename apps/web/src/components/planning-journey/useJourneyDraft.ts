@@ -294,6 +294,24 @@ export function useJourneyDraft({
       }
     },
     dismissSave: () => setSaveState('idle'),
+    resetDraft: () => {
+      const fresh = blankDraft(country, currency);
+      const nextMeta: PlanningWorkSession = {
+        clientRequestId: crypto.randomUUID(),
+        name: '',
+        initialSignature: planningDraftSignature(fresh),
+      };
+      // Persist blank state synchronously so any immediate route transition (/planner?new=1)
+      // sees a clean tab session and never triggers the stale-work replacement prompt.
+      saveAgencyDraft(userId, orgId, fresh);
+      savePlanningWorkSession(userId, orgId, nextMeta);
+      setReplacement(null);
+      setReplacementVersion((version) => version + 1);
+      setDraft(fresh);
+      setMeta(nextMeta);
+      setStatus('ready');
+      setSaveState('idle');
+    },
     resolveReplacement: (replace: boolean) => {
       if (replace && replacement) applyDraft(replacement.record);
       setReplacement(null);
