@@ -13,6 +13,7 @@ import {
 import { useRouter } from 'next/navigation';
 import { PartnerDashboard } from '../../components/dashboard/PartnerDashboard';
 import { AdminCommandCenter } from '../../components/admin/AdminCommandCenter';
+import { ClientPlanApprovalsPanel } from '../../components/booking/ClientPlanApprovalsPanel';
 import { WorkspaceFrame } from '../../components/account/WorkspaceFrame';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { useLocale } from '../../components/LocaleProvider';
@@ -130,6 +131,12 @@ export default function DashboardPage() {
           </div>
         </div>
       </section>
+
+      {type === 'brand' && (
+        <div className="mt-6">
+          <ClientPlanApprovalsPanel />
+        </div>
+      )}
 
       <div className="mt-8 grid gap-5 lg:grid-cols-[1.2fr_.8fr]">
         <section className="border-t border-border pt-5">

@@ -30,6 +30,7 @@ import { workspaceAccessState } from '../../lib/account-session-recovery';
 import { confirmUnsavedNavigation } from '../../lib/unsaved-navigation';
 import { useAuth } from '../auth/AuthProvider';
 import { LanguageSwitcher, useLocale } from '../LocaleProvider';
+import { useTheme } from '../ThemeProvider';
 import { AgencyWorkspaceHeader } from '../agency/AgencyWorkspaceHeader';
 import { NotificationBell } from '../notifications/NotificationBell';
 
@@ -67,6 +68,7 @@ export function WorkspaceFrame({
     switchOrganization,
   } = useAuth();
   const { locale } = useLocale();
+  const { theme } = useTheme();
   const copy = getAccountCopy(locale);
   const sitesCopy = getSitesCopy(locale);
   // The server only lets media-partner organizations manage billboard sites
@@ -180,12 +182,20 @@ export function WorkspaceFrame({
               className="flex shrink-0 items-center gap-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               aria-label={copy.workspace.dashboard}
             >
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-sm font-black text-white shadow-lg shadow-primary/20">
-                A
-              </span>
-              <span className="hidden text-base font-extrabold uppercase tracking-tight sm:inline">
-                Abonten
-              </span>
+              <img
+                src={
+                  theme === 'light'
+                    ? '/images/abonten-logo-horizontal.svg'
+                    : '/images/abonten-logo-horizontal-dark.svg'
+                }
+                alt="Abonten"
+                className="hidden h-7 w-auto sm:block"
+              />
+              <img
+                src="/images/abonten-mark.svg"
+                alt="Abonten"
+                className="block h-7 w-7 sm:hidden"
+              />
             </button>
 
             {canReview && activeOrganization.type === 'platform' && organizations.length === 1 ? (
