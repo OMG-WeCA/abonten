@@ -43,7 +43,10 @@ import {
   summarizeDraftBudget,
   type AgencyDraftFace,
 } from '../../lib/agency-draft';
-import { loadPlanningWorkSession } from '../../lib/planning-work-session';
+import {
+  loadPlanningWorkSession,
+  planningDraftSignature,
+} from '../../lib/planning-work-session';
 import {
   budgetBasisLabel,
   computePlanCommercialSummary,
@@ -383,6 +386,7 @@ function Workspace({
     draft.commercial ?? defaultCommercialConfigForCountry(draft.country || org.country);
   const [campaignPlanStatus, setCampaignPlanStatus] =
     useState<CampaignPlanStatusResponse | null>(null);
+  const hydratedCampaignSigRef = useRef<string | null>(null);
 
   const refreshCampaignPlanStatus = (overrideCampaignId?: string) => {
     const cid = overrideCampaignId ?? commercial.linkedCampaignId;
@@ -434,35 +438,39 @@ function Workspace({
         // center/radius, daypart, LED spots, fitPreferences, targetLocations, audiencePlan)
         // — NEVER spread `...current` from the opener's prior unrelated draft.
         const ctx = res.latestDraftContext;
-        setDraft((current) => ({
-          version: 1,
-          country: res.countryCode || org.country || 'NG',
-          currency: res.currency || org.defaultCurrency || 'NGN',
-          budget: res.totalBudget != null ? String(res.totalBudget) : '',
-          query: '',
-          format: '',
-          window: {
-            startDate: res.flightStart || current.window.startDate,
-            endDate: res.flightEnd || current.window.endDate,
-          },
-          faces: res.lines.map((l) => ({
-            siteId: l.siteId,
-            faceId: l.faceId,
-          })),
-          audiencePlan: ctx?.audiencePlan
-            ? ctx.audiencePlan
-            : res.latestAudience
-              ? {
-                  objective: 'reach',
-                  targetAudience: res.latestAudience.targetDescription || '',
-                  minimumOpportunities: String(res.latestAudience.targetThreshold || 4),
-                }
-              : { ...DEFAULT_AUDIENCE },
-          ...(ctx?.modelControls ? { modelControls: ctx.modelControls } : {}),
-          ...(ctx?.fitPreferences ? { fitPreferences: ctx.fitPreferences } : {}),
-          ...(ctx?.targetLocations ? { targetLocations: ctx.targetLocations } : {}),
-          commercial: hydratedCommercial,
-        }));
+        setDraft((current) => {
+          const hydrated: typeof current = {
+            version: 1,
+            country: res.countryCode || org.country || 'NG',
+            currency: res.currency || org.defaultCurrency || 'NGN',
+            budget: res.totalBudget != null ? String(res.totalBudget) : '',
+            query: '',
+            format: '',
+            window: {
+              startDate: res.flightStart || current.window.startDate,
+              endDate: res.flightEnd || current.window.endDate,
+            },
+            faces: res.lines.map((l) => ({
+              siteId: l.siteId,
+              faceId: l.faceId,
+            })),
+            audiencePlan: ctx?.audiencePlan
+              ? ctx.audiencePlan
+              : res.latestAudience
+                ? {
+                    objective: 'reach',
+                    targetAudience: res.latestAudience.targetDescription || '',
+                    minimumOpportunities: String(res.latestAudience.targetThreshold || 4),
+                  }
+                : { ...DEFAULT_AUDIENCE },
+            ...(ctx?.modelControls ? { modelControls: ctx.modelControls } : {}),
+            ...(ctx?.fitPreferences ? { fitPreferences: ctx.fitPreferences } : {}),
+            ...(ctx?.targetLocations ? { targetLocations: ctx.targetLocations } : {}),
+            commercial: hydratedCommercial,
+          };
+          hydratedCampaignSigRef.current = planningDraftSignature(hydrated);
+          return hydrated;
+        });
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -2107,19 +2115,51 @@ function Workspace({
         : 0;
 
       if (commercial.linkedCampaignId) {
+        // #1149: If the planner edited the brief/mix/terms since opening the held campaign
+        // (before locking the next version), auto-save those WIP edits to My Plans first
+        // so Start over never discards unversioned work.
+        const currentSig = planningDraftSignature(draft);
+        const hasUnsavedCampaignEdits =
+          hydratedCampaignSigRef.current != null
+            ? currentSig !== hydratedCampaignSigRef.current
+            : hasRecoverableTabWork(draft, work.meta);
+        let savedWipName: string | null = null;
+        if (hasUnsavedCampaignEdits && canPlan) {
+          const wipName = `${linkedCampaignName} (${t('WIP edits', 'Modifs en cours')})`;
+          const saved = await work.save(wipName, !work.meta?.recordId);
+          if (!saved) {
+            setWorkspaceNotice({
+              tone: 'warning',
+              message: t(
+                'Could not auto-save your edits to My Plans. Save manually before starting over.',
+                'Impossible d’enregistrer automatiquement vos modifications. Enregistrez manuellement avant de recommencer.',
+              ),
+            });
+            return;
+          }
+          savedWipName = wipName;
+        }
+
+        const holdMsg =
+          activeHoldsCount > 0
+            ? t(
+                `${linkedCampaignName} keeps its ${activeHoldsCount} ${activeHoldsCount === 1 ? 'hold' : 'holds'} in My Plans.`,
+                `${linkedCampaignName} conserve ses ${activeHoldsCount} options dans Mes Plans.`,
+              )
+            : t(
+                `${linkedCampaignName} remains safely saved in My Plans.`,
+                `${linkedCampaignName} reste enregistrée dans Mes Plans.`,
+              );
         const notice = {
           tone: 'warning' as const,
-          message:
-            activeHoldsCount > 0
-              ? t(
-                  `${linkedCampaignName} keeps its ${activeHoldsCount} ${activeHoldsCount === 1 ? 'hold' : 'holds'} in My Plans.`,
-                  `${linkedCampaignName} conserve ses ${activeHoldsCount} options dans Mes Plans.`,
-                )
-              : t(
-                  `${linkedCampaignName} remains safely saved in My Plans.`,
-                  `${linkedCampaignName} reste enregistrée dans Mes Plans.`,
-                ),
+          message: savedWipName
+            ? t(
+                `Saved unsaved edits as "${savedWipName}". ${holdMsg}`,
+                `Modifications enregistrées sous « ${savedWipName} ». ${holdMsg}`,
+              )
+            : holdMsg,
         };
+        hydratedCampaignSigRef.current = null;
         work.resetDraft();
         resetLocalWorkspaceChrome();
         setWorkspaceNotice(notice);
