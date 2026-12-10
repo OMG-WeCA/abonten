@@ -96,11 +96,14 @@ describe('Step 4: Server-side .xlsx Media Schedule (#1030, #1037, #1040, #1048, 
     assert.equal(allClientXml.includes('60-day payment'), false);
     assert.equal(allClientXml.includes('Agency Internal Note'), false);
 
-    // Client-visible fields ARE present
+    // Client-visible fields ARE present (with market-local WAT timezone for NG, #1073)
     assert.equal(allClientXml.includes('3150000'), true);
     assert.equal(allClientXml.includes('Prime evening approach toward mall'), true);
     assert.equal(allClientXml.includes('Lagos Metro Boards Ltd'), true);
-    assert.equal(allClientXml.includes('Approve by 2026-12-13 18:00 UTC or partner holds lapse'), true);
+    assert.equal(allClientXml.includes('Approve by 2026-12-13 19:00 WAT or partner holds lapse'), true);
+    assert.equal(allClientXml.includes('<mergeCell ref="A1:'), true);
+    assert.equal(allClientXml.includes('orientation="landscape" fitToWidth="1"'), true);
+    assert.equal(allClientXml.includes('_xlnm.Print_Titles'), true);
 
     // Agency internal export DOES contain agency buy rate, margin, and internalNote
     const agencyBuf = buildMediaScheduleXlsx({
@@ -257,16 +260,75 @@ describe('Step 4: Server-side .xlsx Media Schedule (#1030, #1037, #1040, #1048, 
     assert.equal(s1.includes('<v>17550000</v>'), true); // Against Budget (87.8%)
     assert.equal(s1.includes('<v>2709450</v>'), true); // Billed on top
 
-    // Weekly flighting grid W1..W4 shaded
+    // Weekly flighting grid W1..W4 shaded, approved status copy, human formats & 3+ tail (#1073)
     assert.equal(s1.includes('<t>W1</t>'), true);
     assert.equal(s1.includes('<t>W4</t>'), true);
     assert.equal(s1.includes('<t>■</t>'), true);
+    assert.equal(s1.includes('Confirm exact v2 bookings by 2026-12-12 19:00 WAT'), true);
+    assert.equal(s1.includes('<t>Digital LED</t>'), true);
+    assert.equal(s1.includes('LASAA Signage Permit Policy'), true);
+    assert.equal(s1.includes('LASAA Signage Permit Fee (NGN)'), true);
 
-    // Sheet 2 Summary & Audience with canonical Media CPM = 6631
+    // Sheet 2 Summary & Audience with canonical Media CPM = 6631 and 3+ tail label
     assert.equal(s2.includes('TOTALS BY MARKET'), true);
     assert.equal(s2.includes('TOTALS BY FORMAT'), true);
     assert.equal(s2.includes('TOTALS BY MEDIA PARTNER'), true);
     assert.equal(s2.includes('<v>6631</v>'), true);
+    assert.equal(s2.includes('<t>3+</t>'), true);
+  });
+
+  it('switches full-year Jan–Dec campaigns to monthly flighting columns so September boards are shaded (#1072)', () => {
+    const annualSummary = computePlanCommercialSummary({
+      currency: 'NGN',
+      countryCode: 'NG',
+      budgetAmount: 50_000_000,
+      budgetBasis: 'media_only',
+      commercialModel: 'transparent_fee',
+      agencyFeePct: 8,
+      vatPct: 7.5,
+      arconVettingFee: 0,
+      lines: [
+        {
+          siteId: '00000000-0000-4000-8000-000000000060',
+          faceId: '00000000-0000-4000-8000-000000000160',
+          siteName: 'Victoria Island September Burst',
+          faceName: 'Face A',
+          vendorName: 'Atlantic Outdoor Media',
+          market: 'Victoria Island',
+          format: 'static',
+          flightDays: 30,
+          billingUnit: 'month',
+          billingQuantity: 1,
+          rateCardTotal: 4_000_000,
+          agencyBuyTotal: 4_000_000,
+          startDate: '2027-09-01',
+          endDate: '2027-10-01',
+        },
+      ],
+    });
+    const entries = readZipEntries(
+      buildMediaScheduleXlsx({
+        view: 'client',
+        versionNumber: 1,
+        versionStatus: 'sent',
+        lockedAtIso: '2026-12-10T10:00:00Z',
+        campaignName: 'Annual Brand Presence 2027',
+        agencyName: 'mediaReach OMD Lagos',
+        clientName: 'Unilever West Africa',
+        flightStart: '2027-01-01',
+        flightEnd: '2028-01-01',
+        earliestHoldExpiresAt: '2026-12-15T12:00:00Z',
+        agencyCommercial: annualSummary,
+        audience: null,
+      }),
+    );
+    const s1 = entries['xl/worksheets/sheet1.xml'];
+    assert.equal(s1.includes('<t>Jan</t>'), true);
+    assert.equal(s1.includes('<t>Sep</t>'), true);
+    assert.equal(s1.includes('<t>Dec</t>'), true);
+    // Exactly one shaded month cell (September)
+    const shadedMatches = s1.match(/<t>■<\/t>/g) ?? [];
+    assert.equal(shadedMatches.length, 1);
   });
 
   it('uses market-native TVA (19.25%) and omits Nigerian LASAA/ARCON for a Douala CM XAF plan (#1049)', () => {

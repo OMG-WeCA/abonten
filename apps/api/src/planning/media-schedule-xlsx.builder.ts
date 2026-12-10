@@ -15,6 +15,7 @@ export interface MediaScheduleXlsxInput {
   versionNumber: number;
   versionStatus: string;
   lockedAtIso: string;
+  approvedAtIso?: string | null;
   campaignName: string;
   agencyName: string;
   clientName: string;
@@ -30,12 +31,12 @@ type CellSpec =
   | { type: 'num'; value: number; style?: number }
   | { type: 'formula'; formula: string; cached: number; style?: number };
 
-// Style indices matching stylesXml() below:
+// Style indices matching buildStylesXml():
 const S_DEFAULT = 0;
 const S_BANNER = 1; // Navy fill, white bold 13pt
-const S_SUBBANNER = 2; // Dark navy, muted/light text
-const S_LABEL = 3; // Bold muted label
-const S_TH = 4; // Table header (navy fill, white bold)
+const S_SUBBANNER = 2; // Navy fill, light text
+const S_LABEL = 3; // Bold label
+const S_TH = 4; // Table header (navy fill, white bold, wrapped)
 const S_TEXT = 5; // Regular bordered text
 const S_NUM = 6; // Currency #,##0 bordered
 const S_PCT = 7; // Percentage 0.0% bordered
@@ -46,7 +47,8 @@ const S_GRAND_NUM = 11; // Navy fill, white bold currency
 const S_WEEK_ON = 12; // Brand red (#E4002B) shaded flighting cell
 const S_WEEK_OFF = 13; // Empty bordered flighting cell
 const S_WARN = 14; // Amber deadline/alert bar
-const S_INTERNAL_TH = 15; // Agency-internal amber header
+const S_INTERNAL_TH = 15; // Agency-internal amber header, wrapped
+const S_SUCCESS_BAR = 16; // Emerald approved/confirmed bar
 
 function colLetter(index1Based: number): string {
   let n = index1Based;
@@ -66,43 +68,126 @@ function inclusiveEndDate(exclusiveEnd: string | null): string {
   return new Date(ms - 86_400_000).toISOString().slice(0, 10);
 }
 
-function formatUtcTimestamp(iso: string | null): string {
+/** Market-local timezone formatting (#1073): NG/BJ/CM -> WAT (UTC+1), GH/CI -> GMT (UTC+0). */
+export function formatMarketTimestamp(iso: string | null, countryCode?: string | null): string {
   if (!iso) return 'Not set';
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
-  return `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const cc = (countryCode ?? 'NG').trim().toUpperCase();
+  const isWat = cc === 'NG' || cc === 'BJ' || cc === 'CM';
+  const offsetHours = isWat ? 1 : 0;
+  const tzLabel = isWat ? 'WAT' : 'GMT';
+  const shifted = new Date(ms + offsetHours * 3_600_000);
+  return `${shifted.toISOString().slice(0, 16).replace('T', ' ')} ${tzLabel}`;
 }
 
-function computeFlightWeeks(startDate: string | null, endDate: string | null): { label: string; startMs: number; endMs: number }[] {
-  const sMs = startDate ? Date.parse(`${startDate}T00:00:00Z`) : NaN;
-  const eMs = endDate ? Date.parse(`${endDate}T00:00:00Z`) : NaN;
-  const days =
-    Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs
-      ? Math.max(1, Math.round((eMs - sMs) / 86_400_000))
-      : 28;
-  const weekCount = Math.min(26, Math.max(1, Math.ceil(days / 7)));
-  const baseStart = Number.isFinite(sMs) ? sMs : Date.UTC(2027, 0, 1);
-  const weeks: { label: string; startMs: number; endMs: number }[] = [];
-  for (let w = 0; w < weekCount; w++) {
-    weeks.push({
-      label: `W${w + 1}`,
-      startMs: baseStart + w * 7 * 86_400_000,
-      endMs: baseStart + (w + 1) * 7 * 86_400_000,
-    });
+function humanFormatLabel(format: string): string {
+  switch (format.toLowerCase()) {
+    case 'static':
+      return 'Static';
+    case 'digital_led':
+      return 'Digital LED';
+    case '3d':
+      return '3D Spectacular';
+    default:
+      return format;
   }
-  return weeks;
 }
 
-function lineOverlapsWeek(
+interface FlightSlot {
+  label: string;
+  startMs: number;
+  endMs: number;
+}
+
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * Compute flighting grid columns (#1072):
+ * - Flights <= 26 weeks use weekly columns (W1..Wn).
+ * - Longer flights (e.g. full-year Jan–Dec campaigns) switch automatically to
+ *   calendar-month columns (Jan..Dec) so every active period is shaded with zero cutoff!
+ */
+function computeFlightSlots(
+  startDate: string | null,
+  endDate: string | null,
+  lines: readonly { startDate: string | null; endDate: string | null }[],
+): { cadence: 'weekly' | 'monthly'; slots: FlightSlot[] } {
+  const starts: number[] = [];
+  const ends: number[] = [];
+  if (startDate) {
+    const ms = Date.parse(`${startDate}T00:00:00Z`);
+    if (Number.isFinite(ms)) starts.push(ms);
+  }
+  if (endDate) {
+    const ms = Date.parse(`${endDate}T00:00:00Z`);
+    if (Number.isFinite(ms)) ends.push(ms);
+  }
+  for (const l of lines) {
+    if (l.startDate) {
+      const ms = Date.parse(`${l.startDate}T00:00:00Z`);
+      if (Number.isFinite(ms)) starts.push(ms);
+    }
+    if (l.endDate) {
+      const ms = Date.parse(`${l.endDate}T00:00:00Z`);
+      if (Number.isFinite(ms)) ends.push(ms);
+    }
+  }
+
+  const baseStart = starts.length ? Math.min(...starts) : Date.UTC(2027, 0, 1);
+  const baseEnd = ends.length ? Math.max(...ends) : baseStart + 28 * 86_400_000;
+  const totalDays = Math.max(1, Math.round((baseEnd - baseStart) / 86_400_000));
+  const weekCount = Math.max(1, Math.ceil(totalDays / 7));
+
+  if (weekCount <= 26) {
+    const slots: FlightSlot[] = [];
+    for (let w = 0; w < weekCount; w++) {
+      slots.push({
+        label: `W${w + 1}`,
+        startMs: baseStart + w * 7 * 86_400_000,
+        endMs: baseStart + (w + 1) * 7 * 86_400_000,
+      });
+    }
+    return { cadence: 'weekly', slots };
+  }
+
+  // Monthly flighting grid covering full span from first month to last inclusive month
+  const startDt = new Date(baseStart);
+  const lastInclusiveDt = new Date(Math.max(baseStart, baseEnd - 86_400_000));
+  const slots: FlightSlot[] = [];
+  let y = startDt.getUTCFullYear();
+  let m = startDt.getUTCMonth();
+  const endY = lastInclusiveDt.getUTCFullYear();
+  const endM = lastInclusiveDt.getUTCMonth();
+  const multiYear = endY > y;
+
+  while ((y < endY || (y === endY && m <= endM)) && slots.length < 36) {
+    const slotStart = Date.UTC(y, m, 1);
+    const slotEnd = Date.UTC(y, m + 1, 1);
+    slots.push({
+      label: multiYear ? `${MONTH_SHORT[m]} ${String(y).slice(-2)}` : MONTH_SHORT[m],
+      startMs: slotStart,
+      endMs: slotEnd,
+    });
+    m += 1;
+    if (m >= 12) {
+      m = 0;
+      y += 1;
+    }
+  }
+  return { cadence: 'monthly', slots };
+}
+
+function lineOverlapsSlot(
   lineStart: string | null,
   lineEnd: string | null,
-  weekStartMs: number,
-  weekEndMs: number,
+  slotStartMs: number,
+  slotEndMs: number,
 ): boolean {
   const s = lineStart ? Date.parse(`${lineStart}T00:00:00Z`) : NaN;
   const e = lineEnd ? Date.parse(`${lineEnd}T00:00:00Z`) : NaN;
   if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return true;
-  return s < weekEndMs && e > weekStartMs;
+  return s < slotEndMs && e > slotStartMs;
 }
 
 function renderRowXml(rowNum: number, cells: readonly CellSpec[], height?: number): string {
@@ -133,15 +218,16 @@ function buildStylesXml(): string {
     <numFmt numFmtId="164" formatCode="#,##0"/>
     <numFmt numFmtId="165" formatCode="0.0%"/>
   </numFmts>
-  <fonts count="6">
+  <fonts count="7">
     <font><sz val="10"/><color rgb="FF0A0A0A"/><name val="Calibri"/></font>
     <font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
     <font><sz val="10"/><color rgb="FFE5E7EB"/><name val="Calibri"/></font>
     <font><b/><sz val="10"/><color rgb="FF0A0A0A"/><name val="Calibri"/></font>
     <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
     <font><b/><sz val="10"/><color rgb="FF92400E"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF065F46"/><name val="Calibri"/></font>
   </fonts>
-  <fills count="7">
+  <fills count="8">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF0A0E27"/></patternFill></fill>
@@ -149,6 +235,7 @@ function buildStylesXml(): string {
     <fill><patternFill patternType="solid"><fgColor rgb="FFE4002B"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF78350F"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFD1FAE5"/></patternFill></fill>
   </fills>
   <borders count="3">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -168,36 +255,39 @@ function buildStylesXml(): string {
     </border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="16">
+  <cellXfs count="17">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
-    <xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
     <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
-    <xf numFmtId="0" fontId="4" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+    <xf numFmtId="0" fontId="4" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
     <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
     <xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
     <xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
     <xf numFmtId="164" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1" applyBorder="1"/>
     <xf numFmtId="0" fontId="4" fillId="2" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
     <xf numFmtId="164" fontId="4" fillId="2" borderId="2" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1" applyBorder="1"/>
-    <xf numFmtId="0" fontId="4" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center"/></xf>
+    <xf numFmtId="0" fontId="4" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
-    <xf numFmtId="0" fontId="5" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
-    <xf numFmtId="0" fontId="4" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="0" fontId="5" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="4" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="6" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
   </cellXfs>
 </styleSheet>`;
 }
 
 /**
  * Build a genuine OOXML .xlsx Media Schedule workbook (Sheet 1: Media Schedule,
- * Sheet 2: Summary & Audience) with live Excel formulas and exact naira parity (#1030, #1040).
+ * Sheet 2: Summary & Audience) with live Excel formulas, print-ready landscape
+ * 1-page-wide layout, merged full-width banners, market-local timezones, adaptive
+ * weekly/monthly flighting grid, and exact naira parity (#1030, #1040, #1072, #1073).
  *
  * STRICT CONFIDENTIALITY INVARIANT (#1037, #1048):
  * When input.view === 'client', commercial data is derived EXCLUSIVELY from
  * projectClientCommercialSummary() — private agency buying rates, discounts,
- * principal margin, and internalNote are physically absent from every sheet,
- * column, cell, formula, and string in the archive.
+ * principal margin, internalNote, and internal commercial model labels are
+ * physically absent from every sheet, column, cell, formula, and string.
  */
 export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   const isAgency = input.view === 'agency';
@@ -206,14 +296,32 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   );
   const summary = isAgency ? input.agencyCommercial : clientSummary;
 
-  const weeks = computeFlightWeeks(
+  const flightGrid = computeFlightSlots(
     input.flightStart ?? summary.lines[0]?.startDate ?? null,
     input.flightEnd ?? summary.lines[0]?.endDate ?? null,
+    summary.lines,
   );
   const deadlineIso = input.earliestHoldExpiresAt ?? summary.holds.earliestHoldExpiresAt;
-  const deadlineCopy = deadlineIso
-    ? `Approve by ${formatUtcTimestamp(deadlineIso)} or partner holds lapse`
-    : 'Partner holds pending — confirm option window before client sign-off';
+  const formattedDeadline = formatMarketTimestamp(deadlineIso, summary.countryCode);
+
+  const statusLower = input.versionStatus.toLowerCase();
+  const isApprovedOrConfirmed = statusLower === 'approved' || statusLower === 'confirmed';
+  const deadlineCopy =
+    statusLower === 'confirmed'
+      ? `Bookings confirmed for Plan v${input.versionNumber} · Inventory locked`
+      : statusLower === 'approved'
+        ? `Approved${input.approvedAtIso ? ` on ${formatMarketTimestamp(input.approvedAtIso, summary.countryCode)}` : ''} · Confirm exact v${input.versionNumber} bookings by ${formattedDeadline} or partner holds lapse`
+        : deadlineIso
+          ? `Approve by ${formattedDeadline} or partner holds lapse`
+          : 'Partner holds pending — confirm option window before client sign-off';
+
+  const totalCols = 20 + (isAgency ? 4 : 0) + flightGrid.slots.length;
+  const lastColLetter = colLetter(totalCols);
+
+  const paddedBannerRow = (text: string, style: number): CellSpec[] => [
+    { type: 'str', value: text, style },
+    ...Array.from({ length: totalCols - 1 }, (): CellSpec => ({ type: 'str', value: '', style })),
+  ];
 
   // --- SHEET 1: MEDIA SCHEDULE ---
   const sheet1Rows: string[] = [];
@@ -222,38 +330,32 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   sheet1Rows.push(
     renderRowXml(
       r++,
-      [
-        {
-          type: 'str',
-          value: `ABONTEN OOH MEDIA SCHEDULE — ${input.campaignName} (v${input.versionNumber}${isAgency ? ' · AGENCY INTERNAL' : ' · CLIENT COPY'})`,
-          style: S_BANNER,
-        },
-      ],
-      24,
+      paddedBannerRow(
+        `ABONTEN OOH MEDIA SCHEDULE — ${input.campaignName} (v${input.versionNumber}${isAgency ? ' · AGENCY INTERNAL' : ' · CLIENT COPY'})`,
+        S_BANNER,
+      ),
+      26,
     ),
   );
   sheet1Rows.push(
     renderRowXml(
       r++,
-      [
-        {
-          type: 'str',
-          value: `Client: ${input.clientName} | Agency: ${input.agencyName} | Status: ${input.versionStatus.toUpperCase()} | Locked: ${formatUtcTimestamp(input.lockedAtIso)}`,
-          style: S_SUBBANNER,
-        },
-      ],
-      18,
+      paddedBannerRow(
+        `Client: ${input.clientName} | Agency: ${input.agencyName} | Status: ${input.versionStatus.toUpperCase()} | Locked: ${formatMarketTimestamp(input.lockedAtIso, summary.countryCode)}`,
+        S_SUBBANNER,
+      ),
+      20,
     ),
   );
   sheet1Rows.push(
     renderRowXml(
       r++,
-      [{ type: 'str', value: deadlineCopy, style: S_WARN }],
-      18,
+      paddedBannerRow(deadlineCopy, isApprovedOrConfirmed ? S_SUCCESS_BAR : S_WARN),
+      20,
     ),
   );
 
-  // Header metadata block (rows 4..7)
+  // Header metadata block (rows 4..5) placed in wide columns B..G so zero labels clip (#1073)
   const flightDisplay =
     input.flightStart && input.flightEnd
       ? `${input.flightStart} to ${inclusiveEndDate(input.flightEnd)} (inclusive)`
@@ -263,33 +365,38 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     : summary.commercialModel === 'principal_margin'
       ? 'Client Rate Schedule'
       : 'Net Media + Agency Fee';
+
   sheet1Rows.push(
-    renderRowXml(r++, [
-      { type: 'str', value: 'Flight Window', style: S_LABEL },
-      { type: 'str', value: flightDisplay, style: S_DEFAULT },
-      { type: 'str', value: 'Currency & FX Ref', style: S_LABEL },
-      { type: 'str', value: `${summary.currency} (${summary.fxRef ?? 'Native'})`, style: S_DEFAULT },
-      { type: 'str', value: 'Commercial Basis', style: S_LABEL },
-      { type: 'str', value: commercialModelDisplay, style: S_DEFAULT },
-    ]),
+    renderRowXml(
+      r++,
+      [
+        { type: 'str', value: '', style: S_DEFAULT },
+        { type: 'str', value: `Flight Window: ${flightDisplay}`, style: S_LABEL },
+        { type: 'str', value: `Currency: ${summary.currency} (${summary.fxRef ?? 'Native'})`, style: S_LABEL },
+        { type: 'str', value: `Commercial Basis: ${commercialModelDisplay}`, style: S_LABEL },
+      ],
+      18,
+    ),
   );
   sheet1Rows.push(
-    renderRowXml(r++, [
-      { type: 'str', value: 'Target Audience', style: S_LABEL },
-      { type: 'str', value: input.audience?.targetDescription || 'All modeled adults', style: S_DEFAULT },
-      { type: 'str', value: 'Budget Basis', style: S_LABEL },
-      { type: 'str', value: budgetBasisLabel(summary.budgetBasis), style: S_DEFAULT },
-      { type: 'str', value: 'Campaign Budget', style: S_LABEL },
-      summary.budgetAmount != null
-        ? { type: 'num', value: summary.budgetAmount, style: S_NUM }
-        : { type: 'str', value: 'Unset', style: S_DEFAULT },
-    ]),
+    renderRowXml(
+      r++,
+      [
+        { type: 'str', value: '', style: S_DEFAULT },
+        { type: 'str', value: `Target Audience: ${input.audience?.targetDescription || 'All modeled adults'}`, style: S_LABEL },
+        { type: 'str', value: `Budget Basis: ${budgetBasisLabel(summary.budgetBasis)}`, style: S_LABEL },
+        {
+          type: 'str',
+          value: `Campaign Budget: ${summary.budgetAmount != null ? `${summary.currency} ${Math.round(summary.budgetAmount).toLocaleString('en-US')}` : 'Unset'}`,
+          style: S_LABEL,
+        },
+      ],
+      18,
+    ),
   );
   r++; // blank spacer row 6
 
-  // Line-item table header (row 7)
-  // Client columns (1..19) + Weeks (20..20+W-1)
-  // Agency columns insert 4 internal columns ONLY when view === 'agency'
+  // Line-item table header (row 7 — repeated on print via Print_Titles)
   const headerCells: CellSpec[] = [
     { type: 'str', value: '#', style: S_TH },
     { type: 'str', value: 'Site & Face', style: S_TH },
@@ -305,15 +412,14 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     { type: 'str', value: `Rate Card (${summary.currency})`, style: S_TH },
     { type: 'str', value: `Client Media Rate (${summary.currency})`, style: S_TH },
     { type: 'str', value: `Production & Install (${summary.currency})`, style: S_TH },
-    { type: 'str', value: `${summary.permitLabel} Mode`, style: S_TH },
-    { type: 'str', value: `${summary.permitLabel} (${summary.currency})`, style: S_TH },
+    { type: 'str', value: `${summary.permitLabel} Policy`, style: S_TH },
+    { type: 'str', value: `${summary.permitLabel} Fee (${summary.currency})`, style: S_TH },
     { type: 'str', value: `Line Subtotal (${summary.currency})`, style: S_TH },
     { type: 'str', value: 'Hold Status & Expiry', style: S_TH },
     { type: 'str', value: 'GPS / Photo Ref', style: S_TH },
     { type: 'str', value: 'Client Note', style: S_TH },
   ];
 
-  // Track exact column letters for live Excel formulas
   const COL_RATE_CARD = colLetter(12); // L
   const COL_CLIENT_MEDIA = colLetter(13); // M
   const COL_PROD = colLetter(14); // N
@@ -333,11 +439,11 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     );
   }
 
-  for (const wk of weeks) {
-    headerCells.push({ type: 'str', value: wk.label, style: S_TH });
+  for (const slot of flightGrid.slots) {
+    headerCells.push({ type: 'str', value: slot.label, style: S_TH });
   }
 
-  sheet1Rows.push(renderRowXml(r++, headerCells, 22));
+  sheet1Rows.push(renderRowXml(r++, headerCells, 28));
 
   const firstDataRow = r;
   for (let i = 0; i < summary.lines.length; i++) {
@@ -346,7 +452,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     const durationText = `${line.billingQuantity} ${line.billingUnit}${line.billingQuantity !== 1 ? 's' : ''} (${line.flightDays}d)`;
     const litText = line.illuminated === true ? 'Lit' : line.illuminated === false ? 'Unlit' : 'TBC';
     const holdText = line.holdExpiresAt
-      ? `${line.effectiveHoldStatus.toUpperCase()} · exp ${formatUtcTimestamp(line.holdExpiresAt)}`
+      ? `${line.effectiveHoldStatus.toUpperCase()} · exp ${formatMarketTimestamp(line.holdExpiresAt, summary.countryCode)}`
       : line.effectiveHoldStatus.toUpperCase();
     const gpsText = line.gps
       ? `${line.gps.latitude.toFixed(4)}, ${line.gps.longitude.toFixed(4)}${line.photoUrl ? ` | ${line.photoUrl}` : ''}`
@@ -361,7 +467,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
       },
       { type: 'str', value: line.vendorName, style: S_TEXT },
       { type: 'str', value: line.market, style: S_TEXT },
-      { type: 'str', value: line.format, style: S_TEXT },
+      { type: 'str', value: humanFormatLabel(line.format), style: S_TEXT },
       { type: 'str', value: line.dimensions ?? '—', style: S_TEXT },
       { type: 'str', value: litText, style: S_TEXT },
       { type: 'str', value: line.facing ?? '—', style: S_TEXT },
@@ -406,8 +512,8 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
       );
     }
 
-    for (const wk of weeks) {
-      const active = lineOverlapsWeek(line.startDate, line.endDate, wk.startMs, wk.endMs);
+    for (const slot of flightGrid.slots) {
+      const active = lineOverlapsSlot(line.startDate, line.endDate, slot.startMs, slot.endMs);
       rowCells.push({
         type: 'str',
         value: active ? '■' : '',
@@ -415,7 +521,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
       });
     }
 
-    sheet1Rows.push(renderRowXml(r++, rowCells));
+    sheet1Rows.push(renderRowXml(r++, rowCells, 20));
   }
   const lastDataRow = Math.max(firstDataRow, r - 1);
 
@@ -481,16 +587,20 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
       { type: 'str', value: '', style: S_TOTAL_LABEL },
     );
   }
-  sheet1Rows.push(renderRowXml(r++, totalRowCells, 20));
+  sheet1Rows.push(renderRowXml(r++, totalRowCells, 22));
   r++; // blank row
 
-  // Commercial Cost Build-up block (Columns B = Label, C = Formula/Value)
+  // Commercial Cost Build-up block (Column B = wide 42ch Label, Column C = Formula/Value)
   sheet1Rows.push(
-    renderRowXml(r++, [
-      { type: 'str', value: '', style: S_DEFAULT },
-      { type: 'str', value: 'COMMERCIAL COST BUILD-UP', style: S_TH },
-      { type: 'str', value: `Amount (${summary.currency})`, style: S_TH },
-    ]),
+    renderRowXml(
+      r++,
+      [
+        { type: 'str', value: '', style: S_DEFAULT },
+        { type: 'str', value: 'COMMERCIAL COST BUILD-UP', style: S_TH },
+        { type: 'str', value: `Amount (${summary.currency})`, style: S_TH },
+      ],
+      22,
+    ),
   );
 
   const rowMedia = r;
@@ -593,7 +703,6 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     ),
   );
 
-  // Against Budget & Billed on Top parity rows (#1040)
   const againstFormula =
     summary.budgetBasis === 'media_only'
       ? `C${rowMedia}`
@@ -650,7 +759,6 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     ]),
   );
 
-  // Agency-only internal margin block (PHYSICALLY OMITTED in client view!)
   if (isAgency && summary.commercialModel === 'principal_margin') {
     const ag = input.agencyCommercial;
     r++;
@@ -679,9 +787,9 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   }
 
   const colWidths1 = [
-    5, 34, 24, 16, 13, 12, 10, 12, 12, 14, 16, 16, 18, 16, 20, 16, 18, 28, 24, 26,
+    5, 42, 26, 18, 14, 12, 10, 12, 12, 14, 16, 16, 18, 16, 22, 16, 18, 30, 24, 26,
     ...(isAgency ? [18, 14, 18, 28] : []),
-    ...weeks.map(() => 5),
+    ...flightGrid.slots.map(() => (flightGrid.cadence === 'monthly' ? 7 : 5)),
   ];
   const colsXml1 = `<cols>${colWidths1
     .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
@@ -689,9 +797,17 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
 
   const sheet1Xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
   <sheetViews><sheetView workbookViewId="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
   ${colsXml1}
   <sheetData>${sheet1Rows.join('')}</sheetData>
+  <mergeCells count="3">
+    <mergeCell ref="A1:${lastColLetter}1"/>
+    <mergeCell ref="A2:${lastColLetter}2"/>
+    <mergeCell ref="A3:${lastColLetter}3"/>
+  </mergeCells>
+  <pageMargins left="0.3" right="0.3" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>
+  <pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>
 </worksheet>`;
 
   // --- SHEET 2: SUMMARY & AUDIENCE ---
@@ -701,8 +817,14 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   sheet2Rows.push(
     renderRowXml(
       r2++,
-      [{ type: 'str', value: `SUMMARY & MODELED AUDIENCE DELIVERABLES — ${input.campaignName} (v${input.versionNumber})`, style: S_BANNER }],
-      24,
+      [
+        { type: 'str', value: `SUMMARY & MODELED AUDIENCE DELIVERABLES — ${input.campaignName} (v${input.versionNumber})`, style: S_BANNER },
+        { type: 'str', value: '', style: S_BANNER },
+        { type: 'str', value: '', style: S_BANNER },
+        { type: 'str', value: '', style: S_BANNER },
+        { type: 'str', value: '', style: S_BANNER },
+      ],
+      26,
     ),
   );
   r2++;
@@ -719,13 +841,17 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     }
 
     sheet2Rows.push(
-      renderRowXml(r2++, [
-        { type: 'str', value: title, style: S_TH },
-        { type: 'str', value: 'Lines', style: S_TH },
-        { type: 'str', value: `Media Spend (${summary.currency})`, style: S_TH },
-        { type: 'str', value: 'Share of Media', style: S_TH },
-        { type: 'str', value: `Line Subtotal (${summary.currency})`, style: S_TH },
-      ]),
+      renderRowXml(
+        r2++,
+        [
+          { type: 'str', value: title, style: S_TH },
+          { type: 'str', value: 'Lines', style: S_TH },
+          { type: 'str', value: `Media Spend (${summary.currency})`, style: S_TH },
+          { type: 'str', value: 'Share of Media', style: S_TH },
+          { type: 'str', value: `Line Subtotal (${summary.currency})`, style: S_TH },
+        ],
+        22,
+      ),
     );
     const startR = r2;
     const entries = [...groups.entries()].sort((a, b) => b[1].media - a[1].media);
@@ -778,16 +904,20 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   }
 
   appendGroupTable('TOTALS BY MARKET', (l) => l.market);
-  appendGroupTable('TOTALS BY FORMAT', (l) => l.format);
+  appendGroupTable('TOTALS BY FORMAT', (l) => humanFormatLabel(l.format));
   appendGroupTable('TOTALS BY MEDIA PARTNER', (l) => l.vendorName);
 
   // Modeled Audience Deliverables section
   sheet2Rows.push(
-    renderRowXml(r2++, [
-      { type: 'str', value: 'MODELED AUDIENCE DELIVERABLES (UNCALIBRATED PLANNING FORECAST)', style: S_TH },
-      { type: 'str', value: 'Value', style: S_TH },
-      { type: 'str', value: 'Notes / Provenance', style: S_TH },
-    ]),
+    renderRowXml(
+      r2++,
+      [
+        { type: 'str', value: 'MODELED AUDIENCE DELIVERABLES (UNCALIBRATED PLANNING FORECAST)', style: S_TH },
+        { type: 'str', value: 'Value', style: S_TH },
+        { type: 'str', value: 'Notes / Provenance', style: S_TH },
+      ],
+      22,
+    ),
   );
 
   const aud = input.audience;
@@ -838,26 +968,32 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
         { type: 'str', value: 'Modeled People', style: S_TH },
       ]),
     );
-    for (const bin of aud.distribution.slice(0, 12)) {
+    const sliced = aud.distribution.slice(0, 12);
+    sliced.forEach((bin, idx) => {
+      const isTail = idx === sliced.length - 1 && (aud.targetThreshold ? bin.opportunities >= aud.targetThreshold : bin.opportunities >= 10);
       sheet2Rows.push(
         renderRowXml(r2++, [
-          { type: 'str', value: `${bin.opportunities}×`, style: S_TEXT },
+          { type: 'str', value: isTail ? `${bin.opportunities}+` : `${bin.opportunities}×`, style: S_TEXT },
           { type: 'num', value: Math.round(bin.people), style: S_NUM },
         ]),
       );
-    }
+    });
   }
 
   const sheet2Xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
   <cols>
-    <col min="1" max="1" width="38" customWidth="1"/>
+    <col min="1" max="1" width="44" customWidth="1"/>
     <col min="2" max="2" width="18" customWidth="1"/>
-    <col min="3" max="3" width="36" customWidth="1"/>
+    <col min="3" max="3" width="42" customWidth="1"/>
     <col min="4" max="4" width="16" customWidth="1"/>
-    <col min="5" max="5" width="20" customWidth="1"/>
+    <col min="5" max="5" width="22" customWidth="1"/>
   </cols>
   <sheetData>${sheet2Rows.join('')}</sheetData>
+  <mergeCells count="1"><mergeCell ref="A1:E1"/></mergeCells>
+  <pageMargins left="0.4" right="0.4" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>
+  <pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>
 </worksheet>`;
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -881,6 +1017,9 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     <sheet name="Media Schedule" sheetId="1" r:id="rId1"/>
     <sheet name="Summary &amp; Audience" sheetId="2" r:id="rId2"/>
   </sheets>
+  <definedNames>
+    <definedName name="_xlnm.Print_Titles" localSheetId="0">&apos;Media Schedule&apos;!$7:$7</definedName>
+  </definedNames>
 </workbook>`;
 
   const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

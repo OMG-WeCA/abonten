@@ -168,6 +168,7 @@ export class PlanVersionsController {
       versionNumber: entity.versionNumber,
       versionStatus: entity.status,
       lockedAtIso: new Date(entity.createdAt).toISOString(),
+      approvedAtIso: entity.approvedAt ? new Date(entity.approvedAt).toISOString() : null,
       campaignName: entity.campaignName,
       agencyName: snapshot.agencyName || 'Agency',
       clientName: snapshot.clientName || 'Client',
