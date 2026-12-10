@@ -259,7 +259,7 @@ function buildStylesXml(): string {
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
-    <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+    <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
     <xf numFmtId="0" fontId="4" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf>
     <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
@@ -807,7 +807,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     <mergeCell ref="A3:${lastColLetter}3"/>
   </mergeCells>
   <pageMargins left="0.3" right="0.3" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>
-  <pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+  <pageSetup paperSize="8" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
 </worksheet>`;
 
   // --- SHEET 2: SUMMARY & AUDIENCE ---
@@ -993,7 +993,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   <sheetData>${sheet2Rows.join('')}</sheetData>
   <mergeCells count="1"><mergeCell ref="A1:E1"/></mergeCells>
   <pageMargins left="0.4" right="0.4" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>
-  <pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+  <pageSetup paperSize="8" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
 </worksheet>`;
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

@@ -489,6 +489,12 @@ export function PlanCart({
                       {line.holdExpiresAt
                         ? ` · ${t('Expires', 'Expire')} ${new Date(line.holdExpiresAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`
                         : ''}
+                      {line.pendingExtensionHours
+                        ? ` · ${t(
+                            `Extension requested (+${line.pendingExtensionHours >= 120 ? `${line.pendingExtensionHours / 24}d` : `${line.pendingExtensionHours}h`})`,
+                            `Prolongation demandée (+${line.pendingExtensionHours}h)`,
+                          )}`
+                        : ''}
                     </span>
                   </div>
                   <span

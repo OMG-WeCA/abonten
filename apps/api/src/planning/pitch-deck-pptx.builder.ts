@@ -6,12 +6,19 @@ import {
   type ClientPlanCommercialSummary,
   type PlanCommercialSummary,
 } from './plan-commercial';
-import { buildZipBuffer, xmlEscape } from './ooxml-zip';
+import { formatMarketTimestamp } from './media-schedule-xlsx.builder';
+import { buildZipBuffer, xmlEscape, type ZipEntryInput } from './ooxml-zip';
+
+export interface EmbeddedSlideImage {
+  data: Buffer;
+  ext: 'png' | 'jpg';
+}
 
 export interface PitchDeckPptxInput {
   versionNumber: number;
   versionStatus: string;
   lockedAtIso: string;
+  approvedAtIso?: string | null;
   campaignName: string;
   agencyName: string;
   clientName: string;
@@ -20,6 +27,10 @@ export interface PitchDeckPptxInput {
   earliestHoldExpiresAt: string | null;
   agencyCommercial: PlanCommercialSummary;
   audience: PlanVersionAudienceSnapshot | null;
+  /** Optional rendered Mapbox Static API corridor map image showing all numbered boards (#1077, #1078). */
+  mapImage?: EmbeddedSlideImage | null;
+  /** Optional site reference photos keyed by siteId (#1078). */
+  sitePhotos?: Record<string, EmbeddedSlideImage>;
 }
 
 const SLIDE_W = 12192000; // 13.333 in (16:9 widescreen, EMU)
@@ -34,18 +45,24 @@ function fmtNumPlain(n: number | null | undefined, digits = 0): string {
   return n.toLocaleString('en-US', { maximumFractionDigits: digits });
 }
 
-function fmtUtc(iso: string | null): string {
-  if (!iso) return 'TBC';
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return iso;
-  return `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-}
-
 function inclusiveEnd(exclusiveEnd: string | null): string {
   if (!exclusiveEnd || !/^\d{4}-\d{2}-\d{2}$/.test(exclusiveEnd)) return exclusiveEnd ?? '';
   const ms = Date.parse(`${exclusiveEnd}T00:00:00Z`);
   if (!Number.isFinite(ms)) return exclusiveEnd;
   return new Date(ms - 86_400_000).toISOString().slice(0, 10);
+}
+
+function humanFormat(format: string): string {
+  switch (format.toLowerCase()) {
+    case 'static':
+      return 'Static';
+    case 'digital_led':
+      return 'Digital LED';
+    case '3d':
+      return '3D Spectacular';
+    default:
+      return format;
+  }
 }
 
 interface TextBoxSpec {
@@ -54,6 +71,7 @@ interface TextBoxSpec {
   y: number;
   w: number;
   h: number;
+  shape?: 'roundRect' | 'rect' | 'ellipse';
   fillHex?: string;
   borderHex?: string;
   paragraphs: {
@@ -63,6 +81,16 @@ interface TextBoxSpec {
     colorHex?: string;
     align?: 'l' | 'ctr' | 'r';
   }[];
+}
+
+interface PictureSpec {
+  id: number;
+  rId: string;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 function renderShapeXml(box: TextBoxSpec): string {
@@ -75,10 +103,10 @@ function renderShapeXml(box: TextBoxSpec): string {
 
   const pXml = box.paragraphs
     .map((p) => {
-      const sz = Math.round((p.sizePt ?? 12) * 100);
+      const sz = Math.round((p.sizePt ?? 11) * 100);
       const b = p.bold ? ' b="1"' : '';
       const algn = p.align ? ` algn="${p.align}"` : '';
-      const color = p.colorHex ?? 'FFFFFF';
+      const color = p.colorHex ?? '0F172A';
       return `<a:p><a:pPr${algn}/><a:r><a:rPr lang="en-US" sz="${sz}"${b} dirty="0"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${xmlEscape(p.text)}</a:t></a:r></a:p>`;
     })
     .join('');
@@ -91,20 +119,49 @@ function renderShapeXml(box: TextBoxSpec): string {
     </p:nvSpPr>
     <p:spPr>
       <a:xfrm><a:off x="${box.x}" y="${box.y}"/><a:ext cx="${box.w}" cy="${box.h}"/></a:xfrm>
-      <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+      <a:prstGeom prst="${box.shape ?? 'roundRect'}"><a:avLst/></a:prstGeom>
       ${fillXml}
       ${lnXml}
     </p:spPr>
     <p:txBody>
-      <a:bodyPr wrap="square" lIns="114300" tIns="76200" rIns="114300" bIns="76200"/>
+      <a:bodyPr wrap="square" lIns="91440" tIns="68580" rIns="91440" bIns="68580" anchor="ctr"/>
       <a:lstStyle/>
       ${pXml}
     </p:txBody>
   </p:sp>`;
 }
 
-function buildSlideXml(bgHex: string, boxes: readonly TextBoxSpec[]): string {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+function renderPictureXml(pic: PictureSpec): string {
+  return `<p:pic>
+    <p:nvPicPr>
+      <p:cNvPr id="${pic.id}" name="${xmlEscape(pic.name)}"/>
+      <p:cNvPicPr><a:picLocks noChangeAspect="0"/></p:cNvPicPr>
+      <p:nvPr/>
+    </p:nvPicPr>
+    <p:blipFill>
+      <a:blip r:embed="${pic.rId}"/>
+      <a:stretch><a:fillRect/></a:stretch>
+    </p:blipFill>
+    <p:spPr>
+      <a:xfrm><a:off x="${pic.x}" y="${pic.y}"/><a:ext cx="${pic.w}" cy="${pic.h}"/></a:xfrm>
+      <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+      <a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln>
+    </p:spPr>
+  </p:pic>`;
+}
+
+interface BuiltSlide {
+  xml: string;
+  imageRels: { rId: string; target: string }[];
+}
+
+function buildSlide(
+  bgHex: string,
+  boxes: readonly TextBoxSpec[],
+  pictures: readonly PictureSpec[] = [],
+  imageRels: { rId: string; target: string }[] = [],
+): BuiltSlide {
+  const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld>
     <p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>
@@ -112,262 +169,345 @@ function buildSlideXml(bgHex: string, boxes: readonly TextBoxSpec[]): string {
       <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
       <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
       ${boxes.map(renderShapeXml).join('\n')}
+      ${pictures.map(renderPictureXml).join('\n')}
     </p:spTree>
   </p:cSld>
   <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
 </p:sld>`;
+  return { xml, imageRels };
+}
+
+function footerBoxes(agencyName: string, campaignName: string, versionNumber: number, pageNum: number): TextBoxSpec[] {
+  return [
+    {
+      id: 98,
+      x: 500000,
+      y: 6360000,
+      w: 8200000,
+      h: 320000,
+      paragraphs: [
+        {
+          text: `${agencyName} · ${campaignName} · Plan v${versionNumber}`,
+          sizePt: 9,
+          colorHex: '64748B',
+        },
+      ],
+    },
+    {
+      id: 99,
+      x: 8900000,
+      y: 6360000,
+      w: 2790000,
+      h: 320000,
+      paragraphs: [
+        {
+          text: `Powered by abonten · Slide ${pageNum}`,
+          sizePt: 9,
+          colorHex: '94A3B8',
+          align: 'r',
+        },
+      ],
+    },
+  ];
 }
 
 /**
- * Build an editable widescreen (16:9) OOXML .pptx Client Pitch Pack using
- * Abonten navy (#0A0E27) + brand red (#E4002B) palette.
+ * Build an editable, print-friendly light-theme widescreen (16:9) OOXML .pptx
+ * Client Pitch Pack branded for the presenting agency (#1077, #1078, #1079):
+ * - Slide 1: Agency-branded Title & Executive Summary (plain media KPIs, WAT deadline)
+ * - Slide 2: Corridor Map & Board Placement (embedded Mapbox PNG or geo-plotted pins + numbered legend)
+ * - Slide 3: Client Media Investment & Market Mix
+ * - Slides 4..N-1: Site Showcase Cards with embedded site reference photos (2 sites per slide)
+ * - Final Slide (Appendix): Audience Methodology & Provenance
  *
  * STRICT CONFIDENTIALITY INVARIANT (#1037, #1048):
- * Commercial data is ALWAYS derived strictly through projectClientCommercialSummary() —
- * agency buy rates, discounts, principal margin, and internalNote are NEVER present
- * anywhere in any slide XML.
+ * Derived strictly through projectClientCommercialSummary() — private agency buying
+ * rates, discounts, principal margin, and internalNote NEVER appear in any slide XML.
  */
 export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
   const c: ClientPlanCommercialSummary = projectClientCommercialSummary(input.agencyCommercial);
   const aud = input.audience;
   const deadlineIso = input.earliestHoldExpiresAt ?? c.holds.earliestHoldExpiresAt;
-  const deadlineText = deadlineIso
-    ? `Approve by ${fmtUtc(deadlineIso)} or partner holds lapse`
-    : 'Partner option holds pending confirmation';
+  const formattedDeadline = formatMarketTimestamp(deadlineIso, c.countryCode);
+  const statusLower = input.versionStatus.toLowerCase();
+  const deadlineText =
+    statusLower === 'confirmed'
+      ? `Bookings confirmed for Plan v${input.versionNumber} · Inventory locked`
+      : statusLower === 'approved'
+        ? `Approved${input.approvedAtIso ? ` ${formatMarketTimestamp(input.approvedAtIso, c.countryCode)}` : ''} · Confirm bookings by ${formattedDeadline}`
+        : deadlineIso
+          ? `Approve by ${formattedDeadline} or partner holds lapse`
+          : 'Partner holds pending confirmation';
   const flightText =
     input.flightStart && input.flightEnd
       ? `${input.flightStart} to ${inclusiveEnd(input.flightEnd)} (inclusive)`
       : 'See schedule dates';
+  const faceCountLabel = `${c.lines.length} ${c.lines.length === 1 ? 'Face' : 'Faces'}`;
 
-  const slides: string[] = [];
+  const slides: BuiltSlide[] = [];
+  const mediaFiles: ZipEntryInput[] = [];
+  let mediaCounter = 0;
 
-  // --- SLIDE 1: TITLE & EXECUTIVE SUMMARY ---
+  function registerImage(img: EmbeddedSlideImage, prefix: string): { path: string; relTarget: string } {
+    mediaCounter += 1;
+    const filename = `${prefix}-${mediaCounter}.${img.ext}`;
+    mediaFiles.push({ name: `ppt/media/${filename}`, content: img.data });
+    return { path: `ppt/media/${filename}`, relTarget: `../media/${filename}` };
+  }
+
+  // --- SLIDE 1: AGENCY-BRANDED EXECUTIVE SUMMARY (LIGHT PRINT-READY THEME) ---
   slides.push(
-    buildSlideXml('0A0E27', [
-      {
-        id: 2,
-        x: 550000,
-        y: 420000,
-        w: 2200000,
-        h: 420000,
-        fillHex: 'E4002B',
-        paragraphs: [
-          { text: `abonten · PLAN v${input.versionNumber}`, sizePt: 13, bold: true, colorHex: 'FFFFFF', align: 'ctr' },
-        ],
-      },
+    buildSlide('FFFFFF', [
+      // Top brand accent strip
+      { id: 2, x: 0, y: 0, w: SLIDE_W, h: 110000, shape: 'rect', fillHex: 'E4002B', paragraphs: [{ text: '' }] },
       {
         id: 3,
-        x: 550000,
-        y: 1000000,
-        w: 11000000,
-        h: 1150000,
+        x: 500000,
+        y: 350000,
+        w: 6500000,
+        h: 380000,
         paragraphs: [
-          { text: input.campaignName, sizePt: 34, bold: true, colorHex: 'FFFFFF' },
           {
-            text: `Prepared for ${input.clientName} by ${input.agencyName} · ${flightText}`,
-            sizePt: 15,
-            colorHex: '9BA8C7',
+            text: `${input.agencyName.toUpperCase()}  |  OUTDOOR MEDIA PROPOSAL · v${input.versionNumber}`,
+            sizePt: 11,
+            bold: true,
+            colorHex: 'E4002B',
           },
         ],
       },
       {
         id: 4,
-        x: 550000,
-        y: 2300000,
-        w: 11000000,
-        h: 520000,
-        fillHex: '131A3A',
-        borderHex: 'FFB020',
-        paragraphs: [{ text: deadlineText, sizePt: 13, bold: true, colorHex: 'FFB020' }],
-      },
-      // 4 KPI Cards across bottom
-      {
-        id: 5,
-        x: 550000,
-        y: 3150000,
-        w: 2600000,
-        h: 1850000,
-        fillHex: '131A3A',
-        borderHex: '243056',
+        x: 500000,
+        y: 820000,
+        w: 11100000,
+        h: 1200000,
         paragraphs: [
-          { text: 'GRAND TOTAL PAYABLE', sizePt: 10, bold: true, colorHex: '9BA8C7' },
-          { text: fmtMoneyPlain(c.grandTotalPayable, c.currency), sizePt: 20, bold: true, colorHex: 'FFFFFF' },
+          { text: input.campaignName, sizePt: 34, bold: true, colorHex: '0A0E27' },
           {
-            text: `Against Budget (${budgetBasisLabel(c.budgetBasis)}): ${fmtMoneyPlain(c.againstBudgetAmount, c.currency)}${c.againstBudgetPct != null ? ` (${c.againstBudgetPct}%)` : ''}`,
-            sizePt: 10,
-            colorHex: '34D399',
+            text: `Prepared for ${input.clientName} · Flight: ${flightText} · Target: ${aud?.targetDescription || 'All adults'}`,
+            sizePt: 14,
+            colorHex: '475569',
           },
         ],
       },
       {
-        id: 6,
-        x: 3350000,
-        y: 3150000,
-        w: 2600000,
-        h: 1850000,
-        fillHex: '131A3A',
-        borderHex: '243056',
+        id: 5,
+        x: 500000,
+        y: 2150000,
+        w: 11100000,
+        h: 480000,
+        fillHex: statusLower === 'approved' || statusLower === 'confirmed' ? 'ECFDF5' : 'FFFBEB',
+        borderHex: statusLower === 'approved' || statusLower === 'confirmed' ? '10B981' : 'F59E0B',
         paragraphs: [
-          { text: '1+ MODELED REACH', sizePt: 10, bold: true, colorHex: '9BA8C7' },
-          { text: fmtNumPlain(aud?.reach1Plus), sizePt: 24, bold: true, colorHex: 'FFFFFF' },
           {
-            text: `${aud?.targetThreshold ?? 4}+ Reach: ${fmtNumPlain(aud?.reachNPlus)}`,
-            sizePt: 11,
-            colorHex: '9BA8C7',
+            text: deadlineText,
+            sizePt: 12,
+            bold: true,
+            colorHex: statusLower === 'approved' || statusLower === 'confirmed' ? '065F46' : '92400E',
+          },
+        ],
+      },
+      // 4 Executive KPI Cards
+      {
+        id: 6,
+        x: 500000,
+        y: 2950000,
+        w: 2640000,
+        h: 2250000,
+        fillHex: 'F8FAFC',
+        borderHex: 'CBD5E1',
+        paragraphs: [
+          { text: 'TOTAL PAYABLE', sizePt: 10, bold: true, colorHex: '64748B' },
+          { text: fmtMoneyPlain(c.grandTotalPayable, c.currency), sizePt: 20, bold: true, colorHex: '0A0E27' },
+          {
+            text: `Against Budget (${budgetBasisLabel(c.budgetBasis)}): ${fmtMoneyPlain(c.againstBudgetAmount, c.currency)}${c.againstBudgetPct != null ? ` (${c.againstBudgetPct}%)` : ''}`,
+            sizePt: 10,
+            colorHex: '059669',
           },
         ],
       },
       {
         id: 7,
-        x: 6150000,
-        y: 3150000,
-        w: 2600000,
-        h: 1850000,
-        fillHex: '131A3A',
-        borderHex: '243056',
+        x: 3320000,
+        y: 2950000,
+        w: 2640000,
+        h: 2250000,
+        fillHex: 'F8FAFC',
+        borderHex: 'CBD5E1',
         paragraphs: [
-          { text: 'MODELED OTS & CPM', sizePt: 10, bold: true, colorHex: '9BA8C7' },
-          { text: fmtNumPlain(aud?.modeledOts), sizePt: 22, bold: true, colorHex: 'FFFFFF' },
+          { text: '1+ REACH', sizePt: 10, bold: true, colorHex: '64748B' },
+          { text: fmtNumPlain(aud?.reach1Plus), sizePt: 24, bold: true, colorHex: '0A0E27' },
           {
-            text: c.mediaCpm != null ? `Media CPM: ${fmtMoneyPlain(c.mediaCpm, c.currency)}` : 'Media CPM: —',
-            sizePt: 11,
-            colorHex: '3B82F6',
+            text: `${aud?.targetThreshold ?? 4}+ Reach: ${fmtNumPlain(aud?.reachNPlus)} · Avg Freq: ${aud?.avgFrequency != null ? `${fmtNumPlain(aud.avgFrequency, 1)}×` : '—'}`,
+            sizePt: 10,
+            colorHex: '475569',
           },
         ],
       },
       {
         id: 8,
-        x: 8950000,
-        y: 3150000,
-        w: 2600000,
-        h: 1850000,
-        fillHex: '131A3A',
-        borderHex: '243056',
+        x: 6140000,
+        y: 2950000,
+        w: 2640000,
+        h: 2250000,
+        fillHex: 'F8FAFC',
+        borderHex: 'CBD5E1',
         paragraphs: [
-          { text: 'INVENTORY & HOLDS', sizePt: 10, bold: true, colorHex: '9BA8C7' },
-          { text: `${c.lines.length} Faces`, sizePt: 24, bold: true, colorHex: 'FFFFFF' },
+          { text: 'IMPRESSIONS & CPM', sizePt: 10, bold: true, colorHex: '64748B' },
+          { text: fmtNumPlain(aud?.modeledOts), sizePt: 22, bold: true, colorHex: '0A0E27' },
           {
-            text: `${c.holds.heldCount + c.holds.confirmedCount}/${c.holds.totalLines} Held or Confirmed`,
+            text: c.mediaCpm != null ? `Cost per 1,000: ${fmtMoneyPlain(c.mediaCpm, c.currency)}` : 'Cost per 1,000: —',
             sizePt: 11,
-            colorHex: '34D399',
+            colorHex: '2563EB',
           },
         ],
       },
       {
         id: 9,
-        x: 550000,
-        y: 5900000,
-        w: 11000000,
-        h: 500000,
+        x: 8960000,
+        y: 2950000,
+        w: 2640000,
+        h: 2250000,
+        fillHex: 'F8FAFC',
+        borderHex: 'CBD5E1',
         paragraphs: [
+          { text: 'RECOMMENDED MIX', sizePt: 10, bold: true, colorHex: '64748B' },
+          { text: faceCountLabel, sizePt: 24, bold: true, colorHex: '0A0E27' },
           {
-            text: `Version v${input.versionNumber} (${input.versionStatus.toUpperCase()}) · Locked ${fmtUtc(input.lockedAtIso)} · Target: ${aud?.targetDescription || 'All modeled adults'}`,
-            sizePt: 10,
-            colorHex: '9BA8C7',
+            text: `${c.holds.heldCount + c.holds.confirmedCount}/${c.holds.totalLines} Held or Confirmed`,
+            sizePt: 11,
+            colorHex: '059669',
           },
         ],
       },
+      ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 1),
     ]),
   );
 
-  // --- SLIDE 2: MODELED AUDIENCE & COVERAGE RATIONALE ---
-  slides.push(
-    buildSlideXml('0A0E27', [
-      {
-        id: 2,
-        x: 550000,
-        y: 380000,
-        w: 11000000,
-        h: 720000,
-        paragraphs: [
-          { text: 'MODELED AUDIENCE & CORRIDOR COVERAGE RATIONALE', sizePt: 22, bold: true, colorHex: 'FFFFFF' },
-          {
-            text: `Target Audience: ${aud?.targetDescription || 'All modeled adults'} · Uncalibrated Abonten AAM planning forecast`,
-            sizePt: 12,
-            colorHex: '9BA8C7',
-          },
-        ],
-      },
-      {
-        id: 3,
-        x: 550000,
-        y: 1300000,
-        w: 5300000,
-        h: 4500000,
-        fillHex: '131A3A',
-        borderHex: '243056',
-        paragraphs: [
-          { text: 'DELIVERY HIGHLIGHTS', sizePt: 13, bold: true, colorHex: 'E4002B' },
-          { text: `• 1+ Modeled Reach: ${fmtNumPlain(aud?.reach1Plus)}`, sizePt: 14, bold: true, colorHex: 'FFFFFF' },
-          {
-            text: `• ${aud?.targetThreshold ?? 4}+ Modeled Reach: ${fmtNumPlain(aud?.reachNPlus)}`,
-            sizePt: 14,
-            bold: true,
-            colorHex: 'FFFFFF',
-          },
-          {
-            text: `• Average OTS Frequency: ${aud?.avgFrequency != null ? `${fmtNumPlain(aud.avgFrequency, 1)}×` : '—'}`,
-            sizePt: 13,
-            colorHex: 'E5E7EB',
-          },
-          {
-            text: `• Total Modeled OTS: ${fmtNumPlain(aud?.modeledOts)}`,
-            sizePt: 13,
-            colorHex: 'E5E7EB',
-          },
-          {
-            text: `• Canonical Media CPM: ${c.mediaCpm != null ? fmtMoneyPlain(c.mediaCpm, c.currency) : '—'}`,
-            sizePt: 13,
-            colorHex: '34D399',
-          },
-          {
-            text: `• Cost per 1,000 Target 1+: ${c.costPerThousandTarget1Plus != null ? fmtMoneyPlain(c.costPerThousandTarget1Plus, c.currency) : '—'}`,
-            sizePt: 13,
-            colorHex: 'E5E7EB',
-          },
-        ],
-      },
-      {
-        id: 4,
-        x: 6250000,
-        y: 1300000,
-        w: 5300000,
-        h: 4500000,
-        fillHex: '131A3A',
-        borderHex: '243056',
-        paragraphs: [
-          { text: 'CORRIDOR COVERAGE & PROVENANCE', sizePt: 13, bold: true, colorHex: '3B82F6' },
-          {
-            text: `• Local Corridor Coverage (1+): ${aud?.localCoverage1PlusPct != null ? `${aud.localCoverage1PlusPct.toFixed(1)}%` : '—'}`,
-            sizePt: 13,
-            colorHex: 'FFFFFF',
-          },
-          {
-            text: `• Corridor 100% Inventory Ceiling: ${aud?.corridorCeiling1PlusPct != null ? `${aud.corridorCeiling1PlusPct.toFixed(1)}%` : '—'}`,
-            sizePt: 13,
-            colorHex: 'E5E7EB',
-          },
-          {
-            text: `• Feeder Commuters Added (1+): ${aud?.feederReach1Plus != null ? `+${fmtNumPlain(aud.feederReach1Plus)}` : '—'}`,
-            sizePt: 13,
-            colorHex: 'E5E7EB',
-          },
-          {
-            text: '• Exposure Basis: Directional travel demand (ADTM) composed with saved face viewing checks and WorldPop demographic strata.',
-            sizePt: 11,
-            colorHex: '9BA8C7',
-          },
-          {
-            text: '• Disclosure: Modeled uncalibrated OOH planning estimate; separate from post-campaign proof-of-performance delivery.',
-            sizePt: 11,
-            colorHex: '9BA8C7',
-          },
-        ],
-      },
-    ]),
-  );
+  // --- SLIDE 2: CORRIDOR MAP & BOARD PLACEMENT (#1077, #1078) ---
+  const mapSlideBoxes: TextBoxSpec[] = [
+    { id: 2, x: 0, y: 0, w: SLIDE_W, h: 90000, shape: 'rect', fillHex: '0A0E27', paragraphs: [{ text: '' }] },
+    {
+      id: 3,
+      x: 500000,
+      y: 240000,
+      w: 11100000,
+      h: 650000,
+      paragraphs: [
+        { text: 'CORRIDOR MAP & SITE COVERAGE', sizePt: 22, bold: true, colorHex: '0A0E27' },
+        {
+          text: `${faceCountLabel} positioned across ${[...new Set(c.lines.map((l) => l.market).filter(Boolean))].join(', ') || 'target corridor'}`,
+          sizePt: 12,
+          colorHex: '475569',
+        },
+      ],
+    },
+  ];
+  const mapPictures: PictureSpec[] = [];
+  const mapRels: { rId: string; target: string }[] = [];
 
-  // --- SLIDE 3: COMMERCIAL COST BUILD-UP & MARKET MIX ---
+  if (input.mapImage) {
+    const reg = registerImage(input.mapImage, 'corridor-map');
+    mapRels.push({ rId: 'rId2', target: reg.relTarget });
+    mapPictures.push({
+      id: 20,
+      rId: 'rId2',
+      name: 'Corridor Map',
+      x: 500000,
+      y: 1050000,
+      w: 7100000,
+      h: 5050000,
+    });
+  } else {
+    // Crisp deterministic geo-plotted schematic map box whenever static PNG isn't fetched
+    const mapX = 500000;
+    const mapY = 1050000;
+    const mapW = 7100000;
+    const mapH = 5050000;
+    mapSlideBoxes.push({
+      id: 10,
+      x: mapX,
+      y: mapY,
+      w: mapW,
+      h: mapH,
+      fillHex: 'EEF2F6',
+      borderHex: 'CBD5E1',
+      paragraphs: [{ text: '' }],
+    });
+    const pts = c.lines
+      .map((l, idx) => ({ idx: idx + 1, line: l, gps: l.gps }))
+      .filter((p): p is { idx: number; line: ClientPlanCommercialLine; gps: { latitude: number; longitude: number } } => Boolean(p.gps));
+
+    const lats = pts.map((p) => p.gps.latitude);
+    const lngs = pts.map((p) => p.gps.longitude);
+    const minLat = lats.length ? Math.min(...lats) : 6.42;
+    const maxLat = lats.length ? Math.max(...lats) : 6.65;
+    const minLng = lngs.length ? Math.min(...lngs) : 3.30;
+    const maxLng = lngs.length ? Math.max(...lngs) : 3.55;
+    const latSpan = Math.max(0.02, maxLat - minLat);
+    const lngSpan = Math.max(0.02, maxLng - minLng);
+
+    pts.slice(0, 20).forEach((p, i) => {
+      const normX = (p.gps.longitude - minLng) / lngSpan;
+      const normY = 1 - (p.gps.latitude - minLat) / latSpan;
+      const pinX = Math.round(mapX + 650000 + normX * (mapW - 1500000));
+      const pinY = Math.round(mapY + 550000 + normY * (mapH - 1300000));
+      mapSlideBoxes.push({
+        id: 21 + i,
+        x: pinX,
+        y: pinY,
+        w: 420000,
+        h: 420000,
+        shape: 'ellipse',
+        fillHex: p.line.isMustHave ? 'E4002B' : '0A0E27',
+        borderHex: 'FFFFFF',
+        paragraphs: [
+          { text: String(p.idx), sizePt: 11, bold: true, colorHex: 'FFFFFF', align: 'ctr' },
+        ],
+      });
+    });
+
+    mapSlideBoxes.push({
+      id: 60,
+      x: mapX + 180000,
+      y: mapY + mapH - 420000,
+      w: mapW - 360000,
+      h: 320000,
+      paragraphs: [
+        {
+          text: `Geo-plotted board coordinates (${minLat.toFixed(3)}°N–${maxLat.toFixed(3)}°N, ${minLng.toFixed(3)}°E–${maxLng.toFixed(3)}°E) · Red pins = Must-Have sites`,
+          sizePt: 9,
+          colorHex: '475569',
+        },
+      ],
+    });
+  }
+
+  // Numbered board legend on right 34% of Slide 2
+  mapSlideBoxes.push({
+    id: 70,
+    x: 7850000,
+    y: 1050000,
+    w: 3800000,
+    h: 5050000,
+    fillHex: 'F8FAFC',
+    borderHex: 'CBD5E1',
+    paragraphs: [
+      { text: 'NUMBERED SITE LEGEND', sizePt: 11, bold: true, colorHex: 'E4002B' },
+      ...c.lines.slice(0, 12).map((l, idx) => ({
+        text: `${idx + 1}. ${l.siteName} (${l.market || humanFormat(l.format)})${l.isMustHave ? ' ★' : ''}`,
+        sizePt: 10,
+        colorHex: '0F172A',
+      })),
+      ...(c.lines.length > 12
+        ? [{ text: `+ ${c.lines.length - 12} more faces in full schedule`, sizePt: 9, colorHex: '64748B' }]
+        : []),
+    ],
+  });
+  mapSlideBoxes.push(...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 2));
+  slides.push(buildSlide('FFFFFF', mapSlideBoxes, mapPictures, mapRels));
+
+  // --- SLIDE 3: INVESTMENT BUILD-UP & MARKET MIX ---
   const marketTotals = new Map<string, { count: number; media: number }>();
   for (const l of c.lines) {
     const key = l.market || 'Market';
@@ -380,188 +520,292 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
     .sort((a, b) => b[1].media - a[1].media)
     .slice(0, 8)
     .map(([mkt, st]) => ({
-      text: `• ${mkt}: ${st.count} face${st.count !== 1 ? 's' : ''} — ${fmtMoneyPlain(st.media, c.currency)}`,
-      sizePt: 13,
-      colorHex: 'E5E7EB',
+      text: `• ${mkt}: ${st.count} ${st.count === 1 ? 'face' : 'faces'} — ${fmtMoneyPlain(st.media, c.currency)}`,
+      sizePt: 12,
+      colorHex: '0F172A',
     }));
 
   const commercialRows: TextBoxSpec['paragraphs'] = [
-    { text: 'CLIENT INVESTMENT BUILD-UP', sizePt: 13, bold: true, colorHex: 'E4002B' },
-    { text: `Media Subtotal: ${fmtMoneyPlain(c.mediaSubtotal, c.currency)}`, sizePt: 13, colorHex: 'FFFFFF' },
-    { text: `Production & Installation: ${fmtMoneyPlain(c.productionSubtotal, c.currency)}`, sizePt: 13, colorHex: 'E5E7EB' },
+    { text: 'INVESTMENT SUMMARY', sizePt: 12, bold: true, colorHex: 'E4002B' },
+    { text: `Media Subtotal: ${fmtMoneyPlain(c.mediaSubtotal, c.currency)}`, sizePt: 12, colorHex: '0F172A' },
+    { text: `Production & Installation: ${fmtMoneyPlain(c.productionSubtotal, c.currency)}`, sizePt: 12, colorHex: '334155' },
   ];
   if (c.arconVettingFee > 0) {
     commercialRows.push({
       text: `${c.vettingLabel}: ${fmtMoneyPlain(c.arconVettingFee, c.currency)}`,
-      sizePt: 13,
-      colorHex: 'E5E7EB',
+      sizePt: 12,
+      colorHex: '334155',
     });
   }
   if (c.permitPassThroughSubtotal > 0) {
     commercialRows.push({
       text: `${c.permitLabel} (pass-through): ${fmtMoneyPlain(c.permitPassThroughSubtotal, c.currency)}`,
-      sizePt: 13,
-      colorHex: 'E5E7EB',
+      sizePt: 12,
+      colorHex: '334155',
     });
   }
   if (c.commercialModel === 'transparent_fee' && c.agencyFee > 0) {
     commercialRows.push({
       text: `Agency Fee (${c.effectiveAgencyFeePct}%): ${fmtMoneyPlain(c.agencyFee, c.currency)}`,
-      sizePt: 13,
-      colorHex: 'E5E7EB',
+      sizePt: 12,
+      colorHex: '334155',
     });
   }
   commercialRows.push(
-    { text: `${c.taxLabel} (${c.vatPct}%): ${fmtMoneyPlain(c.vatAmount, c.currency)}`, sizePt: 13, colorHex: 'E5E7EB' },
-    { text: `GRAND TOTAL PAYABLE: ${fmtMoneyPlain(c.grandTotalPayable, c.currency)}`, sizePt: 16, bold: true, colorHex: '34D399' },
+    { text: `${c.taxLabel} (${c.vatPct}%): ${fmtMoneyPlain(c.vatAmount, c.currency)}`, sizePt: 12, colorHex: '334155' },
+    { text: `GRAND TOTAL PAYABLE: ${fmtMoneyPlain(c.grandTotalPayable, c.currency)}`, sizePt: 15, bold: true, colorHex: '059669' },
     {
       text: `Against Budget (${budgetBasisLabel(c.budgetBasis)}): ${fmtMoneyPlain(c.againstBudgetAmount, c.currency)}${c.againstBudgetPct != null ? ` (${c.againstBudgetPct}%)` : ''}`,
-      sizePt: 12,
-      colorHex: '9BA8C7',
+      sizePt: 11,
+      colorHex: '475569',
     },
   );
   if (c.billedOnTopAmount > 0) {
     commercialRows.push({
       text: `Billed on top: ${fmtMoneyPlain(c.billedOnTopAmount, c.currency)} (${c.billedOnTopLabels.join(' + ')})`,
-      sizePt: 11,
-      colorHex: 'FFB020',
+      sizePt: 10,
+      colorHex: '92400E',
     });
   }
 
   slides.push(
-    buildSlideXml('0A0E27', [
+    buildSlide('FFFFFF', [
+      { id: 2, x: 0, y: 0, w: SLIDE_W, h: 90000, shape: 'rect', fillHex: '0A0E27', paragraphs: [{ text: '' }] },
       {
-        id: 2,
-        x: 550000,
-        y: 380000,
-        w: 11000000,
-        h: 720000,
+        id: 3,
+        x: 500000,
+        y: 240000,
+        w: 11100000,
+        h: 650000,
         paragraphs: [
-          { text: 'MEDIA INVESTMENT & MARKET MIX', sizePt: 22, bold: true, colorHex: 'FFFFFF' },
+          { text: 'MEDIA INVESTMENT & MARKET ALLOCATION', sizePt: 22, bold: true, colorHex: '0A0E27' },
           {
-            text: `Currency: ${c.currency} (${c.fxRef ?? 'Native'}) · ${c.lines.length} selected faces · ${deadlineText}`,
+            text: `Currency: ${c.currency} (${c.fxRef ?? 'Native'}) · ${faceCountLabel} · ${deadlineText}`,
             sizePt: 12,
-            colorHex: '9BA8C7',
+            colorHex: '475569',
           },
         ],
       },
       {
-        id: 3,
-        x: 550000,
-        y: 1300000,
-        w: 5800000,
-        h: 4800000,
-        fillHex: '131A3A',
-        borderHex: '243056',
+        id: 4,
+        x: 500000,
+        y: 1100000,
+        w: 5850000,
+        h: 4950000,
+        fillHex: 'F8FAFC',
+        borderHex: 'CBD5E1',
         paragraphs: commercialRows,
       },
       {
-        id: 4,
-        x: 6650000,
-        y: 1300000,
-        w: 4900000,
-        h: 4800000,
-        fillHex: '131A3A',
-        borderHex: '243056',
+        id: 5,
+        x: 6600000,
+        y: 1100000,
+        w: 5050000,
+        h: 4950000,
+        fillHex: 'F8FAFC',
+        borderHex: 'CBD5E1',
         paragraphs: [
-          { text: 'ALLOCATION BY MARKET', sizePt: 13, bold: true, colorHex: '3B82F6' },
+          { text: 'ALLOCATION BY MARKET', sizePt: 12, bold: true, colorHex: '2563EB' },
           ...marketLines,
         ],
       },
+      ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 3),
     ]),
   );
 
-  // --- SLIDES 4+: SITE CARDS (2 SITES PER SLIDE) ---
+  // --- SLIDES 4..N-1: SITE SHOWCASE CARDS WITH REFERENCE PHOTOS (2 SITES PER SLIDE, #1078) ---
   for (let i = 0; i < c.lines.length; i += 2) {
-    const pair: ClientPlanCommercialLine[] = c.lines.slice(i, i + 2);
-    const cards: TextBoxSpec[] = [
+    const pair = c.lines.slice(i, i + 2);
+    const pageNum = slides.length + 1;
+    const boxes: TextBoxSpec[] = [
+      { id: 2, x: 0, y: 0, w: SLIDE_W, h: 90000, shape: 'rect', fillHex: '0A0E27', paragraphs: [{ text: '' }] },
       {
-        id: 2,
-        x: 550000,
-        y: 360000,
-        w: 11000000,
-        h: 650000,
+        id: 3,
+        x: 500000,
+        y: 220000,
+        w: 11100000,
+        h: 600000,
         paragraphs: [
           {
             text: `RECOMMENDED SITES (${i + 1}–${i + pair.length} OF ${c.lines.length})`,
             sizePt: 20,
             bold: true,
-            colorHex: 'FFFFFF',
+            colorHex: '0A0E27',
           },
-          { text: `${input.campaignName} · Plan v${input.versionNumber}`, sizePt: 11, colorHex: '9BA8C7' },
+          { text: `${input.campaignName} · Plan v${input.versionNumber}`, sizePt: 11, colorHex: '64748B' },
         ],
       },
     ];
+    const pics: PictureSpec[] = [];
+    const rels: { rId: string; target: string }[] = [];
 
     pair.forEach((line, idx) => {
-      const x = idx === 0 ? 550000 : 6250000;
+      const cardX = idx === 0 ? 500000 : 6250000;
+      const cardW = 5400000;
+      const photoH = 2250000;
+      const photoY = 980000;
+      const sitePhoto = input.sitePhotos?.[line.siteId];
+
+      if (sitePhoto) {
+        const rId = `rId${2 + idx}`;
+        const reg = registerImage(sitePhoto, `site-${i + idx + 1}`);
+        rels.push({ rId, target: reg.relTarget });
+        pics.push({
+          id: 30 + idx,
+          rId,
+          name: `${line.siteName} Reference Photo`,
+          x: cardX,
+          y: photoY,
+          w: cardW,
+          h: photoH,
+        });
+      } else {
+        boxes.push({
+          id: 30 + idx,
+          x: cardX,
+          y: photoY,
+          w: cardW,
+          h: photoH,
+          fillHex: 'F1F5F9',
+          borderHex: 'CBD5E1',
+          paragraphs: [
+            {
+              text: 'Reference photo pending partner upload',
+              sizePt: 11,
+              colorHex: '64748B',
+              align: 'ctr',
+            },
+          ],
+        });
+      }
+
       const litLabel = line.illuminated === true ? 'Lit' : line.illuminated === false ? 'Unlit' : 'TBC';
-      const gpsLabel = line.gps
-        ? `${line.gps.latitude.toFixed(4)}, ${line.gps.longitude.toFixed(4)}`
-        : 'Recorded in Abonten';
-      cards.push({
-        id: 3 + idx,
-        x,
-        y: 1200000,
-        w: 5300000,
-        h: 5000000,
-        fillHex: '131A3A',
-        borderHex: line.isMustHave ? 'E4002B' : '243056',
+      boxes.push({
+        id: 10 + idx,
+        x: cardX,
+        y: photoY + photoH + 100000,
+        w: cardW,
+        h: 2800000,
+        fillHex: 'F8FAFC',
+        borderHex: line.isMustHave ? 'E4002B' : 'CBD5E1',
         paragraphs: [
           {
             text: `#${i + idx + 1} ${line.siteName} · ${line.faceName}`,
-            sizePt: 15,
+            sizePt: 14,
             bold: true,
-            colorHex: 'FFFFFF',
+            colorHex: '0A0E27',
           },
           {
             text: `${line.vendorName} · ${line.market}${line.isMustHave ? ' · MUST-HAVE' : ''}`,
-            sizePt: 11,
+            sizePt: 10,
             bold: true,
             colorHex: 'E4002B',
           },
           {
-            text: `Format & Specs: ${line.format} · ${line.dimensions ?? '—'} · ${litLabel}${line.facing ? ` · Facing ${line.facing}` : ''}`,
-            sizePt: 12,
-            colorHex: 'E5E7EB',
+            text: `${humanFormat(line.format)} · ${line.dimensions ?? '—'} · ${litLabel}${line.facing ? ` · Facing ${line.facing}` : ''}`,
+            sizePt: 11,
+            colorHex: '334155',
           },
           {
             text: `Flight: ${line.startDate ?? ''} to ${inclusiveEnd(line.endDate)} (${line.billingQuantity} ${line.billingUnit}${line.billingQuantity !== 1 ? 's' : ''})`,
-            sizePt: 12,
-            colorHex: 'E5E7EB',
+            sizePt: 11,
+            colorHex: '334155',
           },
           {
             text: `Client Media Rate: ${fmtMoneyPlain(line.clientMediaTotal, c.currency)}`,
-            sizePt: 14,
+            sizePt: 13,
             bold: true,
-            colorHex: '34D399',
+            colorHex: '059669',
           },
           {
-            text: `Production & Install: ${fmtMoneyPlain(line.productionCost, c.currency)} · ${c.permitLabel}: ${
+            text: `Prod & Install: ${fmtMoneyPlain(line.productionCost, c.currency)} · ${c.permitLabel}: ${
               line.permitMode === 'pass_through'
                 ? fmtMoneyPlain(line.permitCost, c.currency)
-                : 'Included in vendor rate'
+                : 'Included'
             }`,
-            sizePt: 11,
-            colorHex: '9BA8C7',
+            sizePt: 10,
+            colorHex: '475569',
           },
           {
-            text: `Hold Status: ${line.effectiveHoldStatus.toUpperCase()}${line.holdExpiresAt ? ` (exp ${fmtUtc(line.holdExpiresAt)})` : ''}`,
-            sizePt: 11,
-            colorHex: 'FFB020',
+            text: `Hold: ${line.effectiveHoldStatus.toUpperCase()}${line.holdExpiresAt ? ` (exp ${formatMarketTimestamp(line.holdExpiresAt, c.countryCode)})` : ''}`,
+            sizePt: 10,
+            bold: true,
+            colorHex: '92400E',
           },
-          { text: `GPS: ${gpsLabel}`, sizePt: 10, colorHex: '9BA8C7' },
           ...(line.clientNote
-            ? [{ text: `Note: ${line.clientNote}`, sizePt: 11, colorHex: 'FFFFFF' }]
+            ? [{ text: `Note: ${line.clientNote}`, sizePt: 10, colorHex: '0F172A' }]
             : []),
         ],
       });
     });
 
-    slides.push(buildSlideXml('0A0E27', cards));
+    boxes.push(...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, pageNum));
+    slides.push(buildSlide('FFFFFF', boxes, pics, rels));
   }
 
-  // Assemble valid OOXML PresentationML package
+  // --- FINAL SLIDE (APPENDIX): AUDIENCE METHODOLOGY & PROVENANCE (#1079) ---
+  const appendixPage = slides.length + 1;
+  slides.push(
+    buildSlide('FFFFFF', [
+      { id: 2, x: 0, y: 0, w: SLIDE_W, h: 90000, shape: 'rect', fillHex: '64748B', paragraphs: [{ text: '' }] },
+      {
+        id: 3,
+        x: 500000,
+        y: 240000,
+        w: 11100000,
+        h: 600000,
+        paragraphs: [
+          { text: 'APPENDIX — AUDIENCE METHODOLOGY & PROVENANCE', sizePt: 20, bold: true, colorHex: '0A0E27' },
+          {
+            text: 'Technical forecasting assumptions and coverage diagnostics for media governance',
+            sizePt: 11,
+            colorHex: '64748B',
+          },
+        ],
+      },
+      {
+        id: 4,
+        x: 500000,
+        y: 1050000,
+        w: 11100000,
+        h: 4950000,
+        fillHex: 'F8FAFC',
+        borderHex: 'CBD5E1',
+        paragraphs: [
+          { text: 'MODELED DELIVERY BREAKDOWN', sizePt: 12, bold: true, colorHex: '0A0E27' },
+          {
+            text: `• Target Cohort: ${aud?.targetDescription || 'All modeled adults'} · 1+ Reach: ${fmtNumPlain(aud?.reach1Plus)} · ${aud?.targetThreshold ?? 4}+ Reach: ${fmtNumPlain(aud?.reachNPlus)} · Modeled OTS: ${fmtNumPlain(aud?.modeledOts)}`,
+            sizePt: 11,
+            colorHex: '334155',
+          },
+          {
+            text: `• Local Corridor Coverage (1+): ${aud?.localCoverage1PlusPct != null ? `${aud.localCoverage1PlusPct.toFixed(1)}%` : '—'} · Corridor 100% Inventory Ceiling: ${aud?.corridorCeiling1PlusPct != null ? `${aud.corridorCeiling1PlusPct.toFixed(1)}%` : '—'} · Feeder Commuters: ${aud?.feederReach1Plus != null ? `+${fmtNumPlain(aud.feederReach1Plus)}` : '—'}`,
+            sizePt: 11,
+            colorHex: '334155',
+          },
+          {
+            text: `• Media CPM: ${c.mediaCpm != null ? fmtMoneyPlain(c.mediaCpm, c.currency) : '—'} (Media Spend / Modeled OTS per 1,000) · Cost per 1,000 Target 1+: ${c.costPerThousandTarget1Plus != null ? fmtMoneyPlain(c.costPerThousandTarget1Plus, c.currency) : '—'}`,
+            sizePt: 11,
+            colorHex: '334155',
+          },
+          { text: 'METHODOLOGY DISCLOSURE', sizePt: 12, bold: true, colorHex: '0A0E27' },
+          {
+            text: '• Directional travel flows (Abonten ADTM) are composed with saved face viewing profiles, illumination schedules, and WorldPop demographic strata (Abonten AAM) to estimate deduplicated reach and frequency across the flight.',
+            sizePt: 10,
+            colorHex: '475569',
+          },
+          {
+            text: '• All audience figures are uncalibrated planning forecasts for media selection and remain separate from post-campaign Proof-of-Performance (POP) delivery evidence.',
+            sizePt: 10,
+            colorHex: '475569',
+          },
+        ],
+      },
+      ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, appendixPage),
+    ]),
+  );
+
+  // Assemble valid OOXML PresentationML package including PNG/JPG image defaults
   const slideOverrides = slides
     .map(
       (_, idx) =>
@@ -573,6 +817,8 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="jpg" ContentType="image/jpeg"/>
   <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
   <Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>
   <Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>
@@ -636,12 +882,12 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
 <a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Abonten">
   <a:themeElements>
     <a:clrScheme name="Abonten">
-      <a:dk1><a:srgbClr val="0A0A0A"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
-      <a:dk2><a:srgbClr val="0A0E27"/></a:dk2><a:lt2><a:srgbClr val="F5F5F5"/></a:lt2>
-      <a:accent1><a:srgbClr val="E4002B"/></a:accent1><a:accent2><a:srgbClr val="3B82F6"/></a:accent2>
-      <a:accent3><a:srgbClr val="34D399"/></a:accent3><a:accent4><a:srgbClr val="FFB020"/></a:accent4>
-      <a:accent5><a:srgbClr val="A855F7"/></a:accent5><a:accent6><a:srgbClr val="2DD4BF"/></a:accent6>
-      <a:hlink><a:srgbClr val="3B82F6"/></a:hlink><a:folHlink><a:srgbClr val="A855F7"/></a:folHlink>
+      <a:dk1><a:srgbClr val="0A0E27"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="334155"/></a:dk2><a:lt2><a:srgbClr val="F8FAFC"/></a:lt2>
+      <a:accent1><a:srgbClr val="E4002B"/></a:accent1><a:accent2><a:srgbClr val="2563EB"/></a:accent2>
+      <a:accent3><a:srgbClr val="059669"/></a:accent3><a:accent4><a:srgbClr val="F59E0B"/></a:accent4>
+      <a:accent5><a:srgbClr val="7C3AED"/></a:accent5><a:accent6><a:srgbClr val="0D9488"/></a:accent6>
+      <a:hlink><a:srgbClr val="2563EB"/></a:hlink><a:folHlink><a:srgbClr val="7C3AED"/></a:folHlink>
     </a:clrScheme>
     <a:fontScheme name="Abonten">
       <a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
@@ -656,12 +902,7 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
   </a:themeElements>
 </a:theme>`;
 
-  const slideRelXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
-</Relationships>`;
-
-  const entries = [
+  const entries: ZipEntryInput[] = [
     { name: '[Content_Types].xml', content: contentTypesXml },
     { name: '_rels/.rels', content: rootRelsXml },
     { name: 'ppt/presentation.xml', content: presentationXml },
@@ -671,10 +912,23 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
     { name: 'ppt/slideLayouts/slideLayout1.xml', content: slideLayoutXml },
     { name: 'ppt/slideLayouts/_rels/slideLayout1.xml.rels', content: slideLayoutRelsXml },
     { name: 'ppt/theme/theme1.xml', content: themeXml },
-    ...slides.flatMap((xml, idx) => [
-      { name: `ppt/slides/slide${idx + 1}.xml`, content: xml },
-      { name: `ppt/slides/_rels/slide${idx + 1}.xml.rels`, content: slideRelXml },
-    ]),
+    ...slides.flatMap((slide, idx) => {
+      const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  ${slide.imageRels
+    .map(
+      (r) =>
+        `<Relationship Id="${r.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${r.target}"/>`,
+    )
+    .join('\n  ')}
+</Relationships>`;
+      return [
+        { name: `ppt/slides/slide${idx + 1}.xml`, content: slide.xml },
+        { name: `ppt/slides/_rels/slide${idx + 1}.xml.rels`, content: relsXml },
+      ];
+    }),
+    ...mediaFiles,
   ];
 
   return buildZipBuffer(entries);

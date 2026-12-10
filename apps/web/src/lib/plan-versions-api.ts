@@ -3,6 +3,7 @@ import type {
   CampaignPlanStatusResponse,
   ClientApprovalRecord,
   OrgPlanSummaryListResponse,
+  PartnerHoldExtensionItem,
   PlanVersionAudienceSnapshot,
   PlanVersionSummaryRecord,
 } from '@abonten/contracts/plan-versions';
@@ -43,6 +44,28 @@ export function extendCampaignHolds(
     method: 'POST',
     headers: headers(orgId),
     body: JSON.stringify({ holdHours }),
+  });
+}
+
+export function listPartnerHoldExtensions(
+  orgId?: string,
+  signal?: AbortSignal,
+): Promise<{ items: PartnerHoldExtensionItem[] }> {
+  return apiJson('/api/planning/v1/plans/partner/hold-extensions', {
+    headers: headers(orgId),
+    signal,
+  });
+}
+
+export function respondToPartnerHoldExtension(
+  bookingId: string,
+  payload: { decision: 'accept' | 'decline'; holdHours?: 48 | 72 | 120 | 168; reason?: string },
+  orgId?: string,
+): Promise<{ bookingId: string; decision: 'accept' | 'decline'; holdExpiresAt: string | null }> {
+  return apiJson(`/api/planning/v1/plans/bookings/${encodeURIComponent(bookingId)}/hold-extension`, {
+    method: 'POST',
+    headers: headers(orgId),
+    body: JSON.stringify(payload),
   });
 }
 

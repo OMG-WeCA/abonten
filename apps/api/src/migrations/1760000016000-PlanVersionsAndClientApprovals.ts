@@ -54,9 +54,22 @@ export class PlanVersionsAndClientApprovals1760000016000 implements MigrationInt
       CREATE INDEX IF NOT EXISTS "IDX_plan_versions_source_draft"
         ON "plan_versions" ("source_draft_id")
     `);
+
+    await queryRunner.query(`
+      ALTER TABLE "bookings"
+        ADD COLUMN IF NOT EXISTS "pending_extension_hours" integer,
+        ADD COLUMN IF NOT EXISTS "pending_extension_requested_at" TIMESTAMP WITH TIME ZONE,
+        ADD COLUMN IF NOT EXISTS "pending_extension_requested_by" uuid
+    `);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`
+      ALTER TABLE "bookings"
+        DROP COLUMN IF EXISTS "pending_extension_requested_by",
+        DROP COLUMN IF EXISTS "pending_extension_requested_at",
+        DROP COLUMN IF EXISTS "pending_extension_hours"
+    `);
     await queryRunner.query(`DROP INDEX IF EXISTS "IDX_plan_versions_source_draft"`);
     await queryRunner.query(`DROP INDEX IF EXISTS "IDX_plan_versions_client_status"`);
     await queryRunner.query(`DROP INDEX IF EXISTS "IDX_plan_versions_agency_updated"`);

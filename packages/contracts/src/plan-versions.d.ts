@@ -40,9 +40,30 @@ export interface CampaignPlanLineHoldStatus {
   status: 'requested' | 'held' | 'confirmed' | 'cancelled' | 'lapsed' | 'declined' | 'live' | 'completed';
   effectiveHoldStatus: 'not_held' | 'requested' | 'held' | 'confirmed' | 'lapsed' | 'declined';
   holdExpiresAt: string | null;
+  pendingExtensionHours?: number | null;
+  pendingExtensionRequestedAt?: string | null;
+  gps?: { latitude: number; longitude: number } | null;
+  photoRef?: string | null;
   rate: number;
   rackRate: number;
   currency: string;
+}
+
+export interface PartnerHoldExtensionItem {
+  bookingId: string;
+  campaignId: string;
+  campaignName: string;
+  agencyOrgId: string;
+  agencyName: string;
+  siteId: string;
+  siteName: string;
+  faceLabel: string;
+  startDate: string;
+  endDate: string;
+  status: string;
+  currentHoldExpiresAt: string | null;
+  requestedExtensionHours: number;
+  requestedAt: string;
 }
 
 export interface PlanVersionSummaryRecord {

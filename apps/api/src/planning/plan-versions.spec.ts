@@ -395,6 +395,9 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
           return {
             findOne: async () => booking,
             save: async (rec: BookingEntity) => Object.assign(booking, rec),
+            update: async (_w: unknown, patch: Partial<BookingEntity>) => {
+              Object.assign(booking, patch);
+            },
           };
         }
         if (entity === OrganizationEntity) {
@@ -487,13 +490,14 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
       { expireStaleHolds: async () => [] } as never,
     );
 
-    // 1. Agency requests extension -> holdExpiresAt MUST NOT change, partner ama@ is notified
+    // 1. Agency requests extension -> holdExpiresAt MUST NOT change, pendingExtensionHours stored, partner ama@ notified
     await service.extendCampaignHolds(
       { userId: AISHA_ID, organizationId: AGENCY_ORG },
       CAMPAIGN_ID,
       168,
     );
     assert.equal(booking.holdExpiresAt?.getTime(), originalExpiry.getTime());
+    assert.equal(booking.pendingExtensionHours, 168);
     assert.equal(
       notifications.some(
         (n) => n.userId === AMA_ID && n.eventType === 'booking.hold_extension_requested',
@@ -513,7 +517,7 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
       ForbiddenException,
     );
 
-    // 3. Accra Outdoor Media (ama@) declines -> holdExpiresAt stays unchanged, agency notified
+    // 3. Accra Outdoor Media (ama@) declines -> holdExpiresAt stays unchanged, pending request cleared, agency notified
     const declined = await service.respondToHoldExtension(
       { userId: AMA_ID, organizationId: PARTNER_ORG },
       BOOKING_ID,
@@ -523,6 +527,7 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
     );
     assert.equal(declined.decision, 'decline');
     assert.equal(booking.holdExpiresAt?.getTime(), originalExpiry.getTime());
+    assert.equal(booking.pendingExtensionHours, null);
     assert.equal(
       notifications.some(
         (n) => n.userId === AISHA_ID && n.eventType === 'booking.hold_extension_declined',
@@ -530,7 +535,37 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
       true,
     );
 
-    // 4. Partner accepts 7d extension -> holdExpiresAt moves forward
+    // 4. Cannot accept after pending request was cleared (must have an active pending request, #1075)
+    await assert.rejects(
+      () =>
+        service.respondToHoldExtension(
+          { userId: AMA_ID, organizationId: PARTNER_ORG },
+          BOOKING_ID,
+          'accept',
+          168,
+        ),
+    );
+
+    // 5. Agency requests again; if booking lapses/cancels first, partner accept MUST BE REFUSED (never revives dead booking, #1075)
+    await service.extendCampaignHolds(
+      { userId: AISHA_ID, organizationId: AGENCY_ORG },
+      CAMPAIGN_ID,
+      168,
+    );
+    booking.status = 'cancelled';
+    await assert.rejects(
+      () =>
+        service.respondToHoldExtension(
+          { userId: AMA_ID, organizationId: PARTNER_ORG },
+          BOOKING_ID,
+          'accept',
+          168,
+        ),
+      ConflictException,
+    );
+
+    // 6. On a live held booking with pending request and zero conflicts, partner accepts -> holdExpiresAt moves forward
+    booking.status = 'held';
     const accepted = await service.respondToHoldExtension(
       { userId: AMA_ID, organizationId: PARTNER_ORG },
       BOOKING_ID,
@@ -538,6 +573,7 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
       168,
     );
     assert.equal(accepted.decision, 'accept');
+    assert.equal(booking.pendingExtensionHours, null);
     assert.ok((booking.holdExpiresAt?.getTime() ?? 0) > originalExpiry.getTime());
   });
 });

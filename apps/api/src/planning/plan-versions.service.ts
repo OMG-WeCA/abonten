@@ -12,6 +12,7 @@ import type {
   ClientApprovalRecord,
   OrgPlanSummaryItem,
   OrgPlanSummaryListResponse,
+  PartnerHoldExtensionItem,
   PlanVersionAudienceSnapshot,
   PlanVersionStatus,
   PlanVersionSummaryRecord,
@@ -90,6 +91,9 @@ interface RawCampaignBookingRow {
   endDate: string;
   status: string;
   holdExpiresAt: Date | string | null;
+  pendingExtensionHours?: number | null;
+  pendingExtensionRequestedAt?: Date | string | null;
+  photoRef?: string | null;
   rate: number | null;
   rackRate: number | null;
   currency: string;
@@ -173,6 +177,9 @@ export class PlanVersionsService {
           b.end_date::text AS "endDate",
           b.status AS status,
           b.hold_expires_at AS "holdExpiresAt",
+          b.pending_extension_hours AS "pendingExtensionHours",
+          b.pending_extension_requested_at AS "pendingExtensionRequestedAt",
+          front_asset.file_ref AS "photoRef",
           b.rate AS rate,
           COALESCE(q.rack_subtotal, b.rate) AS "rackRate",
           COALESCE(b.currency, c.currency, 'NGN') AS currency
@@ -183,6 +190,19 @@ export class PlanVersionsService {
        JOIN billboard_sites s ON s.id = f.site_id::uuid
        LEFT JOIN organizations partner ON partner.id = s.organization_id::uuid
        LEFT JOIN quotes q ON q.booking_id = b.id::text
+       LEFT JOIN LATERAL (
+         SELECT a.file_ref
+         FROM site_assets a
+         WHERE a.site_id = s.id::text
+           AND a.asset_type IN ('photo_front', 'photo_close', 'photo_wide', 'photo_context')
+         ORDER BY CASE a.asset_type
+           WHEN 'photo_front' THEN 0
+           WHEN 'photo_close' THEN 1
+           WHEN 'photo_wide' THEN 2
+           ELSE 3 END,
+           a.created_at DESC
+         LIMIT 1
+       ) front_asset ON true
        WHERE ci.campaign_id = $1
          AND b.status <> 'cancelled'
        ORDER BY b.created_at ASC`,
@@ -225,6 +245,19 @@ export class PlanVersionsService {
         effectiveHoldStatus:
           effectiveHold === 'unavailable' ? 'declined' : effectiveHold,
         holdExpiresAt: expiresIso,
+        pendingExtensionHours:
+          typeof row.pendingExtensionHours === 'number' ? row.pendingExtensionHours : null,
+        pendingExtensionRequestedAt: row.pendingExtensionRequestedAt
+          ? new Date(row.pendingExtensionRequestedAt).toISOString()
+          : null,
+        gps:
+          typeof row.latitude === 'number' &&
+          typeof row.longitude === 'number' &&
+          Number.isFinite(row.latitude) &&
+          Number.isFinite(row.longitude)
+            ? { latitude: row.latitude, longitude: row.longitude }
+            : null,
+        photoRef: row.photoRef ?? null,
         rate,
         rackRate,
         currency: row.currency,
@@ -504,6 +537,20 @@ export class PlanVersionsService {
         throw new BadRequestException('No active or requested holds available to extend.');
       }
 
+      // Record pending extension request on each active booking (#1075) — never mutating holdExpiresAt!
+      const requestedAt = new Date();
+      const bookingRepo = manager.getRepository(BookingEntity);
+      for (const line of extendable) {
+        await bookingRepo.update(
+          { id: line.bookingId },
+          {
+            pendingExtensionHours: holdHours,
+            pendingExtensionRequestedAt: requestedAt,
+            pendingExtensionRequestedBy: actor.userId,
+          },
+        );
+      }
+
       // Resolve owning partner org per booking and notify their approvers (never self-mutating hold_expires_at!)
       const partnerOwners = await manager.query<
         { bookingId: string; partnerOrgId: string; siteName: string; userId: string }[]
@@ -566,14 +613,92 @@ export class PlanVersionsService {
   }
 
   /**
-   * Media partner accepts or declines an agency hold extension request (#1068).
-   * Only partner acceptance moves hold_expires_at forward.
+   * List pending hold extension requests awaiting media partner Accept/Decline (#1075, #1076).
+   */
+  async listPartnerHoldExtensions(
+    actor: PlanVersionActor,
+  ): Promise<{ items: PartnerHoldExtensionItem[] }> {
+    return this.db.transaction(async (manager) => {
+      await this.bookingService.expireStaleHolds(manager);
+      const rows = await manager.query<
+        {
+          bookingId: string;
+          campaignId: string;
+          campaignName: string;
+          agencyOrgId: string;
+          agencyName: string;
+          siteId: string;
+          siteName: string;
+          faceLabel: string;
+          startDate: string;
+          endDate: string;
+          status: string;
+          currentHoldExpiresAt: Date | string | null;
+          requestedExtensionHours: number;
+          requestedAt: Date | string;
+        }[]
+      >(
+        `SELECT b.id::text AS "bookingId",
+                c.id::text AS "campaignId",
+                c.name AS "campaignName",
+                c.organization_id::text AS "agencyOrgId",
+                COALESCE(agency.name, 'Agency') AS "agencyName",
+                s.id::text AS "siteId",
+                s.name AS "siteName",
+                COALESCE(f.face_label, 'A') AS "faceLabel",
+                b.start_date::text AS "startDate",
+                b.end_date::text AS "endDate",
+                b.status AS status,
+                b.hold_expires_at AS "currentHoldExpiresAt",
+                b.pending_extension_hours AS "requestedExtensionHours",
+                b.pending_extension_requested_at AS "requestedAt"
+         FROM bookings b
+         JOIN site_faces f ON f.id = b.face_id::uuid
+         JOIN billboard_sites s ON s.id = f.site_id::uuid
+         JOIN campaign_items ci ON ci.id = b.campaign_item_id::uuid
+         JOIN campaigns c ON c.id = ci.campaign_id::uuid
+         LEFT JOIN organizations agency ON agency.id = c.organization_id::uuid
+         WHERE s.organization_id = $1::uuid
+           AND b.status IN ('requested', 'held')
+           AND b.pending_extension_hours IS NOT NULL
+         ORDER BY b.pending_extension_requested_at DESC`,
+        [actor.organizationId],
+      );
+
+      return {
+        items: rows.map((r) => ({
+          bookingId: r.bookingId,
+          campaignId: r.campaignId,
+          campaignName: r.campaignName,
+          agencyOrgId: r.agencyOrgId,
+          agencyName: r.agencyName,
+          siteId: r.siteId,
+          siteName: r.siteName,
+          faceLabel: r.faceLabel,
+          startDate: r.startDate.slice(0, 10),
+          endDate: r.endDate.slice(0, 10),
+          status: r.status,
+          currentHoldExpiresAt: r.currentHoldExpiresAt
+            ? new Date(r.currentHoldExpiresAt).toISOString()
+            : null,
+          requestedExtensionHours: Number(r.requestedExtensionHours),
+          requestedAt: new Date(r.requestedAt).toISOString(),
+        })),
+      };
+    });
+  }
+
+  /**
+   * Media partner accepts or declines a pending agency hold extension request (#1068, #1075).
+   * - Refuses lapsed/cancelled bookings (never revives dead bookings).
+   * - Refuses bookings without an active pending extension request.
+   * - On accept, locks face row and re-checks zero overlapping active holds/confirmed bookings!
    */
   async respondToHoldExtension(
     actor: PlanVersionActor,
     bookingId: string,
     decision: 'accept' | 'decline',
-    holdHours: 48 | 72 | 120 | 168 = 72,
+    holdHours?: 48 | 72 | 120 | 168,
     reason?: string,
   ): Promise<{ bookingId: string; decision: 'accept' | 'decline'; holdExpiresAt: string | null }> {
     return this.db.transaction(async (manager) => {
@@ -601,19 +726,63 @@ export class PlanVersionsService {
         throw new ForbiddenException('Only the owning media partner can approve or decline hold extensions.');
       }
 
-      let updatedExpiry: string | null = booking.holdExpiresAt
+      if (booking.status !== 'held' && booking.status !== 'requested') {
+        throw new ConflictException(
+          `Cannot respond to a hold extension on a booking with status '${booking.status}' (hold may have lapsed).`,
+        );
+      }
+      if (!booking.pendingExtensionHours) {
+        throw new BadRequestException('No pending hold extension request exists on this booking.');
+      }
+      if (
+        booking.status === 'held' &&
+        booking.holdExpiresAt &&
+        new Date(booking.holdExpiresAt).getTime() <= Date.now()
+      ) {
+        throw new ConflictException('This hold has already lapsed and cannot be extended.');
+      }
+
+      const previousExpiry = booking.holdExpiresAt
         ? new Date(booking.holdExpiresAt).toISOString()
         : null;
+      let updatedExpiry: string | null = previousExpiry;
 
       if (decision === 'accept') {
-        const nextExpiry = new Date(Date.now() + holdHours * 3_600_000);
+        // Lock the face and verify no other active held/confirmed/live booking overlaps (#1075)
+        await manager.query(`SELECT id FROM site_faces WHERE id = $1::uuid FOR UPDATE`, [
+          booking.faceId,
+        ]);
+        const conflicts = await manager.query<{ id: string }[]>(
+          `SELECT id::text AS id
+           FROM bookings
+           WHERE face_id = $1
+             AND id <> $2::uuid
+             AND status IN ('held', 'confirmed', 'live')
+             AND start_date < $4::date
+             AND end_date > $3::date
+             AND (status <> 'held' OR hold_expires_at IS NULL OR hold_expires_at > now())
+           LIMIT 1`,
+          [booking.faceId, booking.id, booking.startDate, booking.endDate],
+        );
+        if (conflicts.length > 0) {
+          throw new ConflictException(
+            'Another active hold or confirmed booking now overlaps this face and dates.',
+          );
+        }
+
+        const effectiveHours = holdHours ?? (booking.pendingExtensionHours as 48 | 72 | 120 | 168);
+        const nextExpiry = new Date(Date.now() + effectiveHours * 3_600_000);
         booking.status = 'held';
         booking.holdExpiresAt = nextExpiry;
-        await bookingRepo.save(booking);
         updatedExpiry = nextExpiry.toISOString();
       }
 
-      // Notify agency team of partner's decision
+      // Clear pending extension fields in both accept & decline branches
+      booking.pendingExtensionHours = null;
+      booking.pendingExtensionRequestedAt = null;
+      booking.pendingExtensionRequestedBy = null;
+      await bookingRepo.save(booking);
+
       const agencyUsers = await manager.query<{ userId: string }[]>(
         `SELECT DISTINCT user_id::text AS "userId"
          FROM memberships
@@ -654,7 +823,7 @@ export class PlanVersionsService {
         decision === 'accept' ? 'plan.hold_extension_accepted' : 'plan.hold_extension_declined',
         'booking',
         booking.id,
-        { holdExpiresAt: booking.holdExpiresAt?.toISOString() ?? null },
+        { holdExpiresAt: previousExpiry },
         { decision, holdExpiresAt: updatedExpiry, reason: reason ?? null },
       );
 
@@ -714,6 +883,8 @@ export class PlanVersionsService {
           illuminated: line.illuminated,
           dimensions: line.dimensions,
           facing: line.facing,
+          gps: line.gps ?? null,
+          photoUrl: line.photoRef ?? null,
           flightDays: billing.flightDays,
           billingUnit: billing.billingUnit,
           billingQuantity: billing.billingQuantity,

@@ -15,6 +15,12 @@ export class BookingEntity {
   @Column({ nullable: true }) currency?: string;
   @Column({ name: 'fx_rate_ref', type: 'double precision', nullable: true }) fxRateRef?: number;
   @Column({ name: 'cancelled_reason', nullable: true }) cancelledReason?: string;
+  @Column({ name: 'pending_extension_hours', type: 'int', nullable: true })
+  pendingExtensionHours?: number | null;
+  @Column({ name: 'pending_extension_requested_at', type: 'timestamptz', nullable: true })
+  pendingExtensionRequestedAt?: Date | null;
+  @Column({ name: 'pending_extension_requested_by', type: 'uuid', nullable: true })
+  pendingExtensionRequestedBy?: string | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' }) updatedAt!: Date;

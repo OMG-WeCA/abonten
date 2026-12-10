@@ -18,8 +18,13 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CapabilitiesGuard } from '../capabilities/capabilities.guard';
 import { Capability } from '../capabilities/capability.enum';
 import { RequireCapabilities } from '../capabilities/require-capabilities.decorator';
+import { ConfigService } from '@nestjs/config';
+import { StorageService } from '../common/storage.service';
 import { buildMediaScheduleXlsx } from './media-schedule-xlsx.builder';
-import { buildPitchDeckPptx } from './pitch-deck-pptx.builder';
+import {
+  buildPitchDeckPptx,
+  type EmbeddedSlideImage,
+} from './pitch-deck-pptx.builder';
 import {
   PlanVersionsService,
   type LockPlanVersionInput,
@@ -32,7 +37,11 @@ import {
 @ApiResponse({ status: 401, description: 'Signed-in session required' })
 @Controller('planning/v1')
 export class PlanVersionsController {
-  constructor(private readonly service: PlanVersionsService) {}
+  constructor(
+    private readonly service: PlanVersionsService,
+    private readonly storage: StorageService,
+    private readonly config: ConfigService,
+  ) {}
 
   private actor(req: Request & { user: AuthenticatedUser }): PlanVersionActor {
     const header = req.headers['x-org-id'];
@@ -81,6 +90,14 @@ export class PlanVersionsController {
       throw new BadRequestException('holdHours must be 48, 72, 120, or 168.');
     }
     return this.service.extendCampaignHolds(this.actor(req), campaignId, hrs);
+  }
+
+  @Get('plans/partner/hold-extensions')
+  @ApiOperation({
+    summary: 'List pending agency hold extension requests awaiting media partner approval (#1075, #1076)',
+  })
+  listPartnerHoldExtensions(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.service.listPartnerHoldExtensions(this.actor(req));
   }
 
   @Post('plans/bookings/:bookingId/hold-extension')
@@ -213,10 +230,14 @@ export class PlanVersionsController {
       'client',
     );
 
+    const mapImage = await this.fetchCorridorMapImage(snapshot.agencyCommercial.lines);
+    const sitePhotos = await this.loadSitePhotos(snapshot.agencyCommercial.lines);
+
     const buffer = buildPitchDeckPptx({
       versionNumber: entity.versionNumber,
       versionStatus: entity.status,
       lockedAtIso: new Date(entity.createdAt).toISOString(),
+      approvedAtIso: entity.approvedAt ? new Date(entity.approvedAt).toISOString() : null,
       campaignName: entity.campaignName,
       agencyName: snapshot.agencyName || 'Agency',
       clientName: snapshot.clientName || 'Client',
@@ -227,6 +248,8 @@ export class PlanVersionsController {
         : null,
       agencyCommercial: snapshot.agencyCommercial,
       audience: snapshot.audience ?? null,
+      mapImage,
+      sitePhotos,
     });
 
     const slug =
@@ -244,6 +267,76 @@ export class PlanVersionsController {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Cache-Control', 'no-store');
     res.send(buffer);
+  }
+
+  /** Fetch public-coordinate Mapbox Static map PNG (zero client PII sent; graceful fallback on failure). */
+  private async fetchCorridorMapImage(
+    lines: readonly { gps: { latitude: number; longitude: number } | null; isMustHave: boolean }[],
+  ): Promise<EmbeddedSlideImage | null> {
+    const token =
+      this.config.get<string>('MAPBOX_PUB_KEY') ||
+      process.env.MAPBOX_PUB_KEY ||
+      process.env.MAPBOX_ACCESS_TOKEN;
+    if (!token) return null;
+    const pts = lines
+      .map((l, idx) => ({ num: idx + 1, gps: l.gps, mustHave: l.isMustHave }))
+      .filter(
+        (p): p is { num: number; gps: { latitude: number; longitude: number }; mustHave: boolean } =>
+          Boolean(p.gps),
+      )
+      .slice(0, 20);
+    if (pts.length === 0) return null;
+
+    const overlays = pts
+      .map((p) => {
+        const label = p.num <= 99 ? String(p.num) : 'circle';
+        const color = p.mustHave ? 'e4002b' : '0a0e27';
+        return `pin-l-${label}+${color}(${p.gps.longitude.toFixed(5)},${p.gps.latitude.toFixed(5)})`;
+      })
+      .join(',');
+    const url = `https://api.mapbox.com/styles/v1/mapbox/light-v11/static/${overlays}/auto/960x540@2x?padding=60&access_token=${encodeURIComponent(token)}`;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) return null;
+      const arr = Buffer.from(await res.arrayBuffer());
+      return arr.length > 500 ? { data: arr, ext: 'png' } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Load site reference photos from object storage or HTTPS ref (bounded to 1.5MB each). */
+  private async loadSitePhotos(
+    lines: readonly { siteId: string; photoUrl: string | null }[],
+  ): Promise<Record<string, EmbeddedSlideImage>> {
+    const out: Record<string, EmbeddedSlideImage> = {};
+    const seen = new Set<string>();
+    for (const line of lines) {
+      if (!line.photoUrl || seen.has(line.siteId)) continue;
+      seen.add(line.siteId);
+      try {
+        let buf: Buffer | null = null;
+        if (/^https?:\/\//i.test(line.photoUrl)) {
+          const res = await fetch(line.photoUrl, { signal: AbortSignal.timeout(3500) });
+          if (res.ok) {
+            const tmp = Buffer.from(await res.arrayBuffer());
+            if (tmp.length > 200 && tmp.length <= 1_500_000) buf = tmp;
+          }
+        } else {
+          buf = await this.storage.read(line.photoUrl, 1_500_000);
+        }
+        if (buf && buf.length > 200) {
+          const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+          const isJpg = buf[0] === 0xff && buf[1] === 0xd8;
+          if (isPng || isJpg) {
+            out[line.siteId] = { data: buf, ext: isPng ? 'png' : 'jpg' };
+          }
+        }
+      } catch {
+        // Missing or unreadable asset falls back gracefully to placeholder box on slide card
+      }
+    }
+    return out;
   }
 
   @Get('client-approvals')
