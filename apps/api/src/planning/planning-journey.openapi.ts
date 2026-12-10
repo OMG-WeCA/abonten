@@ -133,8 +133,10 @@ export const planningJourneySchema: SchemaObject = {
           required: ['center', 'radiusKm'],
           properties: { center: point, radiusKm: { type: 'number', minimum: 0.5, maximum: 10 } },
         },
-        objective: { type: 'string', enum: ['reach', 'frequency'] },
+        objective: { type: 'string', enum: ['reach', 'frequency', 'reach_and_frequency'] },
+        reachWeight: { type: 'number', minimum: 0.1, maximum: 0.9 },
         minimumOpportunities: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+        coverageGoalPct: { type: 'number', minimum: 0.5, maximum: 100, nullable: true },
         dayparts: {
           type: 'array',
           minItems: 1,

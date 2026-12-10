@@ -194,6 +194,7 @@ export function AgencyMap({
     customPlaces: layerVisibility?.customPlaces ?? true,
     boardFormat: layerVisibility?.boardFormat ?? 'all',
     relevantOnly: layerVisibility?.relevantOnly ?? false,
+    focusSiteIds: layerVisibility?.focusSiteIds ?? null,
   };
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<LeafletMap | null>(null);
@@ -347,12 +348,17 @@ export function AgencyMap({
     const L = leafletRef.current;
     if (!ready || !map || !L) return;
     const formatFilter = layers.boardFormat ?? 'all';
+    const focusSet =
+      Array.isArray(layers.focusSiteIds) && layers.focusSiteIds.length > 0
+        ? new Set(layers.focusSiteIds)
+        : null;
     const visibleSites = sites.filter((site) => {
       if (!validPoint(site)) return false;
       const selected = selectedId === site.id;
       const inPlan = shortlistIds.includes(site.id);
       const recommended = recommendedIds.includes(site.id);
       if (selected) return true;
+      if (focusSet && !focusSet.has(site.id)) return false;
       if (formatFilter !== 'all' && site.format && site.format !== formatFilter) return false;
       if (inPlan) return layers.inPlanBoards;
       if (recommended) return layers.recommendedBoards;
@@ -475,6 +481,7 @@ export function AgencyMap({
     layers.recommendedBoards,
     layers.inPlanBoards,
     layers.boardFormat,
+    layers.focusSiteIds,
   ]);
 
   useEffect(() => {

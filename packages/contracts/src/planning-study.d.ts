@@ -68,6 +68,7 @@ export interface PlanningJourneyContext {
     objective?: PlanningObjective;
     reachWeight?: number;
     minimumOpportunities?: number;
+    coverageGoalPct?: number | null;
   };
   origin: 'manual' | 'ai';
 }
@@ -137,6 +138,8 @@ export interface PlanningStudyRequest {
   secondaryTarget?: PlanningStudyTarget;
   assumptions: PlanningStudyAssumptions;
   /** Explicit planned advertiser plays, evenly spaced through the recorded loop. */
+  /** Optional planner-entered local corridor objective coverage goal (0 < goal <= 100). */
+  coverageGoalPct?: number | null;
   digitalAllocations?: { faceId: string; advertiserSpotsPerLoop: number }[];
   confirmPublicRoadTransfer: true;
 }
@@ -158,6 +161,14 @@ export interface PlanningStudyIssue {
   action: string;
   faceId?: string;
 }
+export type FaceAsTier = 'prime' | 'strong' | 'selective' | 'watch';
+export type FaceDaypartEligibility =
+  | 'eligible'
+  | 'ineligible_unlit'
+  | 'ineligible_schedule'
+  | 'ineligible_obstructed'
+  | 'unresolved';
+
 export interface PlanningStudyFacePeriod {
   daypartId: string;
   direction: 'forward' | 'reverse' | null;
@@ -167,6 +178,10 @@ export interface PlanningStudyFacePeriod {
   directionalDemand: number | null;
   viewabilityFit: number | null;
   assessmentCoverage: number | null;
+  directionalAssessmentCoverage?: number | null;
+  daypartEligibility?: FaceDaypartEligibility;
+  asTier?: FaceAsTier | null;
+  asTierVersion?: string | null;
   timeInViewSeconds: number | null;
   speedKph: number | null;
   visibleDistanceMetres: number | null;
@@ -176,7 +191,9 @@ export interface PlanningStudyFacePeriod {
 export interface PlanningStudyFace {
   siteId: string;
   faceId: string;
+  siteCode?: string | null;
   siteName: string;
+  format?: string | null;
   faceLabel: string;
   longitude: number;
   latitude: number;
@@ -197,6 +214,13 @@ export interface PlanningStudyFace {
     capacitySpotsPerLoop: number | null;
     advertiserSpotsPerLoop: number | null;
   };
+  peakTier?: {
+    tier: FaceAsTier;
+    daypartId: string;
+    directionalDemand: number;
+    viewabilityFit: number;
+    version: string;
+  } | null;
   periods: PlanningStudyFacePeriod[];
 }
 export interface PlanningStudyDistributionBin {
@@ -216,6 +240,7 @@ export interface PlanningStudyAudienceScenario {
   localReach1Plus?: number;
   localReach1PlusPercent?: number | null;
   localReachNPlus?: number;
+  localReachNPlusPercent?: number | null;
   feederPopulation?: number;
   feederReach1Plus?: number;
   feederReachNPlus?: number;
@@ -242,6 +267,7 @@ export interface PlanningStudyResult {
   /** Reach priority weight in [0.1, 0.9] when objective is 'reach_and_frequency' (default 0.5). */
   reachWeight?: number;
   minimumOpportunities: number;
+  coverageGoalPct?: number | null;
   target: PlanningStudyTarget;
   planning?: PlanningJourneyContext;
   /** Separately reported on the same fixed cohorts; audiences can overlap. */
@@ -388,6 +414,45 @@ export interface PlanningStudyResult {
     objectiveScore?: number;
     totalReach1Plus?: number;
     totalReachNPlus?: number;
+    localPopulation?: number | null;
+    localReach1Plus?: number | null;
+    localReachNPlus?: number | null;
+    localCoverage1PlusPct?: number | null;
+    localCoverageNPlusPct?: number | null;
+    feederReach1Plus?: number | null;
+    feederReachNPlus?: number | null;
+    costPerThousandTarget?: number | null;
+    corridorCeiling?: {
+      eligibleFaceCount: number;
+      totalCost: number;
+      reach1Plus: number;
+      reachNPlus: number;
+      localReach1PlusPct: number | null;
+      localReachNPlusPct: number | null;
+    } | null;
+    frontierKnee?: {
+      cost: number;
+      faceIds: string[];
+      faceCount: number;
+      reach1Plus: number;
+      reachNPlus: number;
+      objectiveScore: number;
+      spendSavedPct: number;
+      objectiveCapturePct: number;
+    } | null;
+    opportunityCost?: {
+      currentSelectedCost: number;
+      currentSelectedObjectivePeople: number;
+      deltaObjectivePeople: number;
+      deltaLocalCoveragePp: number | null;
+      bestFeasibleCost: number;
+    } | null;
+    coverageGoal?: {
+      goalPct: number;
+      achievedLocalPct: number | null;
+      gapPp: number | null;
+      exceedsCorridorCeiling: boolean;
+    } | null;
     /** Optional Pareto frontier across feasible budgets for cross-location campaign optimization. */
     frontier?: {
       cost: number;
@@ -407,6 +472,7 @@ export interface PlanningStudyResult {
       incrementalReachNPlus?: number;
       totalReachNPlus?: number;
       objectiveScore?: number;
+      costPerThousandTarget?: number | null;
       reason: string;
     }[];
     excluded: { faceId: string; reason: string }[];
@@ -447,6 +513,9 @@ export interface PlanningStudyEvaluateRequest {
   reachWeight?: number;
   budget?: { amount: number; currency: string };
   faces?: { siteId: string; faceId: string }[];
+  target?: PlanningStudyTarget;
+  secondaryTarget?: PlanningStudyTarget | null;
+  coverageGoalPct?: number | null;
 }
 
 /** POST /studies/:id/compare returns an evaluation without changing the retained study. */

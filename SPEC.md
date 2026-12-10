@@ -623,18 +623,37 @@ approaches fixed across dayparts and report coverage. Show unavailable when the
 routed sample provides no matched weight for the direction or comparable
 approaches are unavailable.
 
-Viewability Fit is the share of all modeled passage weight crossing the board's
-road cross-section in either direction that meets the checks for that face.
-Assess the direction of travel, the face's orientation and position relative to
-the road, usable sightline, continuous time in view and display eligibility where
-supported. Estimate time in view from the lengths and speeds of the visible
-road sections for the time window. When using Mapbox, report the local segment
-speeds as routing estimates and indicate whether the response showed evidence
-of traffic coverage. A passage known to be ineligible contributes to the total
-passing weight only. Report assessment coverage as a share of that same total.
-Show Fit as unavailable when there is no matched weight or when any positive
-weight remains unresolved. Both results describe modeled route demand, separate
-from measured traffic, impressions and audience.
+Viewability Fit is the share of modeled passage weight crossing the board's
+road cross-section in the face's assessed approach direction that meets the
+checks for that face (`100 × directionalViewableWeight / directionalBoardWeight`).
+Report `directionShare` (the face's direction share of total two-way passing
+weight) separately so OSM median widths and tidal road splits never distort
+viewability quality. Assess the direction of travel, the face's orientation and
+position relative to the road, usable sightline, continuous time in view and
+display eligibility where supported. Estimate time in view from the lengths and
+speeds of the visible road sections for the time window. When using Mapbox,
+report the local segment speeds as routing estimates and indicate whether the
+response showed evidence of traffic coverage. A directional passage known to be
+ineligible or unresolved remains in the directional denominator so partial
+scores are conservative and never inflated. Report directional assessment
+coverage separately; publish Fit when directional assessment coverage is at
+least 80% (disclosing the assessed share whenever below 100%), and withhold Fit
+when there is no matched directional weight or coverage is below 80%.
+
+Evaluate display schedule, night illumination and sightline obstruction once per
+face and time window directly from saved face facts (independent of whether a
+route crossed) and expose a typed `daypartEligibility` status (`eligible`,
+`ineligible_unlit`, `ineligible_schedule`, `ineligible_obstructed`, or
+`unresolved`). Report a versioned, corridor-relative **Face AS Tier**
+(`prime`, `strong`, `selective`, `watch`) only when both Directional Demand and
+Directional Viewability Fit meet their declared cutoffs, directional assessment
+coverage is 100%, `daypartEligibility` is `eligible`, and at least 12 comparable
+benchmark approaches have matched weight (version `as-tiers-v1`: Prime = Demand
+≥ 75 & Fit ≥ 75%; Strong = Demand ≥ 50 & Fit ≥ 55%; Selective = Demand ≥ 30 or
+Fit ≥ 40%; Watch = below Selective). Report both active-daypart and peak-daypart
+tier summaries so tidal faces are never misread on a single default window. Both
+results describe modeled route demand, separate from measured traffic,
+impressions and audience.
 
 **Abonten Audience Model (V1).** Estimate campaign reach and frequency by
 assigning ADTM trips to a weighted simulated population. Use census data or WorldPop
@@ -663,11 +682,13 @@ separate evidence requirements above.
 
 AAM is part of the authenticated agency study API at `POST /api/planning/v1/studies`.
 `GET /api/planning/v1/studies/:id` reports progress and results, while
-`POST /api/planning/v1/studies/:id/evaluate` changes selected faces, objective, budget
-or the positive whole-number threshold using the retained study. This does not reroute
-or change its population. The study applies representative local weekday/weekend
-periods to each calendar day of the flight, using saved face profiles and planned
-display allocations to qualify opportunities. Report source coverage, weighted cohort
+`POST /api/planning/v1/studies/:id/evaluate` changes selected faces, objective,
+budget, the positive whole-number threshold, coverage goal, or primary/secondary
+demographic target (`sex`, `ageBands`, `sec`, household criteria) using the
+retained study and hydrated WorldPop age-sex strata. This does not reroute ADTM
+road journeys. The study applies representative local weekday/weekend periods to
+each calendar day of the flight, using saved face profiles and planned display
+allocations to qualify opportunities. Report source coverage, weighted cohort
 basis and assumptions internally, with sensitivity results and material coverage
 limits in the planner interface. Cancellation and retry preserve controls.
 Interrupted, expired or source-incompatible studies require a new or retried study.
@@ -687,7 +708,17 @@ For a frequency brief, use the number of people who reach the brief’s frequenc
 threshold, such as 3+. Recalculate overlap across the proposed faces. Explain how
 many new people a recommended face adds or how many it moves across the target
 threshold. Use the Abonten Score’s face-level signals to explain the underlying
-demand and viewability. The composite is a plan ranking based on forecast metrics
+demand and viewability. Report **Local Corridor Coverage %** (`localReach1Plus / localPopulation`
+and `localReachNPlus / localPopulation`) alongside `+ Feeder Commuters`, the
+**Corridor Inventory Ceiling** (maximum modeled delivery if 100% of eligible
+corridor faces were bought), **Cost per 1,000 Objective Target People**,
+**Opportunity Cost** (delta between the current feasible plan and the best
+feasible mix at the same budget), and a **Frontier Sweet-Spot Knee** whenever an
+earlier Pareto portfolio saves ≥ 25% of budget while capturing ≥ 85% of the
+budget-max objective. Support an optional planner-set `coverageGoalPct` (unset
+by default — no hardcoded universal benchmark), evaluated against local corridor
+coverage and flagging honestly whenever the requested goal exceeds the corridor's
+100% inventory ceiling. The composite is a plan ranking based on forecast metrics
 and remains separate from delivery reporting.
 
 **Integrated planning release (2026-11-07 decision).** Complete the map-led journey
@@ -825,13 +856,18 @@ existing parent estimate when parent qualification is chosen, without pretending
 that every individual grade was classified. Report source classification coverage
 separately. A class-specific selection with no supported evidence yields an
 unavailable estimate, not a claimed zero.
-These are Abonten model classes, not survey-assigned A–E labels. Adult-only support
-starts at 18: within a native 15–19 population bin, the initial uniform-age
-approximation assigns 2/5 to ages 18–19, not the entire bin. Combining parent and
-SEC probabilities uses a conditional maximum-entropy base with structural
-Fréchet bounds for their unobserved dependence. The methodology, source version,
-fit checks and coverage remain inspectable without requiring planners to enter
-model coefficients.
+These are Abonten model classes, not survey-assigned A–E labels. Adult-only SEC
+support starts at 18: when `15_19` is explicitly selected alongside SEC, the
+initial uniform-age approximation assigns 2/5 to ages 18–19, not the entire bin.
+When a brief or voice instruction requests **"18+"** (especially age-restricted
+categories such as alcohol or gaming), Abonten conservatively maps to whole
+adult WorldPop bands starting at `20_24` (`20_24` through `80_plus`) and carries
+an explicit disclosure (`"18+ requested · ages 20+ modeled (excludes 15–19)"`)
+so 15–17 minors are never counted in adult reach. Combining parent and SEC
+probabilities uses a conditional maximum-entropy base with structural Fréchet
+bounds for their unobserved dependence. The methodology, source version, fit
+checks and coverage remain inspectable without requiring planners to enter model
+coefficients.
 
 **Initial SEC publication rule.** Withhold a class-specific point estimate when
 the selected cohort's union share differs by more than five percentage points
@@ -992,7 +1028,23 @@ this is bounded advisory discovery, not an exhaustive portfolio optimizer.
 Production enrichment is projected into model context with source, verification,
 units, observation/reference period, freshness and missing states. Demo-class rows
 never enter model input. Mapped roads, POIs and residents are geographic context,
-and interval traffic observations do not establish billboard exposure. Unconsented
+and interval traffic observations do not establish billboard exposure.
+
+**Live Voice Co-Planner (V1, opt-in per organization).** Agencies explicitly
+enabled by platform governance (`live_voice_enabled`, configurable max session
+minutes) may launch a full-duplex WebRTC voice session (`gpt-live-1.1` with
+`gpt-6.2-sol` Responses delegation) from `/planner`. Clicking **Voice Live**
+grants explicit per-session consent to share live workspace screen state
+(viewport bounds/zoom, active tab/daypart, visible layers, pinned places, and
+study completion notifications) strictly while the voice session is active;
+tearing down the session immediately stops all context sharing. Voice tools
+mutate the same canonical planning brief as the map UI (including primary and
+secondary gender, age bands, SEC classes, and optional coverage goal), execute
+sequentially within each delegation turn, and never book inventory or execute
+payments. Venue search (`search_and_pin_pois`) sends only generic venue/landmark
+queries and public viewport coordinates/bboxes to Mapbox Search Box API (merged
+with local PostGIS OSM enrichment) — never client names, rates, or uploaded
+brief prose. Unconsented
 brief-derived filters, constraints and candidate choices stay out of provider requests.
 Model context has a separate compact snapshot budget with explicit omitted
 source/face details; full canonical API facts are retained. Recommendations are

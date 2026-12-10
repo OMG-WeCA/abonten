@@ -803,20 +803,9 @@ type StudyBasisInput = Pick<
   | 'target'
   | 'secondaryTarget'
 >;
-const targetBasis = (target: PlanningStudyTarget) => [
-  [...(target.locations ?? [])].sort((a, b) => a - b),
-  [...(target.travelPurposes ?? [])].sort(),
-  [...(target.ageBands ?? [])].sort(),
-  target.sex ?? null,
-  [...(target.sec?.groups ?? [])].sort(),
-  Boolean(target.household?.parentsOfSchoolChildren),
-  target.household?.parentsOfSchoolChildren?.childAgeMin ?? null,
-  target.household?.parentsOfSchoolChildren?.childAgeMax ?? null,
-  target.household?.parentsOfSchoolChildren?.schoolLocation?.scope ?? null,
-  target.household?.economicDescription ?? null,
-  [...(target.unsupportedCriteria ?? [])].sort(),
-];
-/** JSONB may reorder objects. Only these semantic values determine whether retained journeys apply. */
+/** JSONB may reorder objects. Only these semantic values determine whether retained ADTM routes apply.
+ *  Primary/secondary demographic targets (sex, ageBands, SEC, household) are re-qualified on retained
+ *  routes via POST /studies/:id/evaluate without rerouting Mapbox journeys. */
 export function planningStudyBasis(input: StudyBasisInput): string {
   const sampling = input.sampling ?? { mode: 'recommended' };
   const referencePairs = sampling.referencePairs ?? 72;
@@ -836,7 +825,5 @@ export function planningStudyBasis(input: StudyBasisInput): string {
       ? Math.min(sampling.directedPairs ?? 34, referencePairs)
       : (sampling.directedPairs ?? 34),
     referencePairs,
-    targetBasis(input.target),
-    input.secondaryTarget ? targetBasis(input.secondaryTarget) : null,
   ]);
 }

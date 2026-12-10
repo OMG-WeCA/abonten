@@ -228,6 +228,11 @@ export function normalizeStudy(
       error instanceof Error ? error.message : 'Provide valid planning decisions.',
     );
   }
+  const rawGoal = row.coverageGoalPct ?? planning?.strategy.coverageGoalPct;
+  const coverageGoalPct =
+    rawGoal === undefined || rawGoal === null || rawGoal === ''
+      ? undefined
+      : number(rawGoal, 0.5, 100, 'coverage goal percent');
   return {
     countryCode: country.code,
     center: {
@@ -240,6 +245,7 @@ export function normalizeStudy(
     budget: budget(row.budget),
     objective: row.objective,
     ...(reachWeight !== undefined ? { reachWeight } : {}),
+    ...(coverageGoalPct !== undefined ? { coverageGoalPct } : {}),
     minimumOpportunities: number(
       row.minimumOpportunities,
       1,
@@ -270,6 +276,20 @@ export function normalizeStudyEvaluation(value: unknown): PlanningStudyEvaluateR
     throw new BadRequestException('Choose a reach, frequency, or reach_and_frequency objective.');
   const reachWeight =
     row.reachWeight === undefined ? undefined : number(row.reachWeight, 0.1, 0.9, 'reach weight');
+  const coverageGoalPct =
+    row.coverageGoalPct === undefined
+      ? undefined
+      : row.coverageGoalPct === null
+        ? null
+        : number(row.coverageGoalPct, 0.5, 100, 'coverage goal percent');
+  const target =
+    row.target !== undefined ? normalizePlanningTarget(row.target) : undefined;
+  const secondaryTarget =
+    row.secondaryTarget === undefined
+      ? undefined
+      : row.secondaryTarget === null
+        ? null
+        : normalizePlanningTarget(row.secondaryTarget);
   return {
     faceIds: ids(row.faceIds, 'selected face IDs'),
     ...(row.digitalAllocations !== undefined
@@ -288,5 +308,8 @@ export function normalizeStudyEvaluation(value: unknown): PlanningStudyEvaluateR
       : {}),
     ...(reachWeight !== undefined ? { reachWeight } : {}),
     ...(row.budget ? { budget: budget(row.budget) } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(secondaryTarget !== undefined ? { secondaryTarget } : {}),
+    ...(coverageGoalPct !== undefined ? { coverageGoalPct } : {}),
   };
 }

@@ -68,6 +68,7 @@ import {
 } from './travel-demand-geography';
 import {
   composeStudy,
+  insideStudyZone,
   targetingEvidence,
   faceReadinessIssues,
   representativePeriods,
@@ -110,6 +111,7 @@ interface StudyImport extends DemandInputSource {
 }
 interface StudySite {
   id: string;
+  code?: string | null;
   name: string;
   country: string;
   format: string;
@@ -623,6 +625,7 @@ export class PlanningStudyService implements OnModuleDestroy {
         zoneAxes,
         signal,
         geography.populationCells,
+        false,
       );
       const evidence: StudyEvidence = {
         sources: geography.sources,
@@ -709,6 +712,143 @@ export class PlanningStudyService implements OnModuleDestroy {
     } finally {
       this.preflights.delete(scope);
     }
+  }
+
+  /**
+   * Read WorldPop age-sex resident demographics for a corridor (inner local corridor + outer feeder)
+   * without running Mapbox road routing. Reports resident basis, coverage, and source vintage honestly.
+   */
+  async inspectCorridorDemographics(
+    actor: Actor,
+    input: {
+      countryCode: string;
+      center: { latitude: number; longitude: number };
+      radiusKm: number;
+    },
+    signal?: AbortSignal,
+  ) {
+    await this.authorize(actor);
+    const evalSignal = signal ?? new AbortController().signal;
+    const clampedRadius = Math.min(10, Math.max(0.5, Number(input.radiusKm) || 6));
+    const syntheticReq = {
+      countryCode: input.countryCode.toUpperCase(),
+      center: input.center,
+      radiusKm: clampedRadius,
+      target: { ageBands: ['20_24'] },
+    } as unknown as PlanningStudyRequest;
+    const bounds = await this.clippedBounds(syntheticReq);
+    const zoneAxes = buildStudyZoneAxes(input.center, clampedRadius, bounds);
+    const geography = await readDemandGeography(
+      this.db,
+      syntheticReq.countryCode,
+      bounds,
+      evalSignal,
+      5,
+      { ...input.center, radiusKm: clampedRadius },
+      zoneAxes,
+    );
+    const demographics = await this.demographics(
+      syntheticReq,
+      bounds,
+      zoneAxes,
+      evalSignal,
+      geography.populationCells,
+    );
+    const localZones = geography.zones.filter((z) => insideStudyZone(z.id));
+    const localZoneIds = new Set(localZones.map((z) => z.id));
+    const localResidents = localZones.reduce((sum, z) => sum + (z.residents ?? 0), 0);
+    const totalResidents = geography.zones.reduce((sum, z) => sum + (z.residents ?? 0), 0);
+    const coverage = localZones.length
+      ? localZones.reduce((sum, z) => sum + z.populationCoverage, 0) / localZones.length
+      : 0;
+    const cellsByZone = new Map<number, typeof demographics.cells>();
+    for (const cell of demographics.cells) {
+      if (!localZoneIds.has(cell.zoneId)) continue;
+      const list = cellsByZone.get(cell.zoneId) ?? [];
+      list.push(cell);
+      cellsByZone.set(cell.zoneId, list);
+    }
+    const populatedLocalZones = localZones.filter((z) => (z.residents ?? 0) > 0);
+    const strataComplete =
+      demographics.sexSupported &&
+      populatedLocalZones.length > 0 &&
+      populatedLocalZones.every((z) => {
+        const zCells = cellsByZone.get(z.id) ?? [];
+        const zTotal = zCells.reduce((s, c) => s + c.residents, 0);
+        return zCells.length === 34 && zTotal > 0 && zCells.every((c) => c.coverage >= 0.95);
+      });
+
+    const bySex = { male: 0, female: 0 };
+    const byAgeBand = new Map<string, { male: number; female: number }>();
+    if (strataComplete) {
+      for (const z of populatedLocalZones) {
+        const zCells = cellsByZone.get(z.id) ?? [];
+        const zDemoTotal = zCells.reduce((s, c) => s + c.residents, 0);
+        const scale = zDemoTotal > 0 ? (z.residents ?? 0) / zDemoTotal : 0;
+        for (const cell of zCells) {
+          const scaled = cell.residents * scale;
+          bySex[cell.sex] += scaled;
+          const cur = byAgeBand.get(cell.ageBand) ?? { male: 0, female: 0 };
+          cur[cell.sex] += scaled;
+          byAgeBand.set(cell.ageBand, cur);
+        }
+      }
+    }
+    const localDemoTotal = bySex.male + bySex.female;
+    const sumBands = (bands: string[], sex?: 'male' | 'female') =>
+      bands.reduce((acc, b) => {
+        const row = byAgeBand.get(b);
+        if (!row) return acc;
+        return acc + (sex ? row[sex] : row.male + row.female);
+      }, 0);
+    const adult20Plus = ['20_24', '25_29', '30_34', '35_39', '40_44', '45_49', '50_54', '55_59', '60_64', '65_69', '70_74', '75_79', '80_plus'];
+    const youngAdults20_34 = ['20_24', '25_29', '30_34'];
+    const primeAdults25_44 = ['25_29', '30_34', '35_39', '40_44'];
+    return {
+      basis: 'worldpop_resident_population_not_commuters',
+      demographicsStatus: strataComplete ? 'supported' : 'unavailable',
+      countryCode: syntheticReq.countryCode,
+      center: input.center,
+      radiusKm: clampedRadius,
+      referenceYear: demographics.sources[0]?.referenceYear ?? 2026,
+      populationCoveragePct: Math.round(coverage * 1000) / 10,
+      localCorridorResidents: Math.round(localResidents),
+      totalCatchmentResidents: Math.round(totalResidents),
+      localSexSplit: strataComplete
+        ? {
+            male: Math.round(bySex.male),
+            female: Math.round(bySex.female),
+            malePct: localDemoTotal > 0 ? Math.round((1000 * bySex.male) / localDemoTotal) / 10 : null,
+            femalePct: localDemoTotal > 0 ? Math.round((1000 * bySex.female) / localDemoTotal) / 10 : null,
+          }
+        : null,
+      cohortsInLocalCorridor: strataComplete
+        ? {
+            adults20PlusAll: Math.round(sumBands(adult20Plus)),
+            adults20PlusMale: Math.round(sumBands(adult20Plus, 'male')),
+            adults20PlusFemale: Math.round(sumBands(adult20Plus, 'female')),
+            youngAdults20To34All: Math.round(sumBands(youngAdults20_34)),
+            youngAdults20To34Male: Math.round(sumBands(youngAdults20_34, 'male')),
+            youngAdults20To34Female: Math.round(sumBands(youngAdults20_34, 'female')),
+            primeAdults25To44All: Math.round(sumBands(primeAdults25_44)),
+            primeAdults25To44Male: Math.round(sumBands(primeAdults25_44, 'male')),
+            primeAdults25To44Female: Math.round(sumBands(primeAdults25_44, 'female')),
+          }
+        : null,
+      ageBands: strataComplete
+        ? [...byAgeBand.entries()]
+            .sort((a, b) => parseInt(a[0], 10) - parseInt(b[0], 10))
+            .map(([band, counts]) => ({
+              band,
+              male: Math.round(counts.male),
+              female: Math.round(counts.female),
+              total: Math.round(counts.male + counts.female),
+            }))
+        : [],
+      note: strataComplete
+        ? 'WorldPop 2026 gridded resident population normalized to local corridor residents (not daytime commuter counts). For 18+ alcohol/gaming briefs, ages 20+ exclude 15–19 to avoid counting minors.'
+        : 'Complete WorldPop 34-stratum age-sex rasters are unavailable for part of this local corridor; cohort totals are withheld rather than reporting zero.',
+    };
   }
 
   async create(actor: Actor, body: unknown) {
@@ -835,6 +975,51 @@ export class PlanningStudyService implements OnModuleDestroy {
       routeFaceMatches: routes.map((route) => ({ id: route.id, faceIds: route.faceIds })),
     };
   }
+  private async ensureDemographicsHydrated(
+    study: StoredStudy,
+    request: PlanningStudyRequest,
+    signal?: AbortSignal,
+    persistBase = false,
+  ) {
+    if (!study.evidence) return;
+    const needsDemographics = [request.target, request.secondaryTarget].some(
+      (t) =>
+        t &&
+        (t.ageBands?.length ||
+          t.sex ||
+          t.sec?.groups.length ||
+          t.household?.parentsOfSchoolChildren),
+    );
+    if (
+      !needsDemographics ||
+      (study.evidence.demographics && study.evidence.demographics.cells.length > 0)
+    ) {
+      return;
+    }
+    const evalSignal = signal ?? new AbortController().signal;
+    const bounds = await this.clippedBounds(request);
+    const zoneAxes = buildStudyZoneAxes(request.center, request.radiusKm, bounds);
+    const geography = await readDemandGeography(
+      this.db,
+      request.countryCode,
+      bounds,
+      evalSignal,
+      5,
+      { ...request.center, radiusKm: request.radiusKm },
+      zoneAxes,
+    );
+    study.evidence.demographics = await this.demographics(
+      request,
+      bounds,
+      zoneAxes,
+      evalSignal,
+      geography.populationCells,
+      true,
+    );
+    if (persistBase && study.evidence.demographics.cells.length > 0) {
+      await this.save(study).catch(() => undefined);
+    }
+  }
   private async evaluateChoices(
     actor: Actor,
     id: string,
@@ -863,17 +1048,59 @@ export class PlanningStudyService implements OnModuleDestroy {
       throw new ConflictException(
         study.job.error?.message ?? 'Study inputs changed; retry the study.',
       );
-    const request = {
+    const nextTarget = input.target !== undefined ? input.target : study.job.request.target;
+    const nextSecondaryTarget =
+      input.secondaryTarget !== undefined
+        ? (input.secondaryTarget ?? undefined)
+        : study.job.request.secondaryTarget;
+    const nextObjective = input.objective ?? study.job.request.objective;
+    const nextReachWeight =
+      input.reachWeight !== undefined ? input.reachWeight : study.job.request.reachWeight;
+    const nextCoverageGoalPct =
+      input.coverageGoalPct !== undefined
+        ? input.coverageGoalPct
+        : study.job.request.coverageGoalPct;
+    const syncedPlanning = study.job.request.planning
+      ? {
+          ...study.job.request.planning,
+          targetGroup: {
+            ...study.job.request.planning.targetGroup,
+            criteria: nextTarget,
+          },
+          ...(nextSecondaryTarget
+            ? {
+                secondaryTargetGroup: {
+                  description: study.job.request.planning.secondaryTargetGroup?.description ?? '',
+                  rationale: study.job.request.planning.secondaryTargetGroup?.rationale ?? '',
+                  criteria: nextSecondaryTarget,
+                },
+              }
+            : { secondaryTargetGroup: undefined }),
+          strategy: {
+            ...study.job.request.planning.strategy,
+            objective: nextObjective,
+            ...(nextReachWeight !== undefined ? { reachWeight: nextReachWeight } : {}),
+            minimumOpportunities: input.minimumOpportunities,
+            ...(nextCoverageGoalPct !== undefined ? { coverageGoalPct: nextCoverageGoalPct } : {}),
+          },
+        }
+      : undefined;
+    const request: PlanningStudyRequest = {
       ...study.job.request,
+      ...(syncedPlanning ? { planning: syncedPlanning } : {}),
       selectedFaceIds: input.faceIds,
       minimumOpportunities: input.minimumOpportunities,
-      ...(input.objective ? { objective: input.objective } : {}),
-      ...(input.reachWeight !== undefined ? { reachWeight: input.reachWeight } : {}),
+      objective: nextObjective,
+      ...(nextReachWeight !== undefined ? { reachWeight: nextReachWeight } : {}),
       ...(input.budget ? { budget: input.budget } : {}),
       ...(input.digitalAllocations !== undefined
         ? { digitalAllocations: input.digitalAllocations }
         : {}),
+      target: nextTarget,
+      ...(nextSecondaryTarget ? { secondaryTarget: nextSecondaryTarget } : { secondaryTarget: undefined }),
+      ...(nextCoverageGoalPct !== undefined ? { coverageGoalPct: nextCoverageGoalPct } : {}),
     };
+    await this.ensureDemographicsHydrated(study, request, signal, persist);
     if (input.faces) {
       const refs = new Map(request.faces.map((face) => [face.faceId, face]));
       for (const face of input.faces) {
@@ -1083,6 +1310,7 @@ export class PlanningStudyService implements OnModuleDestroy {
     if (checkFaces && study.job.status === 'ready' && study.evidence && study.job.result) {
       const inventory = await this.inventory(study.actor, study.job.request);
       if (inventory.faceSignature !== study.faceSignature) {
+        await this.ensureDemographicsHydrated(study, study.job.request, signal, true);
         study.baseInputSignature ??= study.job.result.inputSignature;
         const routes = study.job.result.routes;
         study.faceSignature = inventory.faceSignature;
@@ -1450,7 +1678,9 @@ export class PlanningStudyService implements OnModuleDestroy {
         faces.push({
           siteId,
           faceId: face.id,
+          siteCode: site.code ?? null,
           siteName: site.name,
+          format: site.format ?? null,
           faceLabel: face.faceLabel,
           longitude,
           latitude,
@@ -1544,6 +1774,7 @@ export class PlanningStudyService implements OnModuleDestroy {
     zoneAxes: StudyZoneAxes,
     signal: AbortSignal,
     populationCells?: PopulationCells['cells'],
+    alwaysHydrate = true,
   ): Promise<StudyDemographics> {
     const imports = await this.db.transaction((manager) =>
       manager.query<StudyImport[]>(
@@ -1576,18 +1807,18 @@ export class PlanningStudyService implements OnModuleDestroy {
       sexSupported: supportedAgeBands.length === 17,
       cells: [],
     };
-    if (
-      ![request.target, request.secondaryTarget].some(
-        (target) =>
-          target &&
-          (target.ageBands?.length ||
-            target.sex ||
-            target.sec?.groups.length ||
-            target.household?.parentsOfSchoolChildren),
-      )
-    )
-      return result;
-    if (!populationCells) return result;
+    const targets = [request.target, ...(request.secondaryTarget ? [request.secondaryTarget] : [])];
+    const requestedDemographics = targets.some(
+      (t) =>
+        Boolean(t.ageBands?.length) ||
+        Boolean(t.sex) ||
+        Boolean(t.sec?.groups.length) ||
+        Boolean(t.household?.parentsOfSchoolChildren),
+    );
+    // Always hydrate the 25-zone × 34-strata WorldPop age-sex matrix once per study run
+    // (alwaysHydrate=true) so subsequent gender/age/SEC tweaks evaluate in <50ms without rerouting,
+    // while keeping untargeted preflight() fast without scanning all 34 GeoTIFFs unnecessarily.
+    if (!populationCells || (!alwaysHydrate && !requestedDemographics)) return result;
     // Parse the fixed native resident cells once. The temporary fragments retain
     // exact geodesic edge cuts and disappear with this read-only transaction.
     await this.db

@@ -1,10 +1,47 @@
+import type { FaceAsTier, FaceDaypartEligibility } from '@abonten/contracts/planning-study';
+
 export type TravelDirection = 'forward' | 'reverse';
 export type MetricPoint = readonly [east: number, north: number];
+
+export const AS_TIER_VERSION = 'as-tiers-v1';
+export const AS_TIER_MIN_PEERS = 12;
+
+export function classifyFaceAsTier(input: {
+  directionalDemand: number | null;
+  viewabilityFit: number | null;
+  directionalAssessmentCoverage: number | null;
+  daypartEligibility: FaceDaypartEligibility;
+  matchedPeerCount: number;
+}): FaceAsTier | null {
+  if (input.daypartEligibility !== 'eligible') return null;
+  if (input.directionalDemand === null || input.viewabilityFit === null) return null;
+  // Require complete directional assessment (100%) and sufficient corridor peers before granting a tier.
+  if (
+    input.directionalAssessmentCoverage === null ||
+    input.directionalAssessmentCoverage < 0.999999
+  ) {
+    return null;
+  }
+  if (input.matchedPeerCount < AS_TIER_MIN_PEERS) return null;
+  if (input.directionalDemand >= 75 && input.viewabilityFit >= 75) return 'prime';
+  if (input.directionalDemand >= 50 && input.viewabilityFit >= 55) return 'strong';
+  if (input.directionalDemand >= 30 || input.viewabilityFit >= 40) return 'selective';
+  return 'watch';
+}
+
+export const AS_TIER_RANK: Record<FaceAsTier, number> = {
+  prime: 4,
+  strong: 3,
+  selective: 2,
+  watch: 1,
+};
 
 export interface WeightedRoadPassage {
   direction: TravelDirection | null;
   weight: number;
   viewable: boolean | null;
+  /** Optional fractional viewable share in [0, 1] so unsplit passage weights preserve exact demand parity. */
+  viewableShare?: number | null;
 }
 
 interface ApproachSection {
@@ -84,17 +121,33 @@ export function scoreAbontenFace(
   let demandWeight = 0;
   let assessableWeight = 0;
   let unresolvedWeight = 0;
-  let viewableWeight = 0;
+  let directionalAssessableWeight = 0;
+  let directionalUnresolvedWeight = 0;
+  let directionalViewableWeight = 0;
   for (const passage of passages) {
-    if (passage.direction === direction) demandWeight += passage.weight;
-    if (passage.viewable === null) {
+    const isTargetDirection = passage.direction === direction;
+    if (isTargetDirection) demandWeight += passage.weight;
+    const share =
+      passage.viewableShare !== undefined
+        ? passage.viewableShare
+        : passage.viewable === null
+          ? null
+          : passage.viewable
+            ? 1
+            : 0;
+    if (share === null) {
       unresolvedWeight += passage.weight;
+      if (isTargetDirection) directionalUnresolvedWeight += passage.weight;
       continue;
     }
     assessableWeight += passage.weight;
-    if (passage.viewable) viewableWeight += passage.weight;
+    if (isTargetDirection) {
+      directionalAssessableWeight += passage.weight;
+      directionalViewableWeight += passage.weight * Math.max(0, Math.min(1, share));
+    }
   }
   const boardWeight = assessableWeight + unresolvedWeight;
+  const directionalBoardWeight = directionalAssessableWeight + directionalUnresolvedWeight;
   const matchedComparables = comparableApproachWeights.filter(
     (weight) => Number.isFinite(weight) && weight > 0,
   );
@@ -105,16 +158,27 @@ export function scoreAbontenFace(
     (sum, peer) => sum + (peer < demandWeight ? 1 : peer === demandWeight ? 0.5 : 0),
     0,
   );
+  const directionalAssessmentCoverage =
+    !unknownDirection && directionalBoardWeight > 0
+      ? directionalAssessableWeight / directionalBoardWeight
+      : null;
+  // Directional Viewability Fit keeps unresolved directional weight in the denominator so
+  // partial scores (>= 80% assessed) are strictly conservative and never inflated.
+  const viewabilityFit =
+    !unknownDirection &&
+    directionalBoardWeight > 0 &&
+    directionalAssessableWeight > 0 &&
+    directionalAssessableWeight / directionalBoardWeight >= 0.8
+      ? (100 * directionalViewableWeight) / directionalBoardWeight
+      : null;
   return {
     demandWeight,
     directionalDemand:
       !unknownDirection && demandWeight > 0 && matchedComparables.length
         ? (100 * rank) / matchedComparables.length
         : null,
-    viewabilityFit:
-      boardWeight > 0 && assessableWeight > 0 && assessableWeight / boardWeight >= 0.8
-        ? (100 * viewableWeight) / assessableWeight
-        : null,
+    viewabilityFit,
     assessableShare: boardWeight > 0 ? assessableWeight / boardWeight : null,
+    directionalAssessmentCoverage,
   };
 }

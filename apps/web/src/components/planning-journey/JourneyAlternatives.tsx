@@ -71,7 +71,11 @@ function comparisonChoices(draft: AgencyDraft) {
     parseAmount(draft.budget),
     draft.currency,
     draft.audiencePlan?.objective ?? 'reach',
+    draft.audiencePlan?.reachWeight ?? null,
     draft.audiencePlan?.minimumOpportunities ?? '4',
+    draft.planning?.strategy.coverageGoalPct ?? null,
+    draft.planning?.targetGroup.criteria ?? draft.modelControls?.target ?? {},
+    draft.planning?.secondaryTargetGroup?.criteria ?? null,
     (draft.modelControls?.digitalAllocations ?? []).filter((row) =>
       draft.faces.some((face) => face.faceId === row.faceId),
     ),
@@ -193,7 +197,14 @@ export function JourneyAlternatives({
                 Number.MAX_SAFE_INTEGER,
               ),
               objective: item.draft.audiencePlan?.objective ?? 'reach',
+              ...(item.draft.audiencePlan?.objective === 'reach_and_frequency' &&
+              item.draft.audiencePlan?.reachWeight !== undefined
+                ? { reachWeight: item.draft.audiencePlan.reachWeight }
+                : {}),
               budget: { amount, currency: item.draft.currency },
+              target: item.draft.planning?.targetGroup.criteria ?? item.draft.modelControls?.target ?? {},
+              secondaryTarget: item.draft.planning?.secondaryTargetGroup?.criteria ?? null,
+              coverageGoalPct: item.draft.planning?.strategy.coverageGoalPct ?? null,
               digitalAllocations: (item.draft.modelControls?.digitalAllocations ?? []).filter(
                 (allocation) => item.draft.faces.some((face) => face.faceId === allocation.faceId),
               ),

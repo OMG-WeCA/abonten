@@ -14,6 +14,7 @@ import {
 import { decodeRoutePath, displayRoute } from '@abonten/contracts/route-geometry.cjs';
 import type { FacePlanningProfile } from '@abonten/contracts/planning-profile';
 import type {
+  FaceDaypartEligibility,
   PlanningStudyAudienceScenario,
   PlanningStudyFace,
   PlanningStudyFacePeriod,
@@ -22,6 +23,9 @@ import type {
   PlanningStudySamplingCheck,
 } from '@abonten/contracts/planning-study';
 import {
+  AS_TIER_RANK,
+  AS_TIER_VERSION,
+  classifyFaceAsTier,
   estimateTimeInView,
   matchRoadApproach,
   scoreAbontenFace,
@@ -599,6 +603,75 @@ function periodHasBlockingRoutingGap(pairs: StudyPeriod['pairs'], count: number)
   return routedCount === 0 || routedCount / slice.length < 0.5;
 }
 
+/**
+ * Evaluates a face's deterministic daypart eligibility directly from saved face facts
+ * (obstruction, operating schedule, and local night illumination), independent of whether
+ * any routed pair crossed the approach in this period.
+ */
+function evaluateFaceDaypartEligibility(
+  face: PlanningStudyFace,
+  hour: number,
+): { eligibility: FaceDaypartEligibility; reason: string | null } {
+  const p = face.profile as unknown as FacePlanningProfile | null;
+  // Evaluate deterministic blocking conditions (blocked sightline, off-schedule, unlit at night)
+  // before falling back to 'unresolved' for incomplete geometry so known blockers are never masked.
+  if (p?.obstruction === 'blocked') {
+    return { eligibility: 'ineligible_obstructed', reason: 'The declared sightline is obstructed.' };
+  }
+  const display = p ? schedule(hour, p.displaySchedule) : null;
+  if (display === false) {
+    return {
+      eligibility: 'ineligible_schedule',
+      reason: 'The display is outside its operating schedule.',
+    };
+  }
+  if (hour < 6 || hour >= 18) {
+    const lit = p ? nightLighting(face, p, hour) : null;
+    if (lit === false) {
+      return {
+        eligibility: 'ineligible_unlit',
+        reason: 'Saved illumination facts make this face ineligible at this local night time.',
+      };
+    }
+  }
+  if (
+    !p?.sightline ||
+    p.facingDeg === undefined ||
+    p.viewingDistanceMetres === undefined ||
+    p.viewingAngleDeg === undefined ||
+    p.minimumViewSeconds === undefined ||
+    !p.obstruction ||
+    p.obstruction === 'unknown'
+  ) {
+    return {
+      eligibility: 'unresolved',
+      reason:
+        'Add the face facing, usable sightline, viewing cone, viewing distance, obstruction and minimum viewing time.',
+    };
+  }
+  if (display === null) {
+    return { eligibility: 'unresolved', reason: 'Add local display operating hours.' };
+  }
+  if (hour < 6 || hour >= 18) {
+    const lit = nightLighting(face, p, hour);
+    if (lit === null) {
+      return {
+        eligibility: 'unresolved',
+        reason:
+          'Night illumination is unknown. Record face lighting hours or parseable site illumination hours.',
+      };
+    }
+  }
+  if (p.obstruction === 'partial') {
+    return {
+      eligibility: 'unresolved',
+      reason:
+        'A partial obstruction needs a confirmed continuous clear sightline before viewability can be assessed.',
+    };
+  }
+  return { eligibility: 'eligible', reason: null };
+}
+
 export function scorePeriods(
   faces: PlanningStudyFace[],
   evidence: StudyEvidence,
@@ -608,12 +681,15 @@ export function scorePeriods(
   return faces.map((face) => {
     const periods = evidence.periods.map((period) => {
       const hour = request.dayparts.find((part) => part.id === period.id)!.localHour;
+      const eligibilityCheck = evaluateFaceDaypartEligibility(face, hour);
       const passages: {
         direction: TravelDirection | null;
         weight: number;
         viewable: boolean | null;
+        viewableShare?: number | null;
       }[] = [];
       const reasons = new Set<string>();
+      if (eligibilityCheck.reason) reasons.add(eligibilityCheck.reason);
       let time = 0;
       let distance = 0;
       let timedWeight = 0;
@@ -637,22 +713,14 @@ export function scorePeriods(
           const eligibleShare =
             result.eligibleShare ??
             (result.viewable === true ? 1 : result.viewable === false ? 0 : null);
-          if (eligibleShare === null)
-            passages.push({ direction: result.direction!, weight, viewable: null });
-          else {
-            if (eligibleShare > 0)
-              passages.push({
-                direction: result.direction!,
-                weight: weight * eligibleShare,
-                viewable: true,
-              });
-            if (eligibleShare < 1)
-              passages.push({
-                direction: result.direction!,
-                weight: weight * (1 - eligibleShare),
-                viewable: false,
-              });
-          }
+          // Keep each directional passage unsplit so demandWeight matches benchmarkWeights bit-for-bit,
+          // using viewableShare only for Directional Viewability Fit.
+          passages.push({
+            direction: result.direction!,
+            weight,
+            viewable: eligibleShare === null ? null : eligibleShare > 0,
+            viewableShare: eligibleShare,
+          });
           if (result.reason) reasons.add(result.reason);
           if (
             facingKnown &&
@@ -684,18 +752,35 @@ export function scorePeriods(
         reasons.add(
           'Some selected trip pairs have unresolved routes; passage coverage is incomplete.',
         );
+      const matchedPeerCount = peers.filter(
+        (weight) => Number.isFinite(weight) && weight > 0,
+      ).length;
+      const directionalDemand = blockingGap || !facingKnown ? null : score.directionalDemand;
+      const viewabilityFit = blockingGap || !facingKnown ? null : score.viewabilityFit;
+      const directionalAssessmentCoverage = facingKnown ? score.directionalAssessmentCoverage : null;
+      const asTier = classifyFaceAsTier({
+        directionalDemand,
+        viewabilityFit,
+        directionalAssessmentCoverage,
+        daypartEligibility: eligibilityCheck.eligibility,
+        matchedPeerCount,
+      });
       return {
         daypartId: period.id,
         direction: facingKnown ? direction : null,
         passingWeight,
-        directionalWeight: score.demandWeight,
+        directionalWeight: facingKnown ? score.demandWeight : 0,
         directionShare:
           facingKnown && !ambiguousDirection && passingWeight > 0
             ? score.demandWeight / passingWeight
             : null,
-        directionalDemand: blockingGap || !facingKnown ? null : score.directionalDemand,
-        viewabilityFit: blockingGap ? null : score.viewabilityFit,
+        directionalDemand,
+        viewabilityFit,
         assessmentCoverage: score.assessableShare,
+        directionalAssessmentCoverage,
+        daypartEligibility: eligibilityCheck.eligibility,
+        asTier,
+        asTierVersion: asTier ? AS_TIER_VERSION : null,
         timeInViewSeconds: timedWeight ? time / timedWeight : null,
         speedKph: speedWeight > 0 ? speed / speedWeight : null,
         visibleDistanceMetres: timedWeight ? distance / timedWeight : null,
@@ -703,7 +788,26 @@ export function scorePeriods(
         unavailableReasons: [...reasons],
       } satisfies PlanningStudyFacePeriod;
     });
-    return { ...face, periods };
+    let peakTier: PlanningStudyFace['peakTier'] = null;
+    for (const p of periods) {
+      if (!p.asTier || p.directionalDemand === null || p.viewabilityFit === null) continue;
+      if (
+        !peakTier ||
+        AS_TIER_RANK[p.asTier] > AS_TIER_RANK[peakTier.tier] ||
+        (AS_TIER_RANK[p.asTier] === AS_TIER_RANK[peakTier.tier] &&
+          p.directionalDemand + p.viewabilityFit >
+            peakTier.directionalDemand + peakTier.viewabilityFit)
+      ) {
+        peakTier = {
+          tier: p.asTier,
+          daypartId: p.daypartId,
+          directionalDemand: p.directionalDemand,
+          viewabilityFit: p.viewabilityFit,
+          version: AS_TIER_VERSION,
+        };
+      }
+    }
+    return { ...face, peakTier, periods };
   });
 }
 export function samplingDiagnostics(
@@ -1511,6 +1615,8 @@ function distribution(
     localReach1PlusPercent:
       model.localPopulation > 0 ? (100 * localReach1Plus) / model.localPopulation : null,
     localReachNPlus,
+    localReachNPlusPercent:
+      model.localPopulation > 0 ? (100 * localReachNPlus) / model.localPopulation : null,
     feederPopulation: model.feederPopulation,
     feederReach1Plus,
     feederReachNPlus,
@@ -1570,7 +1676,12 @@ export function selectPortfolioWithFrontier(
   threshold: number,
   objective: PlanningStudyRequest['objective'] = threshold === 1 ? 'reach' : 'frequency',
   reachWeight?: number,
-): { chosen: number[]; frontier: PortfolioFrontierPoint[] } {
+  seedIndices?: readonly number[],
+): {
+  chosen: number[];
+  frontier: PortfolioFrontierPoint[];
+  fullFrontier: PortfolioFrontierPoint[];
+} {
   type State = {
     indices: number[];
     cost: number;
@@ -1615,6 +1726,42 @@ export function selectPortfolioWithFrontier(
       bestByCost.set(state.cost, state);
     }
   };
+
+  // Seed incumbent with the planner's feasible selection (if provided) so the bounded beam
+  // never recommends a mix that scores strictly worse than a known feasible plan.
+  if (seedIndices && seedIndices.length > 0) {
+    const costByIdx = new Map(candidates.map((c) => [c.index, c.cost]));
+    const uniqueSeed = [...new Set(seedIndices)].sort((a, b) => a - b);
+    if (uniqueSeed.every((idx) => costByIdx.has(idx))) {
+      const seedCost = uniqueSeed.reduce((s, idx) => s + costByIdx.get(idx)!, 0);
+      if (seedCost <= budget) {
+        const totals = new Uint32Array(active.length);
+        let reach1Plus = 0;
+        let reachNPlus = 0;
+        let progress = 0;
+        for (let person = 0; person < active.length; person++) {
+          let count = 0;
+          for (const idx of uniqueSeed) count += active[person].counts[idx];
+          totals[person] = count;
+          if (count >= 1) reach1Plus += active[person].weight;
+          if (count >= threshold) reachNPlus += active[person].weight;
+          progress += (active[person].weight * Math.min(count, threshold)) / threshold;
+        }
+        const value = scoreObjective(objective, alpha, threshold, reach1Plus, reachNPlus);
+        const surrogate = scoreSurrogate(objective, alpha, threshold, reach1Plus, progress);
+        recordFeasible({
+          indices: uniqueSeed,
+          cost: seedCost,
+          totals,
+          reach1Plus,
+          reachNPlus,
+          progress,
+          value,
+          surrogate,
+        });
+      }
+    }
+  }
 
   const compareValue = (a: State, b: State) =>
     b.value - a.value ||
@@ -1690,22 +1837,14 @@ export function selectPortfolioWithFrontier(
     beam = [...picked.values()];
   }
 
-  // Extract monotone Pareto-undominated frontier across budgets (incumbents ensure higher budget never scores worse).
+  // Extract strictly monotone Pareto-undominated frontier across budgets (higher budget must strictly improve objectiveScore).
   const sortedByCost = [...bestByCost.values()].sort((a, b) => a.cost - b.cost);
   const frontier: PortfolioFrontierPoint[] = [];
   let maxVal = -1;
-  let maxR1 = -1;
-  let maxRN = -1;
   for (const s of sortedByCost) {
-    const improves =
-      s.cost === 0 ||
-      (s.value > 0 &&
-        (s.value > maxVal + 1e-6 ||
-          (objective === 'reach_and_frequency' && (s.reach1Plus > maxR1 + 1e-6 || s.reachNPlus > maxRN + 1e-6))));
+    const improves = s.cost === 0 || (s.value > 0 && s.value > maxVal + 1e-6);
     if (!improves) continue;
     maxVal = Math.max(maxVal, s.value);
-    maxR1 = Math.max(maxR1, s.reach1Plus);
-    maxRN = Math.max(maxRN, s.reachNPlus);
     frontier.push({
       cost: s.cost,
       indices: s.indices,
@@ -1727,6 +1866,7 @@ export function selectPortfolioWithFrontier(
   return {
     chosen: winner.value > 0 ? winner.indices : [],
     frontier: boundedFrontier,
+    fullFrontier: frontier,
   };
 }
 
@@ -1761,7 +1901,12 @@ export function composeStudy(
   );
   const nonBlockingFaceWarnings: string[] = [];
   const unresolvedFaces = scored.filter((face) =>
-    face.periods.some((period) => period.passingWeight > 0 && period.viewabilityFit === null),
+    face.periods.some(
+      (period) =>
+        period.viewabilityFit === null &&
+        (period.directionalWeight > 0 ||
+          (period.passingWeight > 0 && period.directionShare === null)),
+    ),
   );
   // In a large corridor study (>= 5 faces), a small minority (< 20%) of unselected faces with
   // an ambiguous interchange crossing should be warned and excluded from ACS rather than
@@ -1926,7 +2071,12 @@ export function composeStudy(
         const routingMissing = periodEvidence
           ? periodHasBlockingRoutingGap(periodEvidence.pairs, used)
           : true;
-        return routingMissing || (period.viewabilityFit === null && period.passingWeight > 0);
+        return (
+          routingMissing ||
+          (period.viewabilityFit === null &&
+            (period.directionalWeight > 0 ||
+              (period.passingWeight > 0 && period.directionShare === null)))
+        );
       });
     if (!face.commerciallyEligible || face.flightCost === null || missing) {
       composite.excluded.push({
@@ -1940,14 +2090,21 @@ export function composeStudy(
     return [{ face, index }];
   });
   if (base) {
-    const threshold = request.objective === 'reach' ? 1 : request.minimumOpportunities;
-    const { chosen, frontier } = selectPortfolioWithFrontier(
+    const eligibleIndexSet = new Set(eligible.map((row) => row.index));
+    const selectedIndices = scored.flatMap((face, index) => (face.selected ? [index] : []));
+    const currentSelectionFeasible =
+      selectedIndices.length > 0 &&
+      selectedIndices.every((idx) => eligibleIndexSet.has(idx) && scored[idx].flightCost !== null) &&
+      selectedIndices.reduce((sum, idx) => sum + (scored[idx].flightCost ?? 0), 0) <=
+        request.budget.amount;
+    const { chosen, frontier, fullFrontier } = selectPortfolioWithFrontier(
       base.people,
       eligible.map((row) => ({ index: row.index, cost: row.face.flightCost! })),
       request.budget.amount,
-      threshold,
+      request.minimumOpportunities,
       request.objective,
       request.reachWeight,
+      currentSelectionFeasible ? selectedIndices : undefined,
     );
     composite.frontier = frontier.map((pt) => ({
       cost: pt.cost,
@@ -1967,7 +2124,7 @@ export function composeStudy(
       const baseScore = scoreObjective(
         request.objective,
         alpha,
-        threshold,
+        request.minimumOpportunities,
         baseStats.reach1Plus,
         baseStats.reachNPlus,
       );
@@ -1977,7 +2134,7 @@ export function composeStudy(
         const sc = scoreObjective(
           request.objective,
           alpha,
-          threshold,
+          request.minimumOpportunities,
           stats.reach1Plus,
           stats.reachNPlus,
         );
@@ -2004,7 +2161,7 @@ export function composeStudy(
       const stats = distribution(base, prefix, request.minimumOpportunities);
       const r1 = stats.reach1Plus;
       const rN = stats.reachNPlus;
-      const score = scoreObjective(request.objective, alpha, threshold, r1, rN);
+      const score = scoreObjective(request.objective, alpha, request.minimumOpportunities, r1, rN);
       const dR1 = r1 - prevR1;
       const dRN = rN - prevRN;
       const dScore = score - prevScore;
@@ -2021,6 +2178,7 @@ export function composeStudy(
               ? `Moves ${Math.round(dRN).toLocaleString('en')} modeled people to ${request.minimumOpportunities}+ OTS after overlap.`
               : `Contributes repeat opportunities to the recommended mix; the combined faces move ${Math.round(distribution(base, ordered, request.minimumOpportunities).reachNPlus).toLocaleString('en')} modeled people to ${request.minimumOpportunities}+ OTS.`
             : `Adds ${Math.round(dR1).toLocaleString('en')} 1+ people and moves ${Math.round(dRN).toLocaleString('en')} people to ${request.minimumOpportunities}+ OTS after overlap.`;
+      const rowTargetPeople = request.objective === 'frequency' ? dRN : dR1;
       composite.rows.push({
         faceId: face.faceId,
         order: prefix.length,
@@ -2032,6 +2190,8 @@ export function composeStudy(
         incrementalReachNPlus: dRN,
         totalReachNPlus: rN,
         objectiveScore: score,
+        costPerThousandTarget:
+          rowTargetPeople > 0 ? Math.round(((face.flightCost! * 1000) / rowTargetPeople) * 100) / 100 : null,
         reason,
       });
     }
@@ -2041,6 +2201,132 @@ export function composeStudy(
     composite.totalReach1Plus = prevR1;
     composite.totalReachNPlus = prevRN;
     composite.remainingBudget = request.budget.amount - composite.totalCost;
+
+    // Local corridor coverage, feeder commuters, cost/1k target, Corridor Inventory Ceiling,
+    // Frontier Sweet-Spot Knee, Opportunity Cost, and optional Coverage Goal diagnostics.
+    const winnerStats = distribution(base, ordered, request.minimumOpportunities);
+    const objectiveTargetPeople =
+      request.objective === 'frequency' ? winnerStats.reachNPlus : winnerStats.reach1Plus;
+    composite.localPopulation = base.localPopulation;
+    composite.localReach1Plus = winnerStats.localReach1Plus ?? 0;
+    composite.localReachNPlus = winnerStats.localReachNPlus ?? 0;
+    composite.localCoverage1PlusPct = winnerStats.localReach1PlusPercent ?? null;
+    composite.localCoverageNPlusPct = winnerStats.localReachNPlusPercent ?? null;
+    composite.feederReach1Plus = winnerStats.feederReach1Plus ?? 0;
+    composite.feederReachNPlus = winnerStats.feederReachNPlus ?? 0;
+    composite.costPerThousandTarget =
+      objectiveTargetPeople > 0
+        ? Math.round(((composite.totalCost * 1000) / objectiveTargetPeople) * 100) / 100
+        : null;
+
+    const allEligibleIndices = eligible.map((row) => row.index);
+    const ceilingStats = distribution(base, allEligibleIndices, request.minimumOpportunities);
+    composite.corridorCeiling = {
+      eligibleFaceCount: eligible.length,
+      totalCost: eligible.reduce((sum, row) => sum + (row.face.flightCost ?? 0), 0),
+      reach1Plus: ceilingStats.reach1Plus,
+      reachNPlus: ceilingStats.reachNPlus,
+      localReach1PlusPct: ceilingStats.localReach1PlusPercent ?? null,
+      localReachNPlusPct: ceilingStats.localReachNPlusPercent ?? null,
+    };
+
+    // Compute Frontier Sweet-Spot Knee from the full pre-compression Pareto frontier so
+    // downsampling to 24 points never drops the cheapest qualifying mix, and do not require
+    // strictly fewer faces (1 cheaper face or 2 cheaper static boards can beat 1 expensive LED).
+    const winnerObjScore = composite.objectiveScore ?? 0;
+    const kneeCandidate =
+      composite.totalCost > 0 && winnerObjScore > 0
+        ? fullFrontier.find(
+            (pt) =>
+              pt.indices.length > 0 &&
+              pt.cost <= composite.totalCost * 0.75 &&
+              pt.objectiveScore >= winnerObjScore * 0.85,
+          )
+        : undefined;
+    composite.frontierKnee = kneeCandidate
+      ? {
+          cost: kneeCandidate.cost,
+          faceIds: kneeCandidate.indices.map((idx) => scored[idx].faceId),
+          faceCount: kneeCandidate.indices.length,
+          reach1Plus: kneeCandidate.reach1Plus,
+          reachNPlus: kneeCandidate.reachNPlus,
+          objectiveScore: kneeCandidate.objectiveScore,
+          spendSavedPct: Math.round((1 - kneeCandidate.cost / composite.totalCost) * 100),
+          objectiveCapturePct: Math.round(
+            (kneeCandidate.objectiveScore / winnerObjScore) * 100,
+          ),
+        }
+      : null;
+
+    // Opportunity Cost compares apples-to-apples ONLY when the planner's current selection
+    // satisfies the same eligibility, pricing, and budget constraints as the ACS search.
+    const selectedStats = currentSelectionFeasible
+      ? distribution(base, selectedIndices, request.minimumOpportunities)
+      : null;
+    const currentSelectedCost = currentSelectionFeasible
+      ? selectedIndices.reduce((sum, idx) => sum + scored[idx].flightCost!, 0)
+      : 0;
+    const currentSelectedObjScore = selectedStats
+      ? scoreObjective(
+          request.objective,
+          alpha,
+          request.minimumOpportunities,
+          selectedStats.reach1Plus,
+          selectedStats.reachNPlus,
+        )
+      : 0;
+    const currentLocalPct = selectedStats
+      ? request.objective === 'frequency'
+        ? (selectedStats.localReachNPlusPercent ?? null)
+        : (selectedStats.localReach1PlusPercent ?? null)
+      : null;
+    const winnerLocalPct =
+      request.objective === 'frequency'
+        ? (winnerStats.localReachNPlusPercent ?? null)
+        : (winnerStats.localReach1PlusPercent ?? null);
+    composite.opportunityCost = currentSelectionFeasible
+      ? {
+          currentSelectedCost,
+          currentSelectedObjectivePeople: currentSelectedObjScore,
+          deltaObjectivePeople: winnerObjScore - currentSelectedObjScore,
+          deltaLocalCoveragePp:
+            winnerLocalPct !== null && currentLocalPct !== null
+              ? Math.round((winnerLocalPct - currentLocalPct) * 10) / 10
+              : null,
+          bestFeasibleCost: composite.totalCost,
+        }
+      : null;
+
+    // Evaluate composite.coverageGoal consistently against winnerStats (the ACS recommended mix)
+    // using unrounded values for threshold checks and rounding only for display fields.
+    if (
+      typeof request.coverageGoalPct === 'number' &&
+      Number.isFinite(request.coverageGoalPct) &&
+      request.coverageGoalPct > 0
+    ) {
+      const achievedLocalPct =
+        request.objective === 'frequency'
+          ? (winnerStats.localReachNPlusPercent ?? null)
+          : (winnerStats.localReach1PlusPercent ?? null);
+      const ceilingLocalPct =
+        request.objective === 'frequency'
+          ? (ceilingStats.localReachNPlusPercent ?? null)
+          : (ceilingStats.localReach1PlusPercent ?? null);
+      composite.coverageGoal = {
+        goalPct: request.coverageGoalPct,
+        achievedLocalPct:
+          achievedLocalPct !== null ? Math.round(achievedLocalPct * 10) / 10 : null,
+        gapPp:
+          achievedLocalPct !== null
+            ? Math.round((achievedLocalPct - request.coverageGoalPct) * 10) / 10
+            : null,
+        exceedsCorridorCeiling:
+          ceilingLocalPct !== null && request.coverageGoalPct > ceilingLocalPct,
+      };
+    } else {
+      composite.coverageGoal = null;
+    }
+
     composite.status = composite.excluded.length ? 'partial' : 'ready';
     if (
       request.objective === 'reach_and_frequency' &&
@@ -2107,6 +2393,7 @@ export function composeStudy(
     timeZone: request.timeZone,
     objective: request.objective,
     minimumOpportunities: request.minimumOpportunities,
+    ...(request.coverageGoalPct != null ? { coverageGoalPct: request.coverageGoalPct } : {}),
     target: request.target,
     ...(request.planning ? { planning: request.planning } : {}),
     targeting,

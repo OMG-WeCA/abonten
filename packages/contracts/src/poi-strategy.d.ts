@@ -214,6 +214,7 @@ export interface MapLayerVisibility {
   customPlaces: boolean;
   boardFormat?: 'all' | 'digital_led' | 'static' | '3d';
   relevantOnly?: boolean;
+  focusSiteIds?: string[] | null;
 }
 
 export interface MapPinnedPlace {
@@ -244,6 +245,14 @@ export interface LiveScreenState {
   };
   layers: MapLayerVisibility;
   inspectedSite?: { id: string; code?: string; name: string; format?: string } | null;
+  targetSummary?: {
+    description?: string;
+    sex?: 'male' | 'female' | null;
+    ageBands?: string[];
+    secGroups?: string[];
+    coverageGoalPct?: number | null;
+    secondaryDescription?: string | null;
+  } | null;
   pinnedPlacesCount: number;
   pinnedPlaceNames: string[];
   poiSummary?: {
@@ -262,6 +271,11 @@ export interface LiveScreenState {
     recommendedTotalCost?: number;
     recommendedReach1Plus?: number;
     recommendedReachNPlus?: number;
+    localCoverage1PlusPct?: number | null;
+    localCoverageNPlusPct?: number | null;
+    corridorCeiling1PlusPct?: number | null;
+    frontierKneeFaces?: number | null;
+    frontierKneeSpendSavedPct?: number | null;
     targetPopulation?: number | null;
     error?: string | null;
   };
@@ -294,12 +308,33 @@ export type RealtimeUiAction =
   | { type: 'open_tab'; tab: 'inventory' | 'strategy' | 'models' | 'plan' }
   | { type: 'apply_acs_recommendation'; faces: { siteId: string; faceId: string }[] }
   | {
+      type: 'update_plan_faces';
+      mode: 'add' | 'remove' | 'replace';
+      faces: { siteId: string; faceId: string }[];
+    }
+  | {
       type: 'update_plan_brief';
       budget?: string;
       currency?: string;
       startDate?: string;
       endDate?: string;
       objective?: 'reach' | 'frequency' | 'reach_and_frequency';
+      reachWeight?: number;
+      minimumOpportunities?: number;
+      coverageGoalPct?: number | null;
+      target?: {
+        description?: string;
+        sex?: 'male' | 'female' | null;
+        ageBands?: string[];
+        secGroups?: ('A' | 'B' | 'C1' | 'C2' | 'D' | 'E')[];
+        adult18Requested?: boolean;
+      };
+      secondaryTarget?: {
+        description?: string;
+        sex?: 'male' | 'female' | null;
+        ageBands?: string[];
+        secGroups?: ('A' | 'B' | 'C1' | 'C2' | 'D' | 'E')[];
+      } | null;
     }
   | {
       type: 'pin_places';
@@ -335,8 +370,12 @@ export interface RealtimeToolCallRequest {
     radiusKm?: number;
     candidates?: { siteId: string; faceId: string }[];
     objective?: 'reach' | 'frequency' | 'reach_and_frequency';
+    reachWeight?: number;
     minimumOpportunities?: number;
+    coverageGoalPct?: number | null;
     target?: Record<string, unknown>;
+    secondaryTarget?: Record<string, unknown> | null;
+    dayparts?: unknown[];
     screenState?: LiveScreenState;
   };
 }

@@ -445,19 +445,65 @@ export function PlanCart({
                   </div>
                 )}
 
-                {studyFace && studyFace.periods[0]?.directionalDemand != null && (
-                  <div className="plan-face-scores">
-                    <span>
-                      {t('Demand', 'Demande')} {Math.round(studyFace.periods[0].directionalDemand)}/100
-                    </span>
-                    <span>
-                      {t('Fit', 'Visibilité')}{' '}
-                      {studyFace.periods[0].viewabilityFit != null
-                        ? `${Math.round(studyFace.periods[0].viewabilityFit)}%`
-                        : '—'}
-                    </span>
-                  </div>
-                )}
+                {studyFace && (() => {
+                  const peak = studyFace.peakTier;
+                  const peakPeriod = peak
+                    ? studyFace.periods.find((p) => p.daypartId === peak.daypartId)
+                    : studyFace.periods.find((p) => p.directionalDemand != null) ?? studyFace.periods[0];
+                  if (!peakPeriod || peakPeriod.directionalDemand == null) return null;
+                  const tierLabel = peak?.tier
+                    ? ({
+                        prime: t('Prime', 'Prime'),
+                        strong: t('Strong', 'Fort'),
+                        selective: t('Selective', 'Sélectif'),
+                        watch: t('Watch', 'À surveiller'),
+                      }[peak.tier] ?? peak.tier)
+                    : null;
+                  const dpShort = peak?.daypartId
+                    ? (locale === 'fr'
+                        ? peak.daypartId
+                            .replace('weekday_', 'Sem. ')
+                            .replace('weekend_', 'WE ')
+                            .replace('morning', 'Mat.')
+                            .replace('afternoon', 'AM')
+                            .replace('evening', 'Soir')
+                            .replace('night', 'Nuit')
+                        : peak.daypartId
+                            .replace('weekday_', 'Wk ')
+                            .replace('weekend_', 'Wknd ')
+                            .replace('morning', 'AM')
+                            .replace('afternoon', 'PM')
+                            .replace('evening', 'Eve')
+                            .replace('night', 'Night'))
+                    : null;
+                  return (
+                    <div className="plan-face-scores">
+                      {tierLabel && (
+                        <span
+                          className={`buyer-badge ${
+                            peak?.tier === 'prime'
+                              ? 'is-gold'
+                              : peak?.tier === 'strong'
+                                ? 'is-ready'
+                                : 'is-muted'
+                          }`}
+                        >
+                          {tierLabel}
+                          {dpShort ? ` · ${dpShort}` : ''}
+                        </span>
+                      )}
+                      <span>
+                        {t('Demand', 'Demande')} {Math.round(peakPeriod.directionalDemand)}/100
+                      </span>
+                      <span>
+                        {t('Fit', 'Visibilité')}{' '}
+                        {peakPeriod.viewabilityFit != null
+                          ? `${Math.round(peakPeriod.viewabilityFit)}%`
+                          : '—'}
+                      </span>
+                    </div>
+                  );
+                })()}
               </li>
             );
           })}

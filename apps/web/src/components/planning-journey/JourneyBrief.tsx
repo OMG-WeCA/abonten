@@ -226,6 +226,7 @@ export function JourneyBrief({
       : planning.brief.summary;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [goalDraft, setGoalDraft] = useState<string | null>(null);
   const [review, setReview] = useState<(PlanningBriefFieldsResult & { signature: string }) | null>(
     null,
   );
@@ -404,6 +405,22 @@ export function JourneyBrief({
               >
                 {!selectedAges.length && <Check size={13} />}
                 {t('All ages', 'Tous âges')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={
+                  selectedAges.length === 13 &&
+                  selectedAges.includes('20_24') &&
+                  selectedAges.includes('80_plus') &&
+                  !selectedAges.includes('15_19')
+                }
+                onClick={() =>
+                  set({
+                    ageBands: AGE_BANDS.filter((v) => !['0_4', '5_9', '10_14', '15_19'].includes(v)),
+                  })
+                }
+              >
+                {t('18+ (20+ modeled)', '18+ (modélisé 20+)')}
               </button>
               {AGE_BANDS.map((band) => (
                 <button
@@ -759,6 +776,44 @@ export function JourneyBrief({
           aria-invalid={!/^[1-9]\d*$/.test(minimumOpportunities)}
           onChange={(e) => onMinimumOpportunities(e.target.value)}
         />
+      </label>
+      <label className="journey-field">
+        <span>{t('Local coverage goal % (optional)', 'Objectif de couverture locale % (optionnel)')}</span>
+        {(() => {
+          const displayedGoal =
+            goalDraft !== null
+              ? goalDraft
+              : planning.strategy.coverageGoalPct != null
+                ? String(planning.strategy.coverageGoalPct)
+                : '';
+          const trimmed = displayedGoal.trim();
+          const parsedGoal = trimmed ? Number(trimmed) : null;
+          const invalidGoal =
+            trimmed !== '' &&
+            (parsedGoal === null || !Number.isFinite(parsedGoal) || parsedGoal < 0.5 || parsedGoal > 100);
+          return (
+            <input
+              inputMode="decimal"
+              placeholder={t('e.g. 20', 'ex. 20')}
+              value={displayedGoal}
+              aria-invalid={invalidGoal}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setGoalDraft(raw);
+                const clean = raw.trim();
+                if (!clean) {
+                  update({ strategy: { ...planning.strategy, coverageGoalPct: null } });
+                  return;
+                }
+                const numVal = Number(clean);
+                if (Number.isFinite(numVal) && numVal >= 0.5 && numVal <= 100) {
+                  update({ strategy: { ...planning.strategy, coverageGoalPct: numVal } });
+                }
+              }}
+              onBlur={() => setGoalDraft(null)}
+            />
+          );
+        })()}
       </label>
       <label className="journey-field">
         <span>{t('Study corridor radius', 'Rayon du corridor')}</span>

@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import type { PlanningModelControls } from '@abonten/contracts/planning-draft';
 import type {
+  FaceAsTier,
+  FaceDaypartEligibility,
   PlanningLocationRef,
   PlanningObjective,
   PlanningStudyResult,
@@ -51,6 +53,25 @@ const fmtNum = (value: number, locale: Locale, digits = 0) =>
 
 const fmtPct = (value: number | null | undefined, locale: Locale, ratio = false) =>
   value == null ? '—' : `${fmtNum(value * (ratio ? 100 : 1), locale, 1)}%`;
+
+function formatAsTier(tier: FaceAsTier | null | undefined, locale: Locale): { label: string; tone: string } | null {
+  if (!tier) return null;
+  if (tier === 'prime') return { label: locale === 'fr' ? 'Prime' : 'Prime', tone: 'is-gold' };
+  if (tier === 'strong') return { label: locale === 'fr' ? 'Fort' : 'Strong', tone: 'is-ready' };
+  if (tier === 'selective') return { label: locale === 'fr' ? 'Sélectif' : 'Selective', tone: 'is-muted' };
+  return { label: locale === 'fr' ? 'À surveiller' : 'Watch', tone: 'is-warn' };
+}
+
+function formatEligibilityLabel(
+  eligibility: FaceDaypartEligibility | undefined,
+  locale: Locale,
+): string | null {
+  if (!eligibility || eligibility === 'eligible') return null;
+  if (eligibility === 'ineligible_unlit') return locale === 'fr' ? 'Nuit non éclairé' : 'Night unlit';
+  if (eligibility === 'ineligible_schedule') return locale === 'fr' ? 'Hors horaire' : 'Off-schedule';
+  if (eligibility === 'ineligible_obstructed') return locale === 'fr' ? 'Obstrué' : 'Obstructed';
+  return locale === 'fr' ? 'Non résolu' : 'Unresolved';
+}
 
 const countAt = (bins: { opportunities: number; people: number }[], n: number) =>
   bins.reduce((sum, bin) => sum + (bin.opportunities >= n ? bin.people : 0), 0);
@@ -181,24 +202,58 @@ export function JourneyFaceEvidence({
   const t = (en: string, fr: string) => (locale === 'fr' ? fr : en);
   const face = result?.faces.find((item) => item.faceId === faceId);
   const period = face?.periods.find((item) => item.daypartId === daypart);
+  const tierBadge = formatAsTier(period?.asTier, locale);
+  const peakBadge = formatAsTier(face?.peakTier?.tier, locale);
+  const eligLabel = formatEligibilityLabel(period?.daypartEligibility, locale);
   return (
     <section className="space-y-1.5 text-xs">
-      <strong className="block">{t('Abonten Score', 'Abonten Score')}</strong>
+      <div className="flex items-center justify-between gap-2">
+        <strong>{t('Abonten Score', 'Abonten Score')}</strong>
+        {tierBadge ? (
+          <span className={`buyer-badge ${tierBadge.tone}`}>{tierBadge.label}</span>
+        ) : eligLabel ? (
+          <span className="buyer-badge is-warn">{eligLabel}</span>
+        ) : null}
+      </div>
       {period ? (
-        <dl className="grid grid-cols-2 gap-2">
-          <div>
-            <dt className="text-muted">{t('Directional Demand', 'Demande')}</dt>
-            <dd className="text-base font-bold">
-              {period.directionalDemand == null
-                ? '—'
-                : `${fmtNum(period.directionalDemand, locale, 0)} / 100`}
-            </dd>
+        <>
+          <dl className="grid grid-cols-2 gap-2">
+            <div>
+              <dt className="text-muted">{t('Directional Demand', 'Demande')}</dt>
+              <dd className="text-base font-bold">
+                {period.directionalDemand == null
+                  ? '—'
+                  : `${fmtNum(period.directionalDemand, locale, 0)} / 100`}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">{t('Directional Fit', 'Visibilité dir.')}</dt>
+              <dd className="text-base font-bold">
+                {eligLabel ? eligLabel : fmtPct(period.viewabilityFit, locale)}
+              </dd>
+            </div>
+          </dl>
+          <div className="flex flex-wrap gap-1.5 text-[11px] text-muted">
+            {period.directionShare != null && (
+              <span>
+                {t('Approach share', 'Part sens')}: {Math.round(period.directionShare * 100)}%
+              </span>
+            )}
+            {period.directionalAssessmentCoverage != null &&
+              period.directionalAssessmentCoverage < 0.999 && (
+                <span>
+                  · {Math.round(period.directionalAssessmentCoverage * 100)}%{' '}
+                  {t('assessed (conservative)', 'évalué (conservateur)')}
+                </span>
+              )}
+            {peakBadge && face?.peakTier && face.peakTier.daypartId !== daypart && (
+              <span>
+                · {t('Peak', 'Pic')}: {peakBadge.label} (
+                {face.peakTier.daypartId.replaceAll('_', ' ')})
+              </span>
+            )}
           </div>
-          <div>
-            <dt className="text-muted">{t('Viewability Fit', 'Visibilité')}</dt>
-            <dd className="text-base font-bold">{fmtPct(period.viewabilityFit, locale)}</dd>
-          </div>
-        </dl>
+        </>
       ) : (
         <p className="text-muted">{t('Run models to score this face.', 'Lancez les modèles.')}</p>
       )}
@@ -865,27 +920,165 @@ export function JourneyModel({
 
             {data.composite.rows.length > 0 ? (
               <>
-                <button
-                  type="button"
-                  className="journey-button journey-wide"
-                  disabled={study.evaluating}
-                  onClick={() => {
-                    setUndoFaces(selectedFaceIds);
-                    onApplyRecommendation(data.composite.selectedFaceIds);
-                  }}
-                >
-                  <Check size={14} aria-hidden="true" />
-                  {t(
-                    `Apply recommended mix (${data.composite.rows.length} faces · ${formatMoney(data.composite.totalCost, data.composite.currency, locale)})`,
-                    `Appliquer le mix recommandé (${data.composite.rows.length} faces)`,
+                <div className="mb-2.5 grid grid-cols-2 gap-1.5 rounded-lg border border-border bg-surface/60 p-2 text-[11px]">
+                  <div>
+                    <span className="block text-muted">
+                      {t('Local Corridor Coverage', 'Couverture corridor local')}
+                    </span>
+                    <strong className="text-foreground">
+                      {data.composite.localCoverage1PlusPct != null
+                        ? `${fmtNum(data.composite.localCoverage1PlusPct, locale, 1)}% 1+`
+                        : '—'}
+                      {data.composite.localCoverageNPlusPct != null
+                        ? ` · ${fmtNum(data.composite.localCoverageNPlusPct, locale, 1)}% ${data.minimumOpportunities}+`
+                        : ''}
+                    </strong>
+                    {data.composite.feederReach1Plus != null && data.composite.feederReach1Plus > 0 && (
+                      <span className="block text-[10px] text-muted">
+                        +{fmtNum(data.composite.feederReach1Plus, locale)}{' '}
+                        {t('feeder commuters', 'navetteurs')}
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="block text-muted">
+                      {t('Corridor Ceiling', 'Plafond corridor')}
+                    </span>
+                    <strong className="text-foreground">
+                      {data.composite.corridorCeiling
+                        ? `${fmtNum(data.composite.corridorCeiling.localReach1PlusPct ?? 0, locale, 1)}% 1+ · ${fmtNum(data.composite.corridorCeiling.localReachNPlusPct ?? 0, locale, 1)}% ${data.minimumOpportunities}+`
+                        : '—'}
+                    </strong>
+                    <span className="block text-[10px] text-muted">
+                      {data.composite.corridorCeiling
+                        ? `${data.composite.corridorCeiling.eligibleFaceCount} ${t('eligible faces', 'faces admissibles')}`
+                        : ''}
+                      {data.composite.costPerThousandTarget != null
+                        ? ` · ${formatMoney(data.composite.costPerThousandTarget, data.composite.currency, locale)}/1k`
+                        : ''}
+                    </span>
+                  </div>
+                  {data.composite.coverageGoal && (
+                    <div className="col-span-2 flex flex-wrap items-center justify-between gap-1 border-t border-border/60 pt-1.5">
+                      <span className="text-muted">
+                        {t('Coverage goal', 'Objectif couverture')}:{' '}
+                        <strong className="text-foreground">
+                          {fmtNum(data.composite.coverageGoal.goalPct, locale, 1)}%
+                        </strong>
+                      </span>
+                      {data.composite.coverageGoal.exceedsCorridorCeiling ? (() => {
+                        const isFreq = data.composite.objective === 'frequency';
+                        const ceilingPct = isFreq
+                          ? (data.composite.corridorCeiling?.localReachNPlusPct ?? 0)
+                          : (data.composite.corridorCeiling?.localReach1PlusPct ?? 0);
+                        const metricTag = isFreq ? `${data.minimumOpportunities}+` : '1+';
+                        return (
+                          <span className="font-semibold text-warning">
+                            {t(
+                              `Exceeds corridor ceiling (${fmtNum(ceilingPct, locale, 1)}% ${metricTag} max)`,
+                              `Dépasse le plafond (${fmtNum(ceilingPct, locale, 1)} % ${metricTag} max)`,
+                            )}
+                          </span>
+                        );
+                      })() : data.composite.coverageGoal.gapPp != null &&
+                        data.composite.coverageGoal.gapPp >= 0 ? (
+                        <span className="font-semibold text-success">
+                          {t('Goal met', 'Objectif atteint')} (+
+                          {fmtNum(Math.abs(data.composite.coverageGoal.gapPp), locale, 1)} pp)
+                        </span>
+                      ) : data.composite.coverageGoal.gapPp != null ? (
+                        <span className="font-semibold text-warning">
+                          {t('Gap', 'Écart')}: -{fmtNum(Math.abs(data.composite.coverageGoal.gapPp), locale, 1)} pp
+                        </span>
+                      ) : null}
+                    </div>
                   )}
-                </button>
+                  {data.composite.opportunityCost && selectedFaceIds.length > 0 && (
+                    <div className="col-span-2 flex flex-wrap items-center justify-between gap-1 border-t border-border/60 pt-1.5 text-[10px]">
+                      <span className="text-muted">
+                        {t('Current plan vs best mix', 'Plan actuel vs meilleur mix')}:
+                      </span>
+                      <strong
+                        className={
+                          data.composite.opportunityCost.deltaObjectivePeople <= 0
+                            ? 'text-success'
+                            : 'text-warning'
+                        }
+                      >
+                        {data.composite.opportunityCost.deltaObjectivePeople <= 0
+                          ? t('Matches best feasible mix', 'Égal au meilleur mix')
+                          : `+${fmtNum(data.composite.opportunityCost.deltaObjectivePeople, locale)} ${t('more objective reach available', 'de portée supplémentaire possible')}`}
+                        {data.composite.opportunityCost.deltaLocalCoveragePp != null &&
+                        data.composite.opportunityCost.deltaLocalCoveragePp > 0.1
+                          ? ` (+${fmtNum(data.composite.opportunityCost.deltaLocalCoveragePp, locale, 1)} pp)`
+                          : ''}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+
+                {data.composite.frontierKnee && data.composite.frontierKnee.faceIds.length > 0 ? (
+                  <div className="mb-2 grid grid-cols-1 gap-1.5">
+                    <button
+                      type="button"
+                      className="journey-primary journey-wide"
+                      disabled={study.evaluating}
+                      onClick={() => {
+                        setUndoFaces(selectedFaceIds);
+                        onApplyRecommendation(data.composite.frontierKnee!.faceIds);
+                      }}
+                    >
+                      <Sparkles size={14} aria-hidden="true" />
+                      {t(
+                        `Apply efficient mix (${data.composite.frontierKnee.faceCount} faces · ${formatMoney(data.composite.frontierKnee.cost, data.composite.currency, locale)} · saves ${Math.round(data.composite.frontierKnee.spendSavedPct)}%)`,
+                        `Appliquer le mix efficient (${data.composite.frontierKnee.faceCount} faces · -${Math.round(data.composite.frontierKnee.spendSavedPct)} %)`,
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="journey-button journey-wide"
+                      disabled={study.evaluating}
+                      onClick={() => {
+                        setUndoFaces(selectedFaceIds);
+                        onApplyRecommendation(data.composite.selectedFaceIds);
+                      }}
+                    >
+                      <Check size={14} aria-hidden="true" />
+                      {t(
+                        `Apply max-reach mix (${data.composite.rows.length} faces · ${formatMoney(data.composite.totalCost, data.composite.currency, locale)})`,
+                        `Appliquer le mix max (${data.composite.rows.length} faces)`,
+                      )}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="journey-button journey-wide"
+                    disabled={study.evaluating}
+                    onClick={() => {
+                      setUndoFaces(selectedFaceIds);
+                      onApplyRecommendation(data.composite.selectedFaceIds);
+                    }}
+                  >
+                    <Check size={14} aria-hidden="true" />
+                    {t(
+                      `Apply recommended mix (${data.composite.rows.length} faces · ${formatMoney(data.composite.totalCost, data.composite.currency, locale)})`,
+                      `Appliquer le mix recommandé (${data.composite.rows.length} faces)`,
+                    )}
+                  </button>
+                )}
 
                 <ol className="acs-list">
                   {data.composite.rows.map((row) => {
                     const face = data.faces.find((f) => f.faceId === row.faceId);
                     const period = face?.periods.find((p) => p.daypartId === daypart) ?? face?.periods[0];
                     const inPlan = selectedFaceIds.includes(row.faceId);
+                    const tierBadge = formatAsTier(period?.asTier, locale);
+                    const eligLabel = formatEligibilityLabel(period?.daypartEligibility, locale);
+                    const bestDayFit =
+                      face?.periods
+                        .filter((p) => !p.daypartId.endsWith('_evening') && p.viewabilityFit != null)
+                        .reduce((max, p) => Math.max(max, Math.round(p.viewabilityFit ?? 0)), 0) ?? 0;
                     return (
                       <li key={row.faceId} className={`acs-card${inPlan ? ' is-in-plan' : ''}`}>
                         <button
@@ -904,6 +1097,11 @@ export function JourneyModel({
                               </span>
                             </div>
                             <div className="acs-card-lift">
+                              {tierBadge && (
+                                <span className={`buyer-badge ${tierBadge.tone}`}>
+                                  {tierBadge.label}
+                                </span>
+                              )}
                               {data.composite.objective === 'reach_and_frequency' ? (
                                 <>
                                   <span className="buyer-badge is-gold">
@@ -926,31 +1124,47 @@ export function JourneyModel({
                                   {t('Demand', 'Demande')} {Math.round(period.directionalDemand)}
                                 </span>
                               )}
-                              {period?.viewabilityFit != null && (() => {
-                                const fitPct = Math.round(period.viewabilityFit);
-                                const isEvening = daypart.endsWith('_evening');
-                                const bestDayFit = face?.periods
-                                  .filter((p) => !p.daypartId.endsWith('_evening') && p.viewabilityFit != null)
-                                  .reduce((max, p) => Math.max(max, Math.round(p.viewabilityFit ?? 0)), 0) ?? 0;
-                                const unlitAtNight = isEvening && fitPct === 0 && bestDayFit > 0;
-                                return (
-                                  <span
-                                    className="acs-metric-pill"
-                                    title={
-                                      unlitAtNight
-                                        ? t(
-                                            `Unlit during evening/night hours (Daytime Viewability Fit: ${bestDayFit}%)`,
-                                            `Non éclairé le soir/nuit (Visibilité jour : ${bestDayFit} %)`,
-                                          )
-                                        : undefined
-                                    }
-                                  >
-                                    {unlitAtNight
-                                      ? t(`Night unlit · Day ${bestDayFit}%`, `Nuit non éclairé · Jour ${bestDayFit}%`)
-                                      : `${t('Fit', 'Visib.')} ${fitPct}%`}
-                                  </span>
-                                );
-                              })()}
+                              {eligLabel ? (
+                                <span
+                                  className="buyer-badge is-warn"
+                                  title={
+                                    period?.daypartEligibility === 'ineligible_unlit' && bestDayFit > 0
+                                      ? t(
+                                          `Unlit during evening/night hours (Daytime Directional Fit: ${bestDayFit}%)`,
+                                          `Non éclairé le soir/nuit (Visibilité jour : ${bestDayFit} %)`,
+                                        )
+                                      : undefined
+                                  }
+                                >
+                                  {period?.daypartEligibility === 'ineligible_unlit' && bestDayFit > 0
+                                    ? `${eligLabel} · ${t('Day', 'Jour')} ${bestDayFit}%`
+                                    : eligLabel}
+                                </span>
+                              ) : period?.viewabilityFit != null ? (
+                                <span
+                                  className="acs-metric-pill"
+                                  title={
+                                    period.directionalAssessmentCoverage != null &&
+                                    period.directionalAssessmentCoverage < 0.999
+                                      ? t(
+                                          `Conservative Fit (${Math.round(period.directionalAssessmentCoverage * 100)}% of approach weight assessed)`,
+                                          `Visibilité conservatrice (${Math.round(period.directionalAssessmentCoverage * 100)} % évalué)`,
+                                        )
+                                      : undefined
+                                  }
+                                >
+                                  {t('Fit', 'Visib.')} {Math.round(period.viewabilityFit)}%
+                                  {period.directionalAssessmentCoverage != null &&
+                                  period.directionalAssessmentCoverage < 0.999
+                                    ? '*'
+                                    : ''}
+                                </span>
+                              ) : null}
+                              {period?.directionShare != null && (
+                                <span className="acs-metric-pill">
+                                  {t('Dir', 'Sens')} {Math.round(period.directionShare * 100)}%
+                                </span>
+                              )}
                             </div>
                           </div>
                         </button>

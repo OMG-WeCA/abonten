@@ -159,6 +159,7 @@ export function normalizePlanningJourney(value: unknown): PlanningJourneyContext
     'objective',
     'reachWeight',
     'minimumOpportunities',
+    'coverageGoalPct',
   ]);
   const number = (value: unknown, low: number, high: number) => {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < low || value > high)
@@ -217,6 +218,12 @@ export function normalizePlanningJourney(value: unknown): PlanningJourneyContext
       : number(strategy.minimumOpportunities, 1, Number.MAX_SAFE_INTEGER);
   if (minimumOpportunities !== undefined && !Number.isInteger(minimumOpportunities))
     throw new Error('Choose a whole-number frequency threshold.');
+  const coverageGoalPct =
+    strategy.coverageGoalPct === undefined
+      ? undefined
+      : strategy.coverageGoalPct === null
+        ? null
+        : number(strategy.coverageGoalPct, 0.5, 100);
   return {
     version: 1,
     brief: {
@@ -254,6 +261,7 @@ export function normalizePlanningJourney(value: unknown): PlanningJourneyContext
         : {}),
       ...(reachWeight !== undefined ? { reachWeight } : {}),
       ...(minimumOpportunities !== undefined ? { minimumOpportunities } : {}),
+      ...(coverageGoalPct !== undefined ? { coverageGoalPct } : {}),
     },
     origin: row.origin as 'manual' | 'ai',
   };

@@ -795,6 +795,11 @@ export class PlanningAgentTools {
       }
       case 'inspect_study': {
         const job = await this.ownedStudy(state, args.studyId);
+        const currentCtx = this.studyContext(state);
+        const sameTarget =
+          JSON.stringify(job.request.target ?? {}) === JSON.stringify(currentCtx.target ?? {}) &&
+          JSON.stringify(job.request.secondaryTarget ?? null) ===
+            JSON.stringify(currentCtx.secondaryTarget ?? null);
         return {
           label: 'Study results',
           facts: { studyId: job.id, status: job.status },
@@ -802,7 +807,8 @@ export class PlanningAgentTools {
             ...compactAgentStudy(job),
             appliesToCurrentPlan:
               !legacyTarget(state.draft) &&
-              planningStudyBasis(job.request) === planningStudyBasis(this.studyContext(state)),
+              planningStudyBasis(job.request) === planningStudyBasis(currentCtx) &&
+              sameTarget,
           },
         };
       }
@@ -830,12 +836,21 @@ export class PlanningAgentTools {
           throw new BadRequestException(
             'Enter a valid campaign budget before comparing face costs.',
           );
+        const currentCtx = this.studyContext(state);
         const result = await this.studies.compare(state.actor, job.id, {
           faces,
           digitalAllocations: state.draft.modelControls?.digitalAllocations ?? [],
           faceIds: faces.map((face) => face.faceId),
           minimumOpportunities: args.minimumOpportunities ?? job.request.minimumOpportunities,
           objective: args.objective ?? job.request.objective,
+          ...(state.draft.audiencePlan?.reachWeight !== undefined
+            ? { reachWeight: state.draft.audiencePlan.reachWeight }
+            : {}),
+          target: currentCtx.target ?? {},
+          secondaryTarget: currentCtx.secondaryTarget ?? null,
+          ...(state.draft.planning?.strategy.coverageGoalPct !== undefined
+            ? { coverageGoalPct: state.draft.planning.strategy.coverageGoalPct }
+            : {}),
           budget: {
             amount,
             currency: state.draft.currency,

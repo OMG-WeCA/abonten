@@ -1,6 +1,7 @@
 import {
   BadGatewayException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   Inject,
@@ -34,9 +35,10 @@ import { MarketplaceService } from '../marketplace/marketplace.service';
 import { BUSINESS_CAMPAIGN_PERIODS } from './planning-brief-fields';
 import { PlanningDraftsService } from './planning-drafts.service';
 import { PlanningStudyService } from './planning-study.service';
+import { planningStudyBasis } from './planning-math';
 import { normalizeStudy } from './planning-study.validation';
 import { PoiStrategyService } from './poi-strategy.service';
-import type { PlanningStudyJob } from '@abonten/contracts/planning-study';
+import type { PlanningSecGroup, PlanningStudyJob, PlanningStudyTarget } from '@abonten/contracts/planning-study';
 
 export const REALTIME_RUNTIME = Symbol('REALTIME_RUNTIME');
 export interface RealtimeRuntime {
@@ -107,9 +109,80 @@ const LEASE_TTL_SECONDS = 900;
 const CALL_RECEIPT_TTL_SECONDS = 1800;
 const MAX_CONCURRENT_SESSIONS_PER_USER = 2;
 
+const VALID_AGE_BANDS = new Set([
+  '0_4', '5_9', '10_14', '15_19', '20_24', '25_29', '30_34', '35_39',
+  '40_44', '45_49', '50_54', '55_59', '60_64', '65_69', '70_74', '75_79', '80_plus',
+]);
+const ADULT_20_PLUS_BANDS = [
+  '20_24', '25_29', '30_34', '35_39', '40_44', '45_49', '50_54',
+  '55_59', '60_64', '65_69', '70_74', '75_79', '80_plus',
+];
+const VALID_SEC_GROUPS = new Set<PlanningSecGroup>(['A', 'B', 'C1', 'C2', 'D', 'E']);
+
+export function resolveAgeBandsFromVoiceArgs(
+  rawBands: unknown,
+  rawPreset: unknown,
+): { ageBands?: string[]; adult18Requested: boolean; disclosure?: string } {
+  const preset = typeof rawPreset === 'string' ? rawPreset.trim().toLowerCase() : '';
+  if (preset === 'all' || preset === 'any') return { ageBands: [], adult18Requested: false };
+  if (preset === '18_plus' || preset === '18+' || preset === 'adults_18_plus') {
+    return {
+      ageBands: [...ADULT_20_PLUS_BANDS],
+      adult18Requested: true,
+      disclosure: '18+ requested · ages 20+ modeled (excludes 15–19 so minors are never counted)',
+    };
+  }
+  if (preset === '20_plus' || preset === '20+') {
+    return { ageBands: [...ADULT_20_PLUS_BANDS], adult18Requested: false };
+  }
+  if (preset === '18_34' || preset === '18-34') {
+    return {
+      ageBands: ['20_24', '25_29', '30_34'],
+      adult18Requested: true,
+      disclosure: '18–34 requested · ages 20–34 modeled (excludes 15–19 so minors are never counted)',
+    };
+  }
+  if (preset === '20_34' || preset === '20-34') {
+    return { ageBands: ['20_24', '25_29', '30_34'], adult18Requested: false };
+  }
+  if (preset === '20_39' || preset === '20-39') {
+    return { ageBands: ['20_24', '25_29', '30_34', '35_39'], adult18Requested: false };
+  }
+  if (preset === '25_44' || preset === '25-44') {
+    return { ageBands: ['25_29', '30_34', '35_39', '40_44'], adult18Requested: false };
+  }
+  if (preset === '35_54' || preset === '35-54') {
+    return { ageBands: ['35_39', '40_44', '45_49', '50_54'], adult18Requested: false };
+  }
+  if (Array.isArray(rawBands)) {
+    const clean = rawBands
+      .map((b) => String(b).trim().replace('-', '_').replace('+', '_plus'))
+      .filter((b) => VALID_AGE_BANDS.has(b));
+    return { ageBands: [...new Set(clean)], adult18Requested: false };
+  }
+  return { adult18Requested: false };
+}
+
+export function resolveSecGroupsFromVoiceArgs(rawSec: unknown): PlanningSecGroup[] | undefined {
+  if (!Array.isArray(rawSec)) return undefined;
+  const out: PlanningSecGroup[] = [];
+  for (const item of rawSec) {
+    const token = String(item).trim().toUpperCase();
+    if (token === 'AB' || token === 'A/B') {
+      out.push('A', 'B');
+    } else if (token === 'DE' || token === 'D/E') {
+      out.push('D', 'E');
+    } else if (VALID_SEC_GROUPS.has(token as PlanningSecGroup)) {
+      out.push(token as PlanningSecGroup);
+    }
+  }
+  return [...new Set(out)];
+}
+
 const KNOWN_CORRIDORS: Record<string, { latitude: number; longitude: number; zoom: number; label: string }> = {
   lagos: { latitude: 6.5244, longitude: 3.3792, zoom: 12, label: 'Lagos Metro' },
   ikeja: { latitude: 6.6018, longitude: 3.3515, zoom: 13, label: 'Ikeja Corridor' },
+  'lekki phase 1': { latitude: 6.4478, longitude: 3.4723, zoom: 14, label: 'Lekki Phase 1' },
   lekki: { latitude: 6.4474, longitude: 3.4723, zoom: 13, label: 'Lekki Phase 1 / Expressway' },
   'victoria island': { latitude: 6.4281, longitude: 3.4219, zoom: 14, label: 'Victoria Island' },
   vi: { latitude: 6.4281, longitude: 3.4219, zoom: 14, label: 'Victoria Island' },
@@ -334,9 +407,33 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
           enum: ['reach', 'frequency', 'reach_and_frequency'],
           description: 'Campaign optimization objective for ACS.',
         },
+        reachWeight: {
+          type: 'number',
+          description: 'Reach weight in [0.1, 0.9] when objective is reach_and_frequency.',
+        },
         minimumOpportunities: {
           type: 'integer',
           description: 'Minimum OTS frequency threshold N+ (e.g. 3 or 4).',
+        },
+        coverageGoalPct: {
+          type: 'number',
+          description: 'Optional local corridor target coverage goal % (0.5 to 100).',
+        },
+        sex: { type: 'string', enum: ['male', 'female', 'all'], description: 'Optional target gender override.' },
+        agePreset: {
+          type: 'string',
+          enum: ['all', '18_plus', '20_plus', '18_34', '20_34', '20_39', '25_44', '35_54'],
+          description: 'Optional age cohort preset; 18_plus / 18_34 conservatively model 20+ (excluding 15–19 minors).',
+        },
+        ageBands: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional WorldPop 5-year age bands (e.g. ["20_24","25_29","30_34"]).',
+        },
+        secGroups: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional Abonten SEC classes (A, B, C1, C2, D, E or AB, DE).',
         },
         daypart: {
           type: 'string',
@@ -385,11 +482,52 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
     type: 'function',
     name: 'apply_acs_recommendation',
     description:
-      'Apply the completed ADTM/AAM/ACS study’s recommended ACS billboard faces directly into the planner’s working campaign plan.',
+      'Apply the completed ADTM/AAM/ACS study’s recommended ACS billboard faces (or the Frontier Sweet-Spot efficient mix if available) directly into the planner’s working campaign plan.',
     parameters: {
       type: 'object',
       properties: {
         studyId: { type: 'string', description: 'Optional study UUID; defaults to the active study.' },
+        variant: {
+          type: 'string',
+          enum: ['recommended', 'efficient_knee'],
+          description: 'Use efficient_knee to apply the sweet-spot Pareto knee mix when available; defaults to recommended (full budget max).',
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'update_plan_faces',
+    description:
+      'Add, remove, or replace specific billboards in the planner’s working campaign plan by site code (e.g. "LAG-130", "LAG-134") or faceId UUID — ideal for cherry-picking only digital LEDs or VI/Lekki boards from an ACS recommendation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['add', 'remove', 'replace'], description: 'Default: replace.' },
+        siteCodes: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'List of site codes (e.g. ["LAG-130", "LAG-134"]).',
+        },
+        faceIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of face UUIDs.',
+        },
+      },
+      required: ['mode'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'inspect_corridor_demographics',
+    description:
+      'Query Abonten’s loaded WorldPop 2026 gridded age-sex rasters (34 strata) for a corridor or current map viewport to report resident sex split and age cohort totals (e.g. 20–34 males, 25–44 females) before or alongside a forecast.',
+    parameters: {
+      type: 'object',
+      properties: {
+        corridor: { type: 'string', description: 'Optional corridor or neighborhood name (e.g. "Victoria Island", "Lekki", "Ikeja"). Defaults to current map center.' },
+        radiusKm: { type: 'number', description: 'Local corridor radius in km (0.5 to 10, default 6).' },
       },
     },
   },
@@ -433,7 +571,7 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
     type: 'function',
     name: 'update_campaign_brief',
     description:
-      'Update the working campaign brief budget, currency, flight dates, or reach/frequency objective live in the workspace.',
+      'Update the canonical working campaign brief live in the workspace: budget, currency, flight dates, reach/frequency objective, minimum OTS frequency (N+), optional local corridor coverageGoalPct, and primary/secondary demographic targeting (gender/sex, WorldPop age bands or agePreset like 18_plus / 20_34 / 25_44, and SEC classes A, B, C1, C2, D, E).',
     parameters: {
       type: 'object',
       properties: {
@@ -442,6 +580,36 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
         startDate: { type: 'string', description: 'YYYY-MM-DD' },
         endDate: { type: 'string', description: 'YYYY-MM-DD (exclusive end date or day after last campaign day)' },
         objective: { type: 'string', enum: ['reach', 'frequency', 'reach_and_frequency'] },
+        reachWeight: { type: 'number', description: 'Reach weight in [0.1, 0.9] for reach_and_frequency objective.' },
+        minimumOpportunities: { type: 'integer', description: 'Minimum OTS frequency threshold N+ (e.g. 3 or 4).' },
+        coverageGoalPct: {
+          type: 'number',
+          description: 'Optional local corridor target coverage goal % (0.5 to 100). Pass 0 to clear.',
+        },
+        sex: { type: 'string', enum: ['male', 'female', 'all'], description: 'Primary target gender.' },
+        agePreset: {
+          type: 'string',
+          enum: ['all', '18_plus', '20_plus', '18_34', '20_34', '20_39', '25_44', '35_54'],
+          description: 'Convenient age preset; 18_plus / 18_34 conservatively model 20+ (excluding 15–19 minors) with disclosure.',
+        },
+        ageBands: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Exact WorldPop 5-year age bands (e.g. ["20_24","25_29","30_34"]).',
+        },
+        secGroups: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Abonten modeled SEC classes: A, B, C1, C2, D, E (or shorthand AB, DE). Empty array clears SEC.',
+        },
+        targetDescription: { type: 'string', description: 'Human-readable primary audience label.' },
+        secondarySex: { type: 'string', enum: ['male', 'female', 'all'] },
+        secondaryAgePreset: {
+          type: 'string',
+          enum: ['all', '18_plus', '20_plus', '18_34', '20_34', '20_39', '25_44', '35_54'],
+        },
+        secondarySecGroups: { type: 'array', items: { type: 'string' } },
+        clearSecondaryTarget: { type: 'boolean' },
       },
     },
   },
@@ -449,7 +617,7 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
     type: 'function',
     name: 'search_and_pin_pois',
     description:
-      'Search real places and points of interest using Mapbox Places API + local venue data (e.g., bars, lounges, nightclubs, restaurants, hotels, malls, stadiums, supermarkets, or specific named landmarks like "Eko Hotel", "Ikeja City Mall", "Surulere National Stadium") and drop labeled pins with optional proximity rings directly onto the live map.',
+      'Search real places and points of interest using Mapbox Places API + local venue data (bars, lounges, nightclubs, restaurants, hotels, malls, stadiums, supermarkets, or named landmarks) and drop labeled pins with optional proximity rings onto the live map. Supports multiple neighborhoods in one call via areas[].',
     parameters: {
       type: 'object',
       properties: {
@@ -461,7 +629,13 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
         area: {
           type: 'string',
           description:
-            'Optional neighborhood, corridor, or city to focus the search (e.g. "Victoria Island", "Lekki", "Ikeja", "Surulere", "Yaba", "Lagos"). Defaults to the user’s current map viewport.',
+            'Optional single neighborhood, corridor, or city (e.g. "Victoria Island", "Ikoyi", "Lekki Phase 1"). Defaults to current map viewport.',
+        },
+        areas: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional list of up to 4 neighborhoods to search concurrently in one call (e.g. ["Victoria Island", "Ikoyi", "Lekki Phase 1"]).',
         },
         mode: {
           type: 'string',
@@ -493,7 +667,7 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
     type: 'function',
     name: 'set_map_layers',
     description:
-      'Turn map markers and overlays on or off so the user sees only what is relevant. Use relevantOnly=true to hide all unselected background inventory dots and highlight only recommended/in-plan boards and active POIs/pinned places.',
+      'Turn map markers and overlays on or off so the user sees only what is relevant. Use relevantOnly=true to hide unselected background dots, or pass focusSiteCodes to isolate specific boards.',
     parameters: {
       type: 'object',
       properties: {
@@ -514,6 +688,12 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
           enum: ['all', 'digital_led', 'static', '3d'],
           description: 'Filter visible billboard markers by format (e.g. digital_led for illuminated night campaigns).',
         },
+        focusSiteCodes: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of site codes (e.g. ["LAG-130","LAG-134"]) to isolate exclusively on the map.',
+        },
+        clearFocus: { type: 'boolean', description: 'Clear any focusSiteCodes isolation filter.' },
       },
     },
   },
@@ -555,8 +735,9 @@ function buildRealtimeInstructions(locale: 'en' | 'fr', contextHint: {
     contextLine ? `Current workspace context: ${contextLine}.` : '',
     'Sound like a real human partner sitting beside them — warm, quick-witted, and comfortable with light banter, greetings, small talk, or thinking out loud about a client brief before touching the map. You do not need to fire a tool if they are just saying hello, joking around, or chatting through an idea.',
     'Screen & Map Awareness: You receive live [WORKSPACE UPDATE] messages whenever the user pans/zooms the map, toggles layers, or finishes a forecast, and you can call get_map_screen_state anytime to see the exact viewport, active tab, visible layers, pinned places, and forecast status. Never guess what is on screen — read it.',
-    'Places & Map Decluttering: Use search_and_pin_pois to find and mark real venues (bars, lounges, nightclubs, restaurants, hotels, malls, stadiums, named landmarks) using Mapbox Places + local POI data instead of guessing with find_listed_faces. Use set_map_layers (e.g. relevantOnly: true, unselectedBoards: false, boardFormat: "digital_led") whenever the user asks to hide clutter or focus only on relevant markers.',
-    'ADTM / AAM / ACS Forecast Rules: Study radius must stay between 0.5 and 10 km. Once run_adtm_acs_study starts a background forecast, DO NOT repeatedly poll inspect_adtm_acs_study in a loop — tell the user briefly that the forecast is running, and wait because the workspace automatically pushes a [FORECAST COMPLETED] update with full ACS picks, 1+ reach, and N+ reach the instant it finishes.',
+    'Places & Map Decluttering: Use search_and_pin_pois to find and mark real venues (bars, lounges, nightclubs, restaurants, hotels, malls, stadiums, named landmarks) using Mapbox Places + local POI data instead of guessing with find_listed_faces — pass areas: ["Victoria Island", "Ikoyi", "Lekki Phase 1"] when covering multiple neighborhoods in one call. Use set_map_layers (e.g. relevantOnly: true, unselectedBoards: false, boardFormat: "digital_led", or focusSiteCodes: ["LAG-130"]) whenever the user asks to hide clutter or isolate specific boards. Use update_plan_faces to cherry-pick, add, or remove specific boards by site code.',
+    'Demographics, AS Tiers & ACS Diagnostics: Abonten has full WorldPop 2026 gridded age-sex rasters (17 five-year bands by sex) and 6-class SEC (A, B, C1, C2, D, E) loaded across all 5 WeCA markets. Use update_campaign_brief to set gender, agePreset/ageBands, SEC, N+ frequency, and optional coverageGoalPct, or inspect_corridor_demographics to check resident sex/age split before routing. For 18+ alcohol/gaming briefs, explicitly note that Abonten conservatively models ages 20+ (excluding 15–19 so minors are never counted). When explaining board quality, cite the two-axis Face AS tier (Prime, Strong, Selective, Watch), directional viewability fit, peak daypart tier, and typed daypartEligibility (e.g. ineligible_unlit for unlit boards at night, ineligible_schedule for off-schedule, ineligible_obstructed for blocked sightlines). When explaining plan quality, report Local Corridor Coverage % (1+ and N+), Feeder Commuters, Corridor Inventory Ceiling, Cost per 1,000 Target, and offer the Frontier Sweet-Spot (apply_acs_recommendation with variant="efficient_knee") when available.',
+    'ADTM / AAM / ACS Forecast Rules: Study radius must stay between 0.5 and 10 km. Changing only demographics, budget, objective, N+, or coverageGoalPct re-evaluates an existing ready study in milliseconds without rerouting. When run_adtm_acs_study starts a new background routing forecast, DO NOT repeatedly poll inspect_adtm_acs_study in a loop — tell the user briefly that the forecast is running, and wait because the workspace automatically pushes a [FORECAST COMPLETED] update with full ACS picks, AS tiers, local coverage %, and ceiling diagnostics the instant it finishes.',
     'Keep spoken turns natural and punchy (a couple of sentences unless they want a deeper dive) — give the real insight, the trade-off, and a smart next move instead of reading out raw lists or IDs. Rely on tool outputs for real numbers; distinguish modeled spatial indicators from POS lift, and leave final booking or payment actions to the user.',
   ]
     .filter(Boolean)
@@ -1488,7 +1669,13 @@ export class PlanningRealtimeService {
           }
           const market = findMarket(plan.country ?? 'NG') ?? findMarket('NG')!;
           const corridor = asString(args.corridor, 80);
-          const preset = corridor ? KNOWN_CORRIDORS[corridor.toLowerCase()] : undefined;
+          const corridorKey = corridor?.toLowerCase() ?? '';
+          const preset = corridorKey
+            ? (KNOWN_CORRIDORS[corridorKey] ??
+              Object.entries(KNOWN_CORRIDORS)
+                .sort((a, b) => b[0].length - a[0].length)
+                .find(([k]) => corridorKey.includes(k) || k.includes(corridorKey))?.[1])
+            : undefined;
           const center = {
             latitude:
               asNumber(args.latitude) ??
@@ -1513,16 +1700,62 @@ export class PlanningRealtimeService {
               : parsedPlanBudget && parsedPlanBudget > 0
                 ? parsedPlanBudget
                 : 15_000_000;
-          const currency = asString(args.currency, 8) ?? plan.currency ?? market.currency;
+          const currency = asString(args.currency, 8)?.toUpperCase() ?? plan.currency ?? market.currency;
           const objectiveRaw = asString(args.objective, 32) ?? plan.objective ?? 'reach';
           const objective =
             objectiveRaw === 'frequency' || objectiveRaw === 'reach_and_frequency'
               ? objectiveRaw
               : 'reach';
+          const rawReachWeight = asNumber(args.reachWeight) ?? asNumber(plan.reachWeight);
+          const reachWeight =
+            objective === 'reach_and_frequency' && rawReachWeight !== undefined
+              ? Math.min(0.9, Math.max(0.1, rawReachWeight))
+              : undefined;
           const minimumOpportunities = Math.max(
             1,
             Math.round(asNumber(args.minimumOpportunities) ?? plan.minimumOpportunities ?? 4),
           );
+          const rawGoal = asNumber(args.coverageGoalPct);
+          const coverageGoalPct =
+            rawGoal !== undefined
+              ? rawGoal <= 0
+                ? null
+                : Math.min(100, Math.max(0.5, rawGoal))
+              : plan.coverageGoalPct !== undefined
+                ? plan.coverageGoalPct
+                : undefined;
+
+          // Merge any demographic overrides passed directly to run_adtm_acs_study onto plan.target
+          const existingTarget: PlanningStudyTarget =
+            plan.target && typeof plan.target === 'object' && !Array.isArray(plan.target)
+              ? { ...(plan.target as PlanningStudyTarget) }
+              : {};
+          let targetPatched = false;
+          const sexArg = asString(args.sex, 12)?.toLowerCase();
+          if (sexArg === 'male' || sexArg === 'female') {
+            existingTarget.sex = sexArg;
+            targetPatched = true;
+          } else if (sexArg === 'all') {
+            delete existingTarget.sex;
+            targetPatched = true;
+          }
+          const ageParsed = resolveAgeBandsFromVoiceArgs(args.ageBands, args.agePreset);
+          if (ageParsed.ageBands !== undefined) {
+            existingTarget.ageBands = ageParsed.ageBands;
+            targetPatched = true;
+          }
+          const secParsed = resolveSecGroupsFromVoiceArgs(args.secGroups);
+          if (secParsed !== undefined) {
+            existingTarget.sec = secParsed.length > 0 ? { groups: secParsed } : undefined;
+            targetPatched = true;
+          }
+          const secondaryTarget: PlanningStudyTarget | undefined =
+            plan.secondaryTarget &&
+            typeof plan.secondaryTarget === 'object' &&
+            !Array.isArray(plan.secondaryTarget)
+              ? (plan.secondaryTarget as PlanningStudyTarget)
+              : undefined;
+
           const daypartRaw = asString(args.daypart, 32);
           const validDayparts = [
             'weekday_morning',
@@ -1533,6 +1766,25 @@ export class PlanningRealtimeService {
             'weekend_evening',
           ] as const;
           const selectedDaypart = validDayparts.find((d) => d === daypartRaw);
+
+          const requestedDaypartIds =
+            Array.isArray(plan.dayparts) && plan.dayparts.length > 0
+              ? plan.dayparts
+              : ['weekday_morning', 'weekday_afternoon', 'weekday_evening', 'weekend_afternoon'];
+          const studyDayparts = BUSINESS_CAMPAIGN_PERIODS.filter((part) =>
+            requestedDaypartIds.includes(part.id),
+          );
+          const activeDayparts =
+            studyDayparts.length > 0
+              ? studyDayparts
+              : BUSINESS_CAMPAIGN_PERIODS.filter((part) =>
+                  [
+                    'weekday_morning',
+                    'weekday_afternoon',
+                    'weekday_evening',
+                    'weekend_afternoon',
+                  ].includes(part.id),
+                );
 
           let candidateFaces =
             Array.isArray(plan.candidates) && plan.candidates.length > 0 && !corridor
@@ -1589,37 +1841,84 @@ export class PlanningRealtimeService {
             },
             budget: { amount: budgetAmount, currency },
             objective,
+            ...(reachWeight !== undefined ? { reachWeight } : {}),
             minimumOpportunities,
+            ...(coverageGoalPct !== undefined ? { coverageGoalPct } : {}),
             faces: candidateFaces,
             selectedFaceIds: selectedIds.filter((fid) =>
               candidateFaces.some((c) => c.faceId === fid),
             ),
-            // Match DEFAULT_STUDY_DAYPARTS in usePlanningStudy.ts so planningStudyBasis matches
-            // on the live map and ADTM flows + ACS picks render immediately.
-            dayparts: BUSINESS_CAMPAIGN_PERIODS.filter((part) =>
-              [
-                'weekday_morning',
-                'weekday_afternoon',
-                'weekday_evening',
-                'weekend_afternoon',
-              ].includes(part.id),
-            ),
+            dayparts: activeDayparts,
             sampling: { mode: 'recommended', directedPairs: 34, referencePairs: 72 },
-            target:
-              plan.target && typeof plan.target === 'object' && !Array.isArray(plan.target)
-                ? plan.target
-                : {},
+            target: existingTarget,
+            ...(secondaryTarget ? { secondaryTarget } : {}),
             confirmPublicRoadTransfer: true,
           });
 
           const studyActor = { userId: actor.user.userId, organizationId: actor.orgId };
-          let job = await this.studies.create(studyActor, studyInput);
+          const storedStudyId = await this.redis.instance.get(`realtime:v1:study:${sessionId}`);
+          const reuseStudyId = storedStudyId ?? plan.studyId ?? undefined;
+          let job: PlanningStudyJob | null = null;
+          let fastEvaluated = false;
 
-          // Wait briefly (up to 6s) so fast studies return live ADTM/AAM/ACS metrics right away
-          const waitUntil = Date.now() + 6000;
-          while ((job.status === 'queued' || job.status === 'running') && Date.now() < waitUntil) {
-            await new Promise((r) => setTimeout(r, 750));
-            job = await this.studies.get(studyActor, job.id);
+          // Fast-path: if an active ready study already shares the exact routing/inventory basis,
+          // re-evaluate demographics/objective/budget/goal in milliseconds without Mapbox rerouting.
+          if (reuseStudyId) {
+            try {
+              const existing = await this.studies.get(studyActor, reuseStudyId);
+              if (
+                existing.status === 'ready' &&
+                planningStudyBasis(existing.request) === planningStudyBasis(studyInput)
+              ) {
+                const evalPayload = {
+                  faces: studyInput.faces,
+                  faceIds: studyInput.selectedFaceIds,
+                  minimumOpportunities: studyInput.minimumOpportunities,
+                  objective: studyInput.objective,
+                  ...(studyInput.reachWeight !== undefined
+                    ? { reachWeight: studyInput.reachWeight }
+                    : {}),
+                  budget: studyInput.budget,
+                  target: studyInput.target,
+                  secondaryTarget: studyInput.secondaryTarget ?? null,
+                  coverageGoalPct: studyInput.coverageGoalPct ?? null,
+                };
+                try {
+                  await this.studies.evaluate(studyActor, existing.id, evalPayload);
+                } catch (evalErr) {
+                  // If the browser's debounced auto-evaluate raced on Redis CAS, wait briefly and retry once
+                  if (evalErr instanceof ConflictException) {
+                    await new Promise((r) => setTimeout(r, 250));
+                    await this.studies.evaluate(studyActor, existing.id, evalPayload).catch(() => undefined);
+                  } else {
+                    throw evalErr;
+                  }
+                }
+                job = await this.studies.get(studyActor, existing.id);
+                fastEvaluated = true;
+              } else if (
+                (existing.status === 'queued' || existing.status === 'running') &&
+                existing.id === storedStudyId
+              ) {
+                // Cancel superseded in-flight voice study so the agency doesn't hit the 3-study cap
+                await this.studies.cancel(studyActor, existing.id).catch(() => undefined);
+              }
+            } catch {
+              // Prior study expired or inaccessible — proceed to create a new one
+            }
+          }
+
+          if (!job) {
+            job = await this.studies.create(studyActor, studyInput);
+            // Wait briefly (up to 6s) so fast studies return live ADTM/AAM/ACS metrics right away
+            const waitUntil = Date.now() + 6000;
+            while (
+              (job.status === 'queued' || job.status === 'running') &&
+              Date.now() < waitUntil
+            ) {
+              await new Promise((r) => setTimeout(r, 750));
+              job = await this.studies.get(studyActor, job.id);
+            }
           }
 
           await this.redis.instance.set(
@@ -1629,7 +1928,40 @@ export class PlanningRealtimeService {
             LEASE_TTL_SECONDS,
           );
 
-          const uiActions: RealtimeUiAction[] = [
+          const uiActions: RealtimeUiAction[] = [];
+          if (
+            targetPatched ||
+            parsedArgBudget ||
+            args.objective !== undefined ||
+            args.minimumOpportunities !== undefined ||
+            args.coverageGoalPct !== undefined ||
+            args.reachWeight !== undefined
+          ) {
+            uiActions.push({
+              type: 'update_plan_brief',
+              ...(parsedArgBudget && parsedArgBudget > 0
+                ? { budget: String(Math.round(parsedArgBudget)) }
+                : {}),
+              ...(asString(args.currency, 8) ? { currency } : {}),
+              ...(args.objective !== undefined ? { objective } : {}),
+              ...(reachWeight !== undefined ? { reachWeight } : {}),
+              ...(args.minimumOpportunities !== undefined ? { minimumOpportunities } : {}),
+              ...(args.coverageGoalPct !== undefined ? { coverageGoalPct } : {}),
+              ...(targetPatched
+                ? {
+                    target: {
+                      sex: existingTarget.sex ?? null,
+                      ...(existingTarget.ageBands !== undefined
+                        ? { ageBands: existingTarget.ageBands }
+                        : {}),
+                      secGroups: existingTarget.sec?.groups ?? [],
+                      ...(ageParsed.adult18Requested ? { adult18Requested: true } : {}),
+                    },
+                  }
+                : {}),
+            });
+          }
+          uiActions.push(
             {
               type: 'sync_study',
               studyId: job.id,
@@ -1645,13 +1977,17 @@ export class PlanningRealtimeService {
               zoom: radiusKm <= 4 ? 13 : 12,
               label: preset?.label ?? corridor ?? market.labels.en,
             },
-          ];
+          );
           if (selectedDaypart) {
             uiActions.push({ type: 'set_daypart', daypart: selectedDaypart });
           }
           if (args.openForecastPanel === true) {
             uiActions.push({ type: 'open_tab', tab: 'models' });
           }
+
+          const voiceOut = summarizeStudyForVoice(job, selectedDaypart);
+          if (fastEvaluated) voiceOut.reEvaluatedInstantly = true;
+          if (ageParsed.disclosure) voiceOut.ageDisclosure = ageParsed.disclosure;
 
           response = {
             sessionId,
@@ -1661,9 +1997,11 @@ export class PlanningRealtimeService {
             status: 'succeeded',
             label:
               job.status === 'ready'
-                ? `ADTM & ACS ready (${job.result?.composite.selectedFaceIds.length ?? 0} picks)`
+                ? fastEvaluated
+                  ? `ADTM & ACS updated (${job.result?.composite.selectedFaceIds.length ?? 0} picks)`
+                  : `ADTM & ACS ready (${job.result?.composite.selectedFaceIds.length ?? 0} picks)`
                 : `ADTM / ACS running (${job.progress.completed}/${job.progress.total})`,
-            output: summarizeStudyForVoice(job, selectedDaypart),
+            output: voiceOut,
             uiActions,
           };
           break;
@@ -1675,7 +2013,7 @@ export class PlanningRealtimeService {
           }
           const storedStudyId = await this.redis.instance.get(`realtime:v1:study:${sessionId}`);
           const targetStudyId =
-            asString(args.studyId, 80) ?? plan.studyId ?? storedStudyId ?? undefined;
+            asString(args.studyId, 80) ?? storedStudyId ?? plan.studyId ?? undefined;
           if (!targetStudyId) {
             throw new BadRequestException(
               'No ADTM / ACS study has been run yet. Call run_adtm_acs_study first.',
@@ -1731,7 +2069,7 @@ export class PlanningRealtimeService {
           }
           const storedStudyId = await this.redis.instance.get(`realtime:v1:study:${sessionId}`);
           const targetStudyId =
-            asString(args.studyId, 80) ?? plan.studyId ?? storedStudyId ?? undefined;
+            asString(args.studyId, 80) ?? storedStudyId ?? plan.studyId ?? undefined;
           if (!targetStudyId) {
             throw new BadRequestException(
               'No ADTM / ACS study found. Run run_adtm_acs_study first.',
@@ -1765,7 +2103,12 @@ export class PlanningRealtimeService {
             };
             break;
           }
-          const recIds = new Set(job.result.composite.selectedFaceIds);
+          const requestedVariant = asString(args.variant, 24);
+          const knee = job.result.composite.frontierKnee;
+          const useKnee =
+            requestedVariant === 'efficient_knee' && Boolean(knee && knee.faceIds.length > 0);
+          const targetIds = useKnee ? knee!.faceIds : job.result.composite.selectedFaceIds;
+          const recIds = new Set(targetIds);
           const recFaces = job.result.faces
             .filter((f) => recIds.has(f.faceId))
             .map((f) => ({ siteId: f.siteId, faceId: f.faceId }));
@@ -1775,17 +2118,152 @@ export class PlanningRealtimeService {
             contextKey,
             toolName,
             status: 'succeeded',
-            label: `Applied ${recFaces.length} ACS picks`,
+            label: useKnee
+              ? `Applied ${recFaces.length} efficient knee picks`
+              : `Applied ${recFaces.length} ACS picks`,
             output: {
               applied: recFaces.length > 0,
+              variant: useKnee ? 'efficient_knee' : 'recommended',
               appliedFaceCount: recFaces.length,
-              totalCost: job.result.composite.totalCost,
+              totalCost: useKnee ? knee!.cost : job.result.composite.totalCost,
               currency: job.result.composite.currency,
+              ...(useKnee
+                ? {
+                    spendSavedPct: knee!.spendSavedPct,
+                    objectiveCapturePct: knee!.objectiveCapturePct,
+                  }
+                : {}),
             },
             uiActions:
               recFaces.length > 0
                 ? [{ type: 'apply_acs_recommendation', faces: recFaces }]
                 : [],
+          };
+          break;
+        }
+
+        case 'update_plan_faces': {
+          const modeRaw = asString(args.mode, 16);
+          const mode: 'add' | 'remove' | 'replace' =
+            modeRaw === 'add' || modeRaw === 'remove' ? modeRaw : 'replace';
+          const siteCodes = Array.isArray(args.siteCodes)
+            ? [...new Set(args.siteCodes.map((c) => String(c).trim().toUpperCase()).filter(Boolean))].slice(0, 40)
+            : [];
+          const faceIds = Array.isArray(args.faceIds)
+            ? [...new Set(args.faceIds.map((f) => String(f).trim()).filter(Boolean))].slice(0, 40)
+            : [];
+          if (siteCodes.length === 0 && faceIds.length === 0 && mode !== 'replace') {
+            throw new BadRequestException('Provide siteCodes or faceIds to update the plan.');
+          }
+          let resolved: Array<{ siteId: string; faceId: string; siteCode: string; siteName: string }> = [];
+          if (this.db && (siteCodes.length > 0 || faceIds.length > 0)) {
+            const rows: Array<{
+              site_id: string;
+              face_id: string;
+              site_code: string;
+              site_name: string;
+            }> = await this.db.transaction((manager) =>
+              manager.query(
+                `SELECT s.id::text AS site_id, f.id::text AS face_id, s.code AS site_code, s.name AS site_name
+                   FROM site_faces f
+                   JOIN billboard_sites s ON s.id::text = f.site_id::text
+                  WHERE s.status = 'listed'
+                    AND f.bookable = true
+                    AND s.demo_agency_id IS NULL
+                    AND s.research_agency_id IS NULL
+                    AND (
+                      (cardinality($1::text[]) > 0 AND upper(s.code) = ANY($1::text[]))
+                      OR (cardinality($2::text[]) > 0 AND f.id::text = ANY($2::text[]))
+                    )
+                  ORDER BY s.code ASC, f.face_label ASC`,
+                [siteCodes, faceIds],
+              ),
+            );
+            resolved = rows.map((r) => ({
+              siteId: r.site_id,
+              faceId: r.face_id,
+              siteCode: r.site_code,
+              siteName: r.site_name,
+            }));
+          }
+          const matchedCodes = new Set(resolved.map((r) => r.siteCode.toUpperCase()));
+          const unmatchedSiteCodes = siteCodes.filter((c) => !matchedCodes.has(c));
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: `${mode === 'add' ? 'Added' : mode === 'remove' ? 'Removed' : 'Set'} ${resolved.length} plan face${resolved.length === 1 ? '' : 's'}`,
+            output: {
+              mode,
+              resolvedFaceCount: resolved.length,
+              faces: resolved.map((r) => ({
+                siteCode: r.siteCode,
+                siteName: r.siteName,
+                faceId: r.faceId,
+              })),
+              unmatchedSiteCodes,
+            },
+            uiActions:
+              resolved.length > 0 || (mode === 'replace' && siteCodes.length === 0 && faceIds.length === 0)
+                ? [
+                    {
+                      type: 'update_plan_faces',
+                      mode,
+                      faces: resolved.map((r) => ({ siteId: r.siteId, faceId: r.faceId })),
+                    },
+                  ]
+                : [],
+          };
+          break;
+        }
+
+        case 'inspect_corridor_demographics': {
+          if (!this.studies) {
+            throw new ServiceUnavailableException('Demographic reference engine is unavailable.');
+          }
+          const market = findMarket(plan.country ?? 'NG') ?? findMarket('NG')!;
+          const corridor = asString(args.corridor, 80);
+          const corridorKey = corridor?.toLowerCase() ?? '';
+          const preset = corridorKey
+            ? (KNOWN_CORRIDORS[corridorKey] ??
+              Object.entries(KNOWN_CORRIDORS)
+                .sort((a, b) => b[0].length - a[0].length)
+                .find(([k]) => corridorKey.includes(k) || k.includes(corridorKey))?.[1])
+            : undefined;
+          const vp = plan.screenState?.viewport;
+          const center = {
+            latitude:
+              preset?.latitude ??
+              plan.center?.latitude ??
+              vp?.centerLat ??
+              market.center[1],
+            longitude:
+              preset?.longitude ??
+              plan.center?.longitude ??
+              vp?.centerLng ??
+              market.center[0],
+          };
+          const radiusKm = Math.min(
+            10,
+            Math.max(0.5, Number(asNumber(args.radiusKm) ?? plan.radiusKm ?? 6)),
+          );
+          const studyActor = { userId: actor.user.userId, organizationId: actor.orgId };
+          const summary = await this.studies.inspectCorridorDemographics(studyActor, {
+            countryCode: market.code,
+            center,
+            radiusKm,
+          });
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: `Demographics: ${preset?.label ?? corridor ?? market.labels.en} (${radiusKm} km)`,
+            output: summary,
+            uiActions: [],
           };
           break;
         }
@@ -1841,15 +2319,162 @@ export class PlanningRealtimeService {
         }
 
         case 'update_campaign_brief': {
+          const ALLOWED_CURRENCIES = new Set(['NGN', 'GHS', 'XAF', 'XOF', 'USD', 'EUR']);
+          const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
           const budgetNum = asNumber(args.budget);
-          const currency = asString(args.currency, 8)?.toUpperCase();
+          const rawCurrency = asString(args.currency, 8)?.toUpperCase();
+          if (rawCurrency && !ALLOWED_CURRENCIES.has(rawCurrency)) {
+            throw new BadRequestException(
+              `Unsupported currency "${rawCurrency}". Use one of: NGN, GHS, XAF, XOF, USD, EUR.`,
+            );
+          }
+          const currency = rawCurrency;
           const startDate = asString(args.startDate, 12);
           const endDate = asString(args.endDate, 12);
+          if (startDate && (!ISO_DATE_RE.test(startDate) || !Number.isFinite(Date.parse(startDate)))) {
+            throw new BadRequestException('Provide startDate in valid YYYY-MM-DD format.');
+          }
+          if (endDate && (!ISO_DATE_RE.test(endDate) || !Number.isFinite(Date.parse(endDate)))) {
+            throw new BadRequestException('Provide endDate in valid YYYY-MM-DD format.');
+          }
+          const effectiveStart = startDate ?? plan.startDate;
+          const effectiveEnd = endDate ?? plan.endDate;
+          if (
+            effectiveStart &&
+            effectiveEnd &&
+            ISO_DATE_RE.test(effectiveStart) &&
+            ISO_DATE_RE.test(effectiveEnd) &&
+            Date.parse(effectiveEnd) <= Date.parse(effectiveStart)
+          ) {
+            throw new BadRequestException('endDate must be after startDate.');
+          }
           const objRaw = asString(args.objective, 32);
           const objective =
             objRaw === 'reach' || objRaw === 'frequency' || objRaw === 'reach_and_frequency'
               ? objRaw
               : undefined;
+          const rawReachWeight = asNumber(args.reachWeight);
+          const reachWeight =
+            rawReachWeight !== undefined ? Math.min(0.9, Math.max(0.1, rawReachWeight)) : undefined;
+          const rawMinOpp = asNumber(args.minimumOpportunities);
+          const minimumOpportunities =
+            rawMinOpp !== undefined ? Math.min(20, Math.max(1, Math.round(rawMinOpp))) : undefined;
+          const rawGoal = asNumber(args.coverageGoalPct);
+          const coverageGoalPct =
+            rawGoal !== undefined
+              ? rawGoal <= 0
+                ? null
+                : Math.min(100, Math.max(0.5, rawGoal))
+              : undefined;
+
+          // Build merged primary demographic target if any target arg was supplied
+          const sexArg = asString(args.sex, 12)?.toLowerCase();
+          const ageParsed = resolveAgeBandsFromVoiceArgs(args.ageBands, args.agePreset);
+          const secParsed = resolveSecGroupsFromVoiceArgs(args.secGroups);
+          const targetDesc = asString(args.targetDescription, 180);
+          const hasTargetPatch =
+            sexArg === 'male' ||
+            sexArg === 'female' ||
+            sexArg === 'all' ||
+            ageParsed.ageBands !== undefined ||
+            secParsed !== undefined ||
+            targetDesc !== undefined;
+
+          let mergedTarget: PlanningStudyTarget | undefined;
+          if (hasTargetPatch) {
+            mergedTarget =
+              plan.target && typeof plan.target === 'object' && !Array.isArray(plan.target)
+                ? { ...(plan.target as PlanningStudyTarget) }
+                : {};
+            if (sexArg === 'male' || sexArg === 'female') {
+              mergedTarget.sex = sexArg;
+            } else if (sexArg === 'all') {
+              delete mergedTarget.sex;
+            }
+            if (ageParsed.ageBands !== undefined) {
+              mergedTarget.ageBands = ageParsed.ageBands;
+            }
+            if (secParsed !== undefined) {
+              mergedTarget.sec = secParsed.length > 0 ? { groups: secParsed } : undefined;
+            }
+          }
+
+          // Secondary target patch
+          const clearSecondary = args.clearSecondaryTarget === true;
+          const secSexArg = asString(args.secondarySex, 12)?.toLowerCase();
+          const secAgeParsed = resolveAgeBandsFromVoiceArgs(undefined, args.secondaryAgePreset);
+          const secSecParsed = resolveSecGroupsFromVoiceArgs(args.secondarySecGroups);
+          const hasSecondaryPatch =
+            clearSecondary ||
+            secSexArg === 'male' ||
+            secSexArg === 'female' ||
+            secSexArg === 'all' ||
+            secAgeParsed.ageBands !== undefined ||
+            secSecParsed !== undefined;
+
+          let mergedSecondary: PlanningStudyTarget | null | undefined;
+          if (clearSecondary) {
+            mergedSecondary = null;
+          } else if (hasSecondaryPatch) {
+            mergedSecondary =
+              plan.secondaryTarget &&
+              typeof plan.secondaryTarget === 'object' &&
+              !Array.isArray(plan.secondaryTarget)
+                ? { ...(plan.secondaryTarget as PlanningStudyTarget) }
+                : {};
+            if (secSexArg === 'male' || secSexArg === 'female') {
+              mergedSecondary.sex = secSexArg;
+            } else if (secSexArg === 'all') {
+              delete mergedSecondary.sex;
+            }
+            if (secAgeParsed.ageBands !== undefined) {
+              mergedSecondary.ageBands = secAgeParsed.ageBands;
+            }
+            if (secSecParsed !== undefined) {
+              mergedSecondary.sec = secSecParsed.length > 0 ? { groups: secSecParsed } : undefined;
+            }
+          }
+
+          const disclosures = [ageParsed.disclosure, secAgeParsed.disclosure].filter(Boolean);
+          const briefAction: RealtimeUiAction = {
+            type: 'update_plan_brief',
+            ...(budgetNum && budgetNum > 0 ? { budget: String(Math.round(budgetNum)) } : {}),
+            ...(currency ? { currency } : {}),
+            ...(startDate ? { startDate } : {}),
+            ...(endDate ? { endDate } : {}),
+            ...(objective ? { objective } : {}),
+            ...(reachWeight !== undefined ? { reachWeight } : {}),
+            ...(minimumOpportunities !== undefined ? { minimumOpportunities } : {}),
+            ...(coverageGoalPct !== undefined ? { coverageGoalPct } : {}),
+            ...(mergedTarget !== undefined
+              ? {
+                  target: {
+                    ...(targetDesc !== undefined ? { description: targetDesc } : {}),
+                    sex: mergedTarget.sex ?? null,
+                    ...(mergedTarget.ageBands !== undefined
+                      ? { ageBands: mergedTarget.ageBands }
+                      : {}),
+                    secGroups: mergedTarget.sec?.groups ?? [],
+                    ...(ageParsed.adult18Requested ? { adult18Requested: true } : {}),
+                  },
+                }
+              : {}),
+            ...(mergedSecondary !== undefined
+              ? {
+                  secondaryTarget:
+                    mergedSecondary === null
+                      ? null
+                      : {
+                          sex: mergedSecondary.sex ?? null,
+                          ...(mergedSecondary.ageBands !== undefined
+                            ? { ageBands: mergedSecondary.ageBands }
+                            : {}),
+                          secGroups: mergedSecondary.sec?.groups ?? [],
+                        },
+                }
+              : {}),
+          };
+
           response = {
             sessionId,
             callId,
@@ -1863,17 +2488,14 @@ export class PlanningRealtimeService {
               startDate: startDate ?? null,
               endDate: endDate ?? null,
               objective: objective ?? null,
+              reachWeight: reachWeight ?? null,
+              minimumOpportunities: minimumOpportunities ?? null,
+              coverageGoalPct: coverageGoalPct ?? null,
+              target: mergedTarget ?? null,
+              secondaryTarget: mergedSecondary ?? null,
+              ...(disclosures.length > 0 ? { ageDisclosure: disclosures.join(' · ') } : {}),
             },
-            uiActions: [
-              {
-                type: 'update_plan_brief',
-                ...(budgetNum && budgetNum > 0 ? { budget: String(Math.round(budgetNum)) } : {}),
-                ...(currency ? { currency } : {}),
-                ...(startDate ? { startDate } : {}),
-                ...(endDate ? { endDate } : {}),
-                ...(objective ? { objective } : {}),
-              },
-            ],
+            uiActions: [briefAction],
           };
           break;
         }
@@ -1883,7 +2505,15 @@ export class PlanningRealtimeService {
           if (!query) {
             throw new BadRequestException('Provide a place search query (e.g. "bar lounge", "Ikeja City Mall").');
           }
-          const area = asString(args.area, 80);
+          const singleArea = asString(args.area, 80);
+          const rawAreas = Array.isArray(args.areas)
+            ? args.areas
+                .map((a) => asString(a, 80))
+                .filter((a): a is string => Boolean(a))
+                .slice(0, 4)
+            : [];
+          const areaList: Array<string | undefined> =
+            rawAreas.length > 0 ? rawAreas : [singleArea];
           const mode: 'replace' | 'append' = args.mode === 'append' ? 'append' : 'replace';
           const rawRadius = asNumber(args.radiusMeters);
           const radiusMeters =
@@ -1891,238 +2521,297 @@ export class PlanningRealtimeService {
           const limit = Math.min(30, Math.max(1, Math.round(asNumber(args.limit) ?? 15)));
 
           const market = findMarket(plan.country ?? 'Nigeria') ?? findMarket('Nigeria')!;
-          const areaKey = area?.toLowerCase() ?? '';
-          const areaPreset =
-            areaKey
-              ? (KNOWN_CORRIDORS[areaKey] ??
-                Object.entries(KNOWN_CORRIDORS)
-                  .sort((a, b) => b[0].length - a[0].length)
-                  .find(([k]) => areaKey.includes(k) || k.includes(areaKey))?.[1])
-              : undefined;
           const vp = plan.screenState?.viewport;
-          const anchorLat =
-            areaPreset?.latitude ?? vp?.centerLat ?? plan.center?.latitude ?? market.center[1];
-          const anchorLng =
-            areaPreset?.longitude ?? vp?.centerLng ?? plan.center?.longitude ?? market.center[0];
-
-          const bbox =
-            !areaPreset && vp
-              ? {
-                  west: Math.min(vp.west, vp.east),
-                  south: Math.min(vp.south, vp.north),
-                  east: Math.max(vp.west, vp.east),
-                  north: Math.max(vp.south, vp.north),
-                }
-              : {
-                  west: anchorLng - (areaPreset ? 0.08 : 0.25),
-                  south: anchorLat - (areaPreset ? 0.07 : 0.2),
-                  east: anchorLng + (areaPreset ? 0.08 : 0.25),
-                  north: anchorLat + (areaPreset ? 0.07 : 0.2),
-                };
-
-          const collected: MapPinnedPlace[] = [];
-          const seenKeys = new Set<string>();
-          const pushUnique = (place: MapPinnedPlace) => {
-            if (!Number.isFinite(place.latitude) || !Number.isFinite(place.longitude)) return;
-            const normName = place.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
-            const gridKey = `${normName}:${place.latitude.toFixed(3)}:${place.longitude.toFixed(3)}`;
-            if (!normName || seenKeys.has(gridKey)) return;
-            // Deduplicate within ~120m with similar name
-            for (const existing of collected) {
-              const dLat = (existing.latitude - place.latitude) * 111_000;
-              const dLng = (existing.longitude - place.longitude) * 111_000 * Math.cos((place.latitude * Math.PI) / 180);
-              if (Math.hypot(dLat, dLng) < 120 && existing.name.toLowerCase() === place.name.toLowerCase()) {
-                return;
-              }
-            }
-            seenKeys.add(gridKey);
-            collected.push(place);
-          };
-
-          // 1. Primary: Mapbox Search Box API (using scoped MAPBOX_DIRECTIONS_TOKEN / MAPBOX_PUB_KEY)
           const mapboxToken = (
             this.config.get<string>('MAPBOX_DIRECTIONS_TOKEN') ??
             this.config.get<string>('MAPBOX_PUB_KEY') ??
             this.config.get<string>('NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN') ??
             ''
           ).trim();
-          let mapboxHits = 0;
-          if (mapboxToken) {
-            const searchQuery = area ? `${query} ${area}` : `${query} ${plan.city ?? market.labels.en}`;
-            const mbQueries: string[] = [
-              `https://api.mapbox.com/search/searchbox/v1/forward?q=${encodeURIComponent(searchQuery)}&proximity=${anchorLng.toFixed(5)},${anchorLat.toFixed(5)}&bbox=${bbox.west.toFixed(4)},${bbox.south.toFixed(4)},${bbox.east.toFixed(4)},${bbox.north.toFixed(4)}&country=${encodeURIComponent(market.code)}&limit=${Math.min(10, limit)}&access_token=${encodeURIComponent(mapboxToken)}`,
-            ];
-            // Also try Mapbox canonical category endpoint if query matches a venue category
-            const lowerQ = query.toLowerCase();
-            const mbCat =
-              /\b(bar|bars|pub|lounge|nightclub|club|beer|drink)\b/.test(lowerQ)
-                ? 'nightlife'
-                : /\b(restaurant|dining|food|eat)\b/.test(lowerQ)
-                  ? 'restaurant'
-                  : /\b(hotel|resort|lodge)\b/.test(lowerQ)
-                    ? 'hotel'
-                    : /\b(mall|shopping|supermarket|shop)\b/.test(lowerQ)
-                      ? 'shopping'
-                      : null;
-            if (mbCat) {
-              mbQueries.push(
-                `https://api.mapbox.com/search/searchbox/v1/category/${mbCat}?proximity=${anchorLng.toFixed(5)},${anchorLat.toFixed(5)}&bbox=${bbox.west.toFixed(4)},${bbox.south.toFixed(4)},${bbox.east.toFixed(4)},${bbox.north.toFixed(4)}&limit=${Math.min(10, limit)}&access_token=${encodeURIComponent(mapboxToken)}`,
-              );
+          const lowerQ = query.toLowerCase();
+          const mbCat =
+            /\b(bar|bars|pub|lounge|nightclub|club|beer|drink)\b/.test(lowerQ)
+              ? 'nightlife'
+              : /\b(restaurant|dining|food|eat)\b/.test(lowerQ)
+                ? 'restaurant'
+                : /\b(hotel|resort|lodge)\b/.test(lowerQ)
+                  ? 'hotel'
+                  : /\b(mall|shopping|supermarket|shop)\b/.test(lowerQ)
+                    ? 'shopping'
+                    : null;
+
+          const subMatches: string[] = [];
+          if (/\b(bar|bars|pub|pubs|lounge|lounges|nightlife|nightclub|club|beer|alcohol|drink|drinks)\b/.test(lowerQ)) {
+            subMatches.push('bar', 'pub', 'nightclub', 'biergarten', 'beverages');
+          }
+          if (/\b(restaurant|restaurants|dining|food|eatery|grill|suya)\b/.test(lowerQ)) {
+            subMatches.push('restaurant', 'fast_food', 'cafe');
+          }
+          if (/\b(hotel|hotels|resort|lodge|hospitality)\b/.test(lowerQ)) {
+            subMatches.push('hotel', 'guest_house', 'hostel');
+          }
+          if (/\b(mall|malls|supermarket|supermarkets|grocery|store|shop|retail|market)\b/.test(lowerQ)) {
+            subMatches.push('supermarket', 'mall', 'marketplace', 'convenience', 'department_store');
+          }
+          if (/\b(stadium|pitch|sports|arena|park|leisure)\b/.test(lowerQ)) {
+            subMatches.push('stadium', 'pitch', 'sports_centre', 'park');
+          }
+          if (/\b(bank|banks|atm|finance)\b/.test(lowerQ)) {
+            subMatches.push('bank');
+          }
+          if (/\b(fuel|petrol|gas|transit|bus|station)\b/.test(lowerQ)) {
+            subMatches.push('fuel', 'bus_station', 'station');
+          }
+          if (/\b(hospital|pharmacy|clinic|health)\b/.test(lowerQ)) {
+            subMatches.push('hospital', 'pharmacy', 'clinic');
+          }
+          const tokens = lowerQ
+            .split(/[^a-z0-9]+/)
+            .filter(
+              (w) =>
+                w.length >= 3 &&
+                ![
+                  'the', 'and', 'for', 'near', 'around', 'lagos', 'accra', 'nigeria', 'ghana',
+                  'best', 'top', 'all', 'find', 'mark', 'pin', 'show',
+                ].includes(w),
+            );
+          const namePattern = tokens.length > 0 ? `%${tokens.join('%')}%` : `%${lowerQ}%`;
+          const perAreaQuota = Math.max(3, Math.ceil(limit / areaList.length));
+
+          const resolveAreaPreset = (areaName?: string) => {
+            const areaKey = areaName?.toLowerCase() ?? '';
+            if (!areaKey) return undefined;
+            return (
+              KNOWN_CORRIDORS[areaKey] ??
+              Object.entries(KNOWN_CORRIDORS)
+                .sort((a, b) => b[0].length - a[0].length)
+                .find(([k]) => areaKey.includes(k) || k.includes(areaKey))?.[1]
+            );
+          };
+
+          const searchOneArea = async (areaName?: string) => {
+            const areaPreset = resolveAreaPreset(areaName);
+            const anchorLat =
+              areaPreset?.latitude ?? vp?.centerLat ?? plan.center?.latitude ?? market.center[1];
+            const anchorLng =
+              areaPreset?.longitude ?? vp?.centerLng ?? plan.center?.longitude ?? market.center[0];
+            // Tight zoom-scaled bounding boxes prevent district searches (VI, Ikoyi, Lekki Phase 1)
+            // from bleeding across bridges into distant mainland neighborhoods like Yaba.
+            const deltaLat = areaPreset
+              ? areaPreset.zoom >= 14
+                ? 0.032
+                : areaPreset.zoom === 13
+                  ? 0.055
+                  : 0.12
+              : 0.16;
+            const deltaLng = areaPreset
+              ? areaPreset.zoom >= 14
+                ? 0.034
+                : areaPreset.zoom === 13
+                  ? 0.058
+                  : 0.13
+              : 0.18;
+            const bbox =
+              !areaPreset && vp
+                ? {
+                    west: Math.min(vp.west, vp.east),
+                    south: Math.min(vp.south, vp.north),
+                    east: Math.max(vp.west, vp.east),
+                    north: Math.max(vp.south, vp.north),
+                  }
+                : {
+                    west: anchorLng - deltaLng,
+                    south: anchorLat - deltaLat,
+                    east: anchorLng + deltaLng,
+                    north: anchorLat + deltaLat,
+                  };
+
+            const localPlaces: MapPinnedPlace[] = [];
+            let localMapboxHits = 0;
+            let localOsmHits = 0;
+
+            if (mapboxToken) {
+              const searchQuery = areaName
+                ? `${query} ${areaName}`
+                : `${query} ${plan.city ?? market.labels.en}`;
+              const mbQueries: string[] = [
+                `https://api.mapbox.com/search/searchbox/v1/forward?q=${encodeURIComponent(searchQuery)}&proximity=${anchorLng.toFixed(5)},${anchorLat.toFixed(5)}&bbox=${bbox.west.toFixed(4)},${bbox.south.toFixed(4)},${bbox.east.toFixed(4)},${bbox.north.toFixed(4)}&country=${encodeURIComponent(market.code)}&limit=${Math.min(10, perAreaQuota)}&access_token=${encodeURIComponent(mapboxToken)}`,
+              ];
+              if (mbCat) {
+                mbQueries.push(
+                  `https://api.mapbox.com/search/searchbox/v1/category/${mbCat}?proximity=${anchorLng.toFixed(5)},${anchorLat.toFixed(5)}&bbox=${bbox.west.toFixed(4)},${bbox.south.toFixed(4)},${bbox.east.toFixed(4)},${bbox.north.toFixed(4)}&limit=${Math.min(10, perAreaQuota)}&access_token=${encodeURIComponent(mapboxToken)}`,
+                );
+              }
+              for (const url of mbQueries) {
+                try {
+                  const ctrl = new AbortController();
+                  const timer = setTimeout(() => ctrl.abort(), 6000);
+                  const mbRes = await this.runtime.fetch(url, { signal: ctrl.signal });
+                  clearTimeout(timer);
+                  if (!mbRes.ok) continue;
+                  const payload = (await mbRes.json()) as {
+                    features?: Array<{
+                      id?: string;
+                      geometry?: { coordinates?: [number, number] };
+                      properties?: {
+                        mapbox_id?: string;
+                        name?: string;
+                        full_address?: string;
+                        place_formatted?: string;
+                        feature_type?: string;
+                        poi_category?: string[];
+                      };
+                    }>;
+                  };
+                  for (const feat of payload.features ?? []) {
+                    const coords = feat.geometry?.coordinates;
+                    const props = feat.properties ?? {};
+                    if (!coords || coords.length < 2 || !props.name) continue;
+                    const isPoi =
+                      props.feature_type === 'poi' ||
+                      (Array.isArray(props.poi_category) && props.poi_category.length > 0);
+                    if (!isPoi) continue;
+                    const lng = coords[0];
+                    const lat = coords[1];
+                    if (lat < bbox.south || lat > bbox.north || lng < bbox.west || lng > bbox.east) {
+                      continue;
+                    }
+                    localPlaces.push({
+                      id: `mb:${props.mapbox_id ?? feat.id ?? randomUUID()}`,
+                      name: props.name,
+                      category: (props.poi_category?.[0] ?? query).slice(0, 40),
+                      address: props.full_address ?? props.place_formatted ?? areaName ?? null,
+                      latitude: lat,
+                      longitude: lng,
+                      source: 'mapbox',
+                      radiusMeters,
+                    });
+                    localMapboxHits++;
+                  }
+                } catch {
+                  // Non-fatal: fall through to local PostGIS enrichment venues
+                }
+              }
             }
-            for (const url of mbQueries) {
+
+            if (this.db && localPlaces.length < perAreaQuota) {
+              const remaining = Math.max(1, perAreaQuota - localPlaces.length);
               try {
-                const ctrl = new AbortController();
-                const timer = setTimeout(() => ctrl.abort(), 6000);
-                const mbRes = await this.runtime.fetch(url, { signal: ctrl.signal });
-                clearTimeout(timer);
-                if (!mbRes.ok) continue;
-                const payload = (await mbRes.json()) as {
-                  features?: Array<{
-                    id?: string;
-                    geometry?: { coordinates?: [number, number] };
-                    properties?: {
-                      mapbox_id?: string;
-                      name?: string;
-                      full_address?: string;
-                      place_formatted?: string;
-                      feature_type?: string;
-                      poi_category?: string[];
-                    };
-                  }>;
-                };
-                for (const feat of payload.features ?? []) {
-                  const coords = feat.geometry?.coordinates;
-                  const props = feat.properties ?? {};
-                  if (!coords || coords.length < 2 || !props.name) continue;
-                  // Only accept actual POI/venue features from Mapbox — never pin streets/roads/districts as POIs
-                  const isPoi =
-                    props.feature_type === 'poi' ||
-                    (Array.isArray(props.poi_category) && props.poi_category.length > 0);
-                  if (!isPoi) continue;
-                  pushUnique({
-                    id: `mb:${props.mapbox_id ?? feat.id ?? randomUUID()}`,
-                    name: props.name,
-                    category: (props.poi_category?.[0] ?? query).slice(0, 40),
-                    address: props.full_address ?? props.place_formatted ?? null,
-                    latitude: coords[1],
-                    longitude: coords[0],
-                    source: 'mapbox',
+                const osmRows: Array<{
+                  external_id: string;
+                  name: string;
+                  category: string;
+                  subcategory: string | null;
+                  lat: number;
+                  lng: number;
+                }> = await this.db.transaction((manager) =>
+                  manager.query(
+                    `SELECT ef.external_id,
+                            COALESCE(NULLIF(TRIM(ef.properties->>'name'), ''), INITCAP(COALESCE(ef.properties->>'subcategory', ef.properties->>'category', 'Venue'))) AS name,
+                            COALESCE(ef.properties->>'category', 'venue') AS category,
+                            ef.properties->>'subcategory' AS subcategory,
+                            ST_Y(ST_PointOnSurface(ef.geom))::double precision AS lat,
+                            ST_X(ST_PointOnSurface(ef.geom))::double precision AS lng
+                       FROM enrichment_features ef
+                       JOIN enrichment_imports i ON i.id = ef.import_id
+                      WHERE i.layer = 'pois'
+                        AND i.active = true
+                        AND i.data_class = 'production'
+                        AND upper(i.country_code) = upper($1)
+                        AND ef.properties->>'name' IS NOT NULL
+                        AND TRIM(ef.properties->>'name') <> ''
+                        AND lower(TRIM(ef.properties->>'name')) NOT IN ('bar', 'pub', 'lounge', 'restaurant', 'hotel', 'shop', 'store', 'market')
+                        AND ST_Intersects(ef.geom, ST_MakeEnvelope($2, $3, $4, $5, 4326))
+                        AND (
+                          lower(ef.properties->>'name') LIKE $6
+                          OR (cardinality($7::text[]) > 0 AND lower(COALESCE(ef.properties->>'subcategory', '')) = ANY($7::text[]))
+                        )
+                      ORDER BY
+                        CASE WHEN lower(ef.properties->>'name') LIKE $6 THEN 0 ELSE 1 END ASC,
+                        ST_Distance(
+                          ST_PointOnSurface(ef.geom)::geography,
+                          ST_SetSRID(ST_MakePoint($8, $9), 4326)::geography
+                        ) ASC
+                      LIMIT $10`,
+                    [
+                      market.code,
+                      bbox.west,
+                      bbox.south,
+                      bbox.east,
+                      bbox.north,
+                      namePattern,
+                      subMatches,
+                      anchorLng,
+                      anchorLat,
+                      remaining + 8,
+                    ],
+                  ),
+                );
+                for (const row of osmRows) {
+                  localPlaces.push({
+                    id: `osm:${row.external_id}`,
+                    name: row.name,
+                    category: row.subcategory || row.category,
+                    address: areaPreset?.label ?? areaName ?? plan.city ?? market.labels.en,
+                    latitude: Number(row.lat),
+                    longitude: Number(row.lng),
+                    source: 'osm',
                     radiusMeters,
                   });
-                  mapboxHits++;
+                  localOsmHits++;
                 }
               } catch {
-                // Non-fatal: fall through to local PostGIS enrichment venues
+                // Ignore PostGIS fallback errors gracefully
               }
             }
-          }
+            return { localPlaces, localMapboxHits, localOsmHits };
+          };
 
-          // 2. Supplement with Abonten PostGIS OSM enrichment venues in the active corridor/viewport
-          // (dense coverage for bars, lounges, restaurants, hotels, markets, supermarkets, stadiums in WeCA)
+          const areaResults = await Promise.all(areaList.map((a) => searchOneArea(a)));
+          const collected: MapPinnedPlace[] = [];
+          const seenKeys = new Set<string>();
+          const pushUnique = (place: MapPinnedPlace): boolean => {
+            if (!Number.isFinite(place.latitude) || !Number.isFinite(place.longitude)) return false;
+            const normName = place.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+            const gridKey = `${normName}:${place.latitude.toFixed(3)}:${place.longitude.toFixed(3)}`;
+            if (!normName || seenKeys.has(gridKey)) return false;
+            for (const existing of collected) {
+              const dLat = (existing.latitude - place.latitude) * 111_000;
+              const dLng =
+                (existing.longitude - place.longitude) *
+                111_000 *
+                Math.cos((place.latitude * Math.PI) / 180);
+              if (Math.hypot(dLat, dLng) < 120 && existing.name.toLowerCase() === place.name.toLowerCase()) {
+                return false;
+              }
+            }
+            seenKeys.add(gridKey);
+            collected.push(place);
+            return true;
+          };
+
+          let mapboxHits = 0;
           let osmHits = 0;
-          if (this.db && collected.length < limit) {
-            const lowerQ = query.toLowerCase();
-            const subMatches: string[] = [];
-            if (/\b(bar|bars|pub|pubs|lounge|lounges|nightlife|nightclub|club|beer|alcohol|drink|drinks)\b/.test(lowerQ)) {
-              subMatches.push('bar', 'pub', 'nightclub', 'biergarten', 'beverages');
-            }
-            if (/\b(restaurant|restaurants|dining|food|eatery|grill|suya)\b/.test(lowerQ)) {
-              subMatches.push('restaurant', 'fast_food', 'cafe');
-            }
-            if (/\b(hotel|hotels|resort|lodge|hospitality)\b/.test(lowerQ)) {
-              subMatches.push('hotel', 'guest_house', 'hostel');
-            }
-            if (/\b(mall|malls|supermarket|supermarkets|grocery|store|shop|retail|market)\b/.test(lowerQ)) {
-              subMatches.push('supermarket', 'mall', 'marketplace', 'convenience', 'department_store');
-            }
-            if (/\b(stadium|pitch|sports|arena|park|leisure)\b/.test(lowerQ)) {
-              subMatches.push('stadium', 'pitch', 'sports_centre', 'park');
-            }
-            if (/\b(bank|banks|atm|finance)\b/.test(lowerQ)) {
-              subMatches.push('bank');
-            }
-            if (/\b(fuel|petrol|gas|transit|bus|station)\b/.test(lowerQ)) {
-              subMatches.push('fuel', 'bus_station', 'station');
-            }
-            if (/\b(hospital|pharmacy|clinic|health)\b/.test(lowerQ)) {
-              subMatches.push('hospital', 'pharmacy', 'clinic');
-            }
-
-            const tokens = lowerQ
-              .split(/[^a-z0-9]+/)
-              .filter((w) => w.length >= 3 && !['the', 'and', 'for', 'near', 'around', 'lagos', 'accra', 'nigeria', 'ghana', 'best', 'top', 'all', 'find', 'mark', 'pin', 'show'].includes(w));
-            const namePattern = tokens.length > 0 ? `%${tokens.join('%')}%` : `%${lowerQ}%`;
-            const remaining = Math.max(1, limit - collected.length);
-
-            try {
-              const osmRows: Array<{
-                external_id: string;
-                name: string;
-                category: string;
-                subcategory: string | null;
-                lat: number;
-                lng: number;
-              }> = await this.db.transaction((manager) =>
-                manager.query(
-                  `SELECT ef.external_id,
-                          COALESCE(NULLIF(TRIM(ef.properties->>'name'), ''), INITCAP(COALESCE(ef.properties->>'subcategory', ef.properties->>'category', 'Venue'))) AS name,
-                          COALESCE(ef.properties->>'category', 'venue') AS category,
-                          ef.properties->>'subcategory' AS subcategory,
-                          ST_Y(ST_PointOnSurface(ef.geom))::double precision AS lat,
-                          ST_X(ST_PointOnSurface(ef.geom))::double precision AS lng
-                     FROM enrichment_features ef
-                     JOIN enrichment_imports i ON i.id = ef.import_id
-                    WHERE i.layer = 'pois'
-                      AND upper(i.country_code) = upper($1)
-                      AND ef.properties->>'name' IS NOT NULL
-                      AND TRIM(ef.properties->>'name') <> ''
-                      AND lower(TRIM(ef.properties->>'name')) NOT IN ('bar', 'pub', 'lounge', 'restaurant', 'hotel', 'shop', 'store', 'market')
-                      AND ST_Intersects(ef.geom, ST_MakeEnvelope($2, $3, $4, $5, 4326))
-                      AND (
-                        lower(ef.properties->>'name') LIKE $6
-                        OR (cardinality($7::text[]) > 0 AND lower(COALESCE(ef.properties->>'subcategory', '')) = ANY($7::text[]))
-                      )
-                    ORDER BY
-                      CASE WHEN lower(ef.properties->>'name') LIKE $6 THEN 0 ELSE 1 END ASC,
-                      ST_Distance(
-                        ST_PointOnSurface(ef.geom)::geography,
-                        ST_SetSRID(ST_MakePoint($8, $9), 4326)::geography
-                      ) ASC
-                    LIMIT $10`,
-                  [
-                    market.code,
-                    bbox.west,
-                    bbox.south,
-                    bbox.east,
-                    bbox.north,
-                    namePattern,
-                    subMatches,
-                    anchorLng,
-                    anchorLat,
-                    remaining + 10,
-                  ],
-                ),
-              );
-              for (const row of osmRows) {
-                if (collected.length >= limit) break;
-                pushUnique({
-                  id: `osm:${row.external_id}`,
-                  name: row.name,
-                  category: row.subcategory || row.category,
-                  address: area ?? plan.city ?? market.labels.en,
-                  latitude: Number(row.lat),
-                  longitude: Number(row.lng),
-                  source: 'osm',
-                  radiusMeters,
-                });
-                osmHits++;
+          // Interleave per-area results round-robin so every neighborhood in areas[] gets fair quota
+          const areaBuckets = areaResults.map((r) => {
+            mapboxHits += r.localMapboxHits;
+            osmHits += r.localOsmHits;
+            return r.localPlaces;
+          });
+          let idx = 0;
+          let progressed = true;
+          while (collected.length < limit && progressed) {
+            progressed = false;
+            for (const bucket of areaBuckets) {
+              if (idx < bucket.length && collected.length < limit) {
+                pushUnique(bucket[idx]);
+                progressed = true;
               }
-            } catch {
-              // Ignore PostGIS fallback errors gracefully
             }
+            idx++;
           }
 
-          // 3. Annotate each pinned place with nearest listed commercial billboard distance
+          // Annotate each pinned place with nearest listed commercial billboard distance
           if (this.db && collected.length > 0) {
             try {
               const sites: Array<{ code: string; latitude: number; longitude: number }> =
@@ -2163,6 +2852,10 @@ export class PlanningRealtimeService {
           }
 
           const finalPlaces = collected.slice(0, limit);
+          const areaLabel =
+            rawAreas.length > 0
+              ? rawAreas.join(', ')
+              : singleArea ?? (vp ? 'current map view' : plan.city ?? market.labels.en);
           response = {
             sessionId,
             callId,
@@ -2172,7 +2865,8 @@ export class PlanningRealtimeService {
             label: `Pinned ${finalPlaces.length} place${finalPlaces.length === 1 ? '' : 's'} (${query})`,
             output: {
               query,
-              area: area ?? (vp ? 'current map view' : plan.city ?? market.labels.en),
+              area: areaLabel,
+              areas: rawAreas.length > 0 ? rawAreas : singleArea ? [singleArea] : [],
               totalPinned: finalPlaces.length,
               mapboxHits,
               localVenueHits: osmHits,
@@ -2180,6 +2874,7 @@ export class PlanningRealtimeService {
               places: finalPlaces.map((p) => ({
                 name: p.name,
                 category: p.category,
+                area: p.address ?? null,
                 source: p.source,
                 latitude: Number(p.latitude.toFixed(5)),
                 longitude: Number(p.longitude.toFixed(5)),
@@ -2235,10 +2930,33 @@ export class PlanningRealtimeService {
           if (fmt === 'all' || fmt === 'digital_led' || fmt === 'static' || fmt === '3d') {
             layers.boardFormat = fmt;
           }
+          let resolvedFocusCodes: string[] = [];
+          if (args.clearFocus === true) {
+            layers.focusSiteIds = null;
+          } else if (Array.isArray(args.focusSiteCodes) && args.focusSiteCodes.length > 0 && this.db) {
+            const codes = [...new Set(args.focusSiteCodes.map((c) => String(c).trim().toUpperCase()).filter(Boolean))].slice(0, 40);
+            if (codes.length > 0) {
+              const rows: Array<{ id: string; code: string }> = await this.db.transaction((manager) =>
+                manager.query(
+                  `SELECT id::text AS id, code
+                     FROM billboard_sites
+                    WHERE status = 'listed'
+                      AND demo_agency_id IS NULL
+                      AND research_agency_id IS NULL
+                      AND upper(code) = ANY($1::text[])`,
+                  [codes],
+                ),
+              );
+              layers.focusSiteIds = rows.map((r) => r.id);
+              resolvedFocusCodes = rows.map((r) => r.code);
+            }
+          }
           const summaryBits: string[] = [];
           if (layers.relevantOnly === true) summaryBits.push('relevant markers only');
           if (layers.relevantOnly === false) summaryBits.push('all inventory shown');
           if (layers.boardFormat && layers.boardFormat !== 'all') summaryBits.push(`${layers.boardFormat} boards`);
+          if (resolvedFocusCodes.length > 0) summaryBits.push(`focused ${resolvedFocusCodes.length} board${resolvedFocusCodes.length === 1 ? '' : 's'}`);
+          if (args.clearFocus === true) summaryBits.push('focus cleared');
           if (layers.trafficFlows === false) summaryBits.push('flows hidden');
           if (layers.pois === false) summaryBits.push('POIs hidden');
           response = {
@@ -2248,7 +2966,10 @@ export class PlanningRealtimeService {
             toolName,
             status: 'succeeded',
             label: summaryBits.length > 0 ? `Map: ${summaryBits.join(', ')}` : 'Updated map layers',
-            output: { appliedLayers: layers },
+            output: {
+              appliedLayers: layers,
+              ...(resolvedFocusCodes.length > 0 ? { focusedSiteCodes: resolvedFocusCodes } : {}),
+            },
             uiActions: [{ type: 'set_map_layers', layers }],
           };
           break;
@@ -2270,6 +2991,11 @@ export class PlanningRealtimeService {
               currency: plan.currency ?? null,
               startDate: plan.startDate ?? null,
               endDate: plan.endDate ?? null,
+              objective: plan.objective ?? null,
+              minimumOpportunities: plan.minimumOpportunities ?? null,
+              coverageGoalPct: plan.coverageGoalPct ?? null,
+              target: plan.target ?? null,
+              secondaryTarget: plan.secondaryTarget ?? null,
               selectedFaceCount: Array.isArray(plan.selectedFaceIds) ? plan.selectedFaceIds.length : 0,
               screenState: screen,
             },
@@ -2305,7 +3031,8 @@ export class PlanningRealtimeService {
         (a) =>
           a.type !== 'plot_poi_strategy' &&
           a.type !== 'apply_faces_to_plan' &&
-          a.type !== 'apply_acs_recommendation',
+          a.type !== 'apply_acs_recommendation' &&
+          a.type !== 'update_plan_faces',
       ),
     };
     await this.redis.instance.set(
@@ -2398,23 +3125,33 @@ function summarizeStudyForVoice(
   const acsRecommendedPicks = result.composite.rows.map((row) => {
     const face = faceById.get(row.faceId);
     const activePeriod = face?.periods.find((p) => p.daypartId === activeDaypart) ?? face?.periods[0];
-    const dayFit = face?.periods
-      .filter((p) => !p.daypartId.endsWith('_evening') && p.viewabilityFit != null)
-      .reduce((m, p) => Math.max(m, Math.round(p.viewabilityFit ?? 0)), 0) ?? null;
     const eveningPeriod = face?.periods.find((p) => p.daypartId === 'weekday_evening');
-    const eveningFit = eveningPeriod?.viewabilityFit != null ? Math.round(eveningPeriod.viewabilityFit) : null;
+    const inc1 = Math.round(row.incrementalReach1Plus ?? row.incrementalPeople ?? 0);
     return {
       rank: row.order,
+      siteId: face?.siteId ?? null,
+      siteCode: face?.siteCode ?? null,
       faceId: row.faceId,
       siteName: face?.siteName ?? row.faceId,
       faceLabel: face?.faceLabel ?? '',
+      format: face?.format ?? null,
+      latitude: face?.latitude != null ? Number(face.latitude.toFixed(5)) : null,
+      longitude: face?.longitude != null ? Number(face.longitude.toFixed(5)) : null,
       flightCost: row.flightCost,
-      incrementalReach1Plus: Math.round(row.incrementalReach1Plus ?? row.incrementalPeople ?? 0),
+      incrementalReach1Plus: inc1,
       incrementalReachNPlus: Math.round(row.incrementalReachNPlus ?? 0),
+      costPerThousandTarget: inc1 > 0 && row.flightCost != null ? Math.round((row.flightCost / inc1) * 1000) : null,
       directionalDemand: activePeriod?.directionalDemand != null ? Math.round(activePeriod.directionalDemand) : null,
-      dayFitPct: dayFit,
-      eveningFitPct: eveningFit,
-      unlitAtNight: eveningFit === 0 && (dayFit ?? 0) > 0,
+      viewabilityFitPct: activePeriod?.viewabilityFit != null ? Math.round(activePeriod.viewabilityFit) : null,
+      directionSharePct: activePeriod?.directionShare != null ? Math.round(activePeriod.directionShare * 100) : null,
+      directionalAssessmentCoveragePct:
+        activePeriod?.directionalAssessmentCoverage != null
+          ? Math.round(activePeriod.directionalAssessmentCoverage * 100)
+          : null,
+      asTier: activePeriod?.asTier ?? null,
+      peakTier: face?.peakTier ?? null,
+      daypartEligibility: activePeriod?.daypartEligibility ?? null,
+      eveningEligibility: eveningPeriod?.daypartEligibility ?? null,
     };
   });
 
@@ -2422,11 +3159,16 @@ function summarizeStudyForVoice(
     .map((f) => {
       const p = f.periods.find((row) => row.daypartId === activeDaypart) ?? f.periods[0];
       return {
+        siteCode: f.siteCode ?? null,
         faceId: f.faceId,
         siteName: f.siteName,
         faceLabel: f.faceLabel,
+        format: f.format ?? null,
         directionalDemand: p?.directionalDemand ?? null,
         viewabilityFit: p?.viewabilityFit ?? null,
+        asTier: p?.asTier ?? null,
+        peakTier: f.peakTier ?? null,
+        daypartEligibility: p?.daypartEligibility ?? null,
         acsPicked: result.composite.selectedFaceIds.includes(f.faceId),
       };
     })
@@ -2440,10 +3182,14 @@ function summarizeStudyForVoice(
     adtmRoutesComputed: result.routes.length,
     daypart: activeDaypart,
     aamTargetingStatus: result.targeting.status,
+    targetCriteria: job.request.target ?? {},
     targetPopulation: result.targeting.population != null ? Math.round(result.targeting.population) : null,
+    localPopulation: result.composite.localPopulation != null ? Math.round(result.composite.localPopulation) : null,
     minimumOpportunities: result.minimumOpportunities,
     selectedPlanReach1Plus: base?.reach1Plus != null ? Math.round(base.reach1Plus) : null,
     selectedPlanReachNPlus: base?.reachNPlus != null ? Math.round(base.reachNPlus) : null,
+    selectedPlanLocalCoverage1PlusPct: base?.localReach1PlusPercent ?? null,
+    selectedPlanLocalCoverageNPlusPct: base?.localReachNPlusPercent ?? null,
     averageFrequency: base?.averageOtsFrequency ?? null,
     acsStatus: result.composite.status,
     acsObjective: result.composite.objective,
@@ -2452,6 +3198,15 @@ function summarizeStudyForVoice(
     acsRemainingBudget: result.composite.remainingBudget,
     acsReach1Plus: Math.round(result.composite.totalReach1Plus ?? 0),
     acsReachNPlus: Math.round(result.composite.totalReachNPlus ?? 0),
+    acsLocalCoverage1PlusPct: result.composite.localCoverage1PlusPct ?? null,
+    acsLocalCoverageNPlusPct: result.composite.localCoverageNPlusPct ?? null,
+    acsFeederReach1Plus: result.composite.feederReach1Plus != null ? Math.round(result.composite.feederReach1Plus) : null,
+    acsFeederReachNPlus: result.composite.feederReachNPlus != null ? Math.round(result.composite.feederReachNPlus) : null,
+    costPerThousandTarget: result.composite.costPerThousandTarget ?? null,
+    corridorCeiling: result.composite.corridorCeiling ?? null,
+    frontierKnee: result.composite.frontierKnee ?? null,
+    opportunityCost: result.composite.opportunityCost ?? null,
+    coverageGoal: result.composite.coverageGoal ?? null,
     currency: result.composite.currency,
     acsRecommendedPicks,
     topAdtmFaces,

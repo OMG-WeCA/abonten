@@ -69,6 +69,7 @@ export function usePlanningStudy({
   const objective = draft.audiencePlan?.objective ?? 'reach';
   const reachWeight =
     objective === 'reach_and_frequency' ? (draft.audiencePlan?.reachWeight ?? 0.5) : undefined;
+  const coverageGoalPct = draft.planning?.strategy.coverageGoalPct ?? null;
   const threshold = thresholdNumber(minimumOpportunities);
   const audiences = [draft.planning?.targetGroup.criteria ?? controls.target];
   const completeAudiences = audiences.every((target) => {
@@ -107,6 +108,7 @@ export function usePlanningStudy({
           objective,
           ...(reachWeight !== undefined ? { reachWeight } : {}),
           minimumOpportunities: threshold,
+          ...(coverageGoalPct != null ? { coverageGoalPct } : {}),
           faces: candidates,
           selectedFaceIds: inStudySelectedIds,
           dayparts: draft.planning?.strategy.dayparts ?? DEFAULT_STUDY_DAYPARTS,
@@ -133,7 +135,9 @@ export function usePlanningStudy({
   const [readiness, setReadiness] = useState<PlanningStudyReadiness | null>(null);
   const [readinessError, setReadinessError] = useState('');
   const [checkingReadiness, setCheckingReadiness] = useState(false);
-  const readinessKey = request ? JSON.stringify([planningStudyBasis(request), candidates]) : '';
+  const readinessKey = request
+    ? JSON.stringify([planningStudyBasis(request), request.target, request.secondaryTarget ?? null, candidates])
+    : '';
   const [result, setResult] = useState<PlanningStudyResult | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -194,6 +198,9 @@ export function usePlanningStudy({
     threshold,
     objective,
     reachWeight ?? null,
+    coverageGoalPct,
+    request?.target ?? null,
+    request?.secondaryTarget ?? null,
     amount,
     draft.currency,
     candidateKey,
@@ -205,6 +212,7 @@ export function usePlanningStudy({
     setResult(next.result);
     if (next.status === 'failed')
       setError(next.error?.message ?? 'The study failed. Retry to keep the same controls.');
+    else if (next.status === 'ready') setError('');
   }
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
@@ -282,6 +290,9 @@ export function usePlanningStudy({
           objective: request.objective,
           ...(request.reachWeight !== undefined ? { reachWeight: request.reachWeight } : {}),
           budget: request.budget,
+          target: request.target,
+          secondaryTarget: request.secondaryTarget ?? null,
+          coverageGoalPct: coverageGoalPct,
           digitalAllocations,
         }),
         timeoutMs: 60_000,
@@ -306,6 +317,26 @@ export function usePlanningStudy({
                 });
                 return { ...result, routes: changed ? routes : current.routes };
               });
+              setJob((current) =>
+                current
+                  ? {
+                      ...current,
+                      request: {
+                        ...current.request,
+                        selectedFaceIds: inStudySelectedIds,
+                        minimumOpportunities: request.minimumOpportunities,
+                        objective: request.objective,
+                        ...(request.reachWeight !== undefined
+                          ? { reachWeight: request.reachWeight }
+                          : {}),
+                        budget: request.budget,
+                        target: request.target,
+                        secondaryTarget: request.secondaryTarget,
+                        coverageGoalPct: coverageGoalPct,
+                      },
+                    }
+                  : current,
+              );
               setEvaluationKey(selectionKey);
               setError('');
             }

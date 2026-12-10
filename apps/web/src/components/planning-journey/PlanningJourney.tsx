@@ -67,6 +67,7 @@ import {
   type JourneyRoute,
 } from './JourneyModel';
 import { DEFAULT_MODEL_CONTROLS, DEFAULT_STUDY_DAYPARTS, usePlanningStudy } from './usePlanningStudy';
+import { audienceLabels } from './audienceLabels';
 import { STUDY_DAYPARTS } from './planningStudyBasis';
 import { JourneyAlternatives } from './JourneyAlternatives';
 import { JourneyBrief } from './JourneyBrief';
@@ -347,6 +348,7 @@ function Workspace({
   } | null>(null);
   const [pinnedPlaces, setPinnedPlaces] = useState<MapPinnedPlace[]>([]);
   const [pinnedPlacesVersion, setPinnedPlacesVersion] = useState(0);
+  const [humanEditRevision, setHumanEditRevision] = useState(0);
   const [layerVisibility, setLayerVisibility] = useState<MapLayerVisibility>({
     unselectedBoards: true,
     recommendedBoards: true,
@@ -358,6 +360,7 @@ function Workspace({
     customPlaces: true,
     boardFormat: 'all',
     relevantOnly: false,
+    focusSiteIds: null,
   });
   const [mapViewport, setMapViewport] = useState<AgencyMapViewport | null>(null);
   const autoStrategyLoadedRef = useRef<string>('');
@@ -829,6 +832,7 @@ function Workspace({
   }
 
   function applyRecommendation(ids: string[]) {
+    setHumanEditRevision((v) => v + 1);
     const records = study.result?.faces.filter((face) => ids.includes(face.faceId)) ?? [];
     setDraft((current) => {
       // Preserve faces selected in other target locations/corridors; only replace faces belonging to the active corridor.
@@ -847,6 +851,7 @@ function Workspace({
 
   function toggleFaceQuick(board: AgencyMarketplaceSite, face: AgencyMarketplaceFaceSummary) {
     if (!canPlan) return;
+    setHumanEditRevision((v) => v + 1);
     const exists = draft.faces.some((f) => f.faceId === face.id);
     if (exists) {
       setDraft((current) => ({
@@ -871,6 +876,7 @@ function Workspace({
 
   function toggleInspectorFace(site: SiteDetail, face: SiteFace, pricingCurrency: string) {
     if (!canPlan) return;
+    setHumanEditRevision((v) => v + 1);
     const exists = draft.faces.some((f) => f.faceId === face.id);
     if (exists) {
       setDraft((current) => ({
@@ -1156,6 +1162,7 @@ function Workspace({
       .slice(0, MAX_DRAFT_FACES)
       .map((f) => ({ siteId: f.siteId, faceId: f.faceId }));
     if (nextFaces.length === 0) return;
+    setHumanEditRevision((v) => v + 1);
     setDraft((prev) => ({ ...prev, faces: nextFaces }));
     setStrategyConfig((prev) => ({ ...prev, activeScenario: scenarioId }));
     setPoiStrategy(projected);
@@ -1163,6 +1170,7 @@ function Workspace({
 
   function toggleStrategyFace(siteId: string, faceId: string) {
     if (!canPlan) return;
+    setHumanEditRevision((v) => v + 1);
     setDraft((prev) => {
       const exists = prev.faces.some((f) => f.faceId === faceId);
       if (exists) {
@@ -1231,26 +1239,72 @@ function Workspace({
         zoom: action.zoom ?? 13,
         version: (prev?.version ?? 0) + 1,
       }));
-    } else if (action.type === 'apply_faces_to_plan' || action.type === 'apply_acs_recommendation') {
+    } else if (action.type === 'apply_faces_to_plan') {
       if (canPlan && action.faces.length > 0) {
         setDraft((prev) => ({
           ...prev,
           faces: action.faces.slice(0, MAX_DRAFT_FACES),
         }));
       }
+    } else if (action.type === 'apply_acs_recommendation') {
+      if (canPlan && action.faces.length > 0) {
+        setDraft((prev) => {
+          const otherCorridorFaces = prev.faces.filter((f) => !inCorridorFaceIds.has(f.faceId));
+          const merged = [
+            ...otherCorridorFaces,
+            ...action.faces.filter((af) => !otherCorridorFaces.some((of) => of.faceId === af.faceId)),
+          ].slice(0, MAX_DRAFT_FACES);
+          return { ...prev, faces: merged };
+        });
+      }
+    } else if (action.type === 'update_plan_faces') {
+      if (canPlan) {
+        setDraft((prev) => {
+          if (action.mode === 'replace') {
+            return { ...prev, faces: action.faces.slice(0, MAX_DRAFT_FACES) };
+          }
+          if (action.mode === 'remove') {
+            const drop = new Set(action.faces.map((f) => f.faceId));
+            return { ...prev, faces: prev.faces.filter((f) => !drop.has(f.faceId)) };
+          }
+          // add
+          const existingIds = new Set(prev.faces.map((f) => f.faceId));
+          const toAdd = action.faces.filter((f) => !existingIds.has(f.faceId));
+          return {
+            ...prev,
+            faces: [...prev.faces, ...toAdd].slice(0, MAX_DRAFT_FACES),
+          };
+        });
+      }
     } else if (action.type === 'open_tradeoff_drawer') {
       setSandboxOpen(action.open);
     } else if (action.type === 'sync_study') {
-      setDraft((prev) => ({
-        ...prev,
-        ...(action.budget && !prev.budget ? { budget: action.budget } : {}),
-        modelControls: {
+      setDraft((prev) => {
+        const nextControls = {
           ...(prev.modelControls ?? DEFAULT_MODEL_CONTROLS),
           ...(action.center ? { center: action.center } : {}),
           ...(action.radiusKm ? { radiusKm: action.radiusKm } : {}),
           studyId: action.studyId,
-        },
-      }));
+        };
+        return {
+          ...prev,
+          ...(action.budget && !prev.budget ? { budget: action.budget } : {}),
+          modelControls: nextControls,
+          ...(prev.planning && (action.center || action.radiusKm)
+            ? {
+                planning: {
+                  ...prev.planning,
+                  strategy: {
+                    ...prev.planning.strategy,
+                    geography: nextControls.center
+                      ? { center: nextControls.center, radiusKm: nextControls.radiusKm }
+                      : prev.planning.strategy.geography,
+                  },
+                },
+              }
+            : {}),
+        };
+      });
       if (action.openForecast) {
         setLayerVisibility((prev) => ({
           ...prev,
@@ -1282,35 +1336,144 @@ function Workspace({
       setPinnedPlaces([]);
     } else if (action.type === 'set_map_layers') {
       setLayerVisibility((prev) => {
-        const next = { ...prev, ...action.layers };
+        const next: MapLayerVisibility = {
+          ...prev,
+          ...action.layers,
+          ...(action.focusSiteIds !== undefined ? { focusSiteIds: action.focusSiteIds } : {}),
+        };
         if (typeof action.layers.relevantOnly === 'boolean') {
           next.unselectedBoards = !action.layers.relevantOnly;
         }
         return next;
       });
     } else if (action.type === 'update_plan_brief') {
-      setDraft((prev) => ({
-        ...prev,
-        ...(action.budget ? { budget: action.budget } : {}),
-        ...(action.currency ? { currency: action.currency } : {}),
-        ...(action.startDate || action.endDate
-          ? {
-              window: {
-                startDate: action.startDate ?? prev.window.startDate,
-                endDate: action.endDate ?? prev.window.endDate,
-              },
-            }
-          : {}),
-        ...(action.objective
-          ? {
-              audiencePlan: {
-                ...DEFAULT_AUDIENCE,
-                ...prev.audiencePlan,
-                objective: action.objective,
-              },
-            }
-          : {}),
-      }));
+      if (action.minimumOpportunities !== undefined) {
+        setThresholdEdit(null);
+      }
+      setDraft((prev) => {
+        const curPlanning = prev.planning ?? {
+          version: 1 as const,
+          brief: { summary: '' },
+          targetGroup: {
+            description: prev.audiencePlan?.targetAudience ?? '',
+            rationale: '',
+            criteria: prev.modelControls?.target ?? {},
+          },
+          strategy: { summary: '', rationale: '' },
+          origin: 'manual' as const,
+        };
+
+        let nextTargetGroup = curPlanning.targetGroup;
+        let hasStructuredTarget = false;
+        if (action.target) {
+          hasStructuredTarget = true;
+          const prevCriteria = curPlanning.targetGroup.criteria ?? {};
+          const nextCriteria = {
+            ...prevCriteria,
+            ...(action.target.sex !== undefined
+              ? { sex: action.target.sex ?? undefined }
+              : {}),
+            ...(action.target.ageBands !== undefined
+              ? { ageBands: action.target.ageBands }
+              : {}),
+            ...(action.target.secGroups !== undefined
+              ? {
+                  sec:
+                    action.target.secGroups.length > 0
+                      ? { groups: action.target.secGroups }
+                      : undefined,
+                }
+              : {}),
+          };
+          nextTargetGroup = {
+            ...curPlanning.targetGroup,
+            ...(action.target.description !== undefined
+              ? { description: action.target.description }
+              : {}),
+            criteria: nextCriteria,
+          };
+        }
+
+        let nextSecondaryGroup = curPlanning.secondaryTargetGroup;
+        if (action.secondaryTarget === null) {
+          nextSecondaryGroup = undefined;
+        } else if (action.secondaryTarget) {
+          const prevSecCriteria = curPlanning.secondaryTargetGroup?.criteria ?? {};
+          nextSecondaryGroup = {
+            description:
+              action.secondaryTarget.description ??
+              curPlanning.secondaryTargetGroup?.description ??
+              '',
+            rationale: curPlanning.secondaryTargetGroup?.rationale ?? '',
+            criteria: {
+              ...prevSecCriteria,
+              ...(action.secondaryTarget.sex !== undefined
+                ? { sex: action.secondaryTarget.sex ?? undefined }
+                : {}),
+              ...(action.secondaryTarget.ageBands !== undefined
+                ? { ageBands: action.secondaryTarget.ageBands }
+                : {}),
+              ...(action.secondaryTarget.secGroups !== undefined
+                ? {
+                    sec:
+                      action.secondaryTarget.secGroups.length > 0
+                        ? { groups: action.secondaryTarget.secGroups }
+                        : undefined,
+                  }
+                : {}),
+            },
+          };
+        }
+
+        const nextStrategy = {
+          ...curPlanning.strategy,
+          ...(action.objective ? { objective: action.objective } : {}),
+          ...(action.reachWeight !== undefined ? { reachWeight: action.reachWeight } : {}),
+          ...(action.minimumOpportunities !== undefined
+            ? { minimumOpportunities: action.minimumOpportunities }
+            : {}),
+          ...(action.coverageGoalPct !== undefined
+            ? { coverageGoalPct: action.coverageGoalPct }
+            : {}),
+        };
+
+        const nextAudiencePlan = {
+          ...DEFAULT_AUDIENCE,
+          ...prev.audiencePlan,
+          ...(hasStructuredTarget ? { targetAudience: '' } : {}),
+          ...(action.objective ? { objective: action.objective } : {}),
+          ...(action.reachWeight !== undefined ? { reachWeight: action.reachWeight } : {}),
+          ...(action.minimumOpportunities !== undefined
+            ? { minimumOpportunities: String(action.minimumOpportunities) }
+            : {}),
+        };
+
+        return {
+          ...prev,
+          ...(action.budget ? { budget: action.budget } : {}),
+          ...(action.currency ? { currency: action.currency } : {}),
+          ...(action.startDate || action.endDate
+            ? {
+                window: {
+                  startDate: action.startDate ?? prev.window.startDate,
+                  endDate: action.endDate ?? prev.window.endDate,
+                },
+              }
+            : {}),
+          audiencePlan: nextAudiencePlan,
+          planning: {
+            ...curPlanning,
+            targetGroup: nextTargetGroup,
+            secondaryTargetGroup: nextSecondaryGroup,
+            strategy: nextStrategy,
+          },
+          modelControls: {
+            ...(prev.modelControls ?? DEFAULT_MODEL_CONTROLS),
+            target: nextTargetGroup.criteria,
+            secondaryTarget: nextSecondaryGroup?.criteria,
+          },
+        };
+      });
     }
   }
 
@@ -1365,14 +1528,20 @@ function Workspace({
           ...prev,
           relevantOnly: nextRelevant,
           unselectedBoards: !nextRelevant,
+          ...(!nextRelevant ? { focusSiteIds: null, boardFormat: 'all' } : {}),
         };
       }
-      if (key === 'boardFormat') return prev;
+      if (key === 'boardFormat' || key === 'focusSiteIds') return prev;
       const nextVal = !prev[key];
       return {
         ...prev,
         [key]: nextVal,
-        ...(key === 'unselectedBoards' ? { relevantOnly: !nextVal } : {}),
+        ...(key === 'unselectedBoards'
+          ? {
+              relevantOnly: !nextVal,
+              ...(nextVal ? { focusSiteIds: null, boardFormat: 'all' } : {}),
+            }
+          : {}),
       };
     });
   }
@@ -1419,9 +1588,28 @@ function Workspace({
         recommendedTotalCost: effectiveResult?.composite?.totalCost,
         recommendedReach1Plus: effectiveResult?.composite?.totalReach1Plus,
         recommendedReachNPlus: effectiveResult?.composite?.totalReachNPlus,
+        localCoverage1PlusPct: effectiveResult?.composite?.localCoverage1PlusPct ?? null,
+        localCoverageNPlusPct: effectiveResult?.composite?.localCoverageNPlusPct ?? null,
+        corridorCeiling1PlusPct: effectiveResult?.composite?.corridorCeiling?.localReach1PlusPct ?? null,
+        frontierKneeFaces: effectiveResult?.composite?.frontierKnee?.faceCount ?? null,
+        frontierKneeSpendSavedPct: effectiveResult?.composite?.frontierKnee?.spendSavedPct ?? null,
         targetPopulation: effectiveResult?.targeting?.population ?? null,
         error: study.job?.error?.message ?? (study.error || null),
       },
+      targetSummary: (() => {
+        const crit = draft.planning?.targetGroup.criteria ?? modelControls.target ?? {};
+        return {
+          description:
+            draft.planning?.targetGroup.description ||
+            audienceLabels(crit, locale).join(' · ') ||
+            t('All adults', 'Tous adultes'),
+          sex: crit.sex ?? null,
+          ageBands: crit.ageBands ?? [],
+          secGroups: crit.sec?.groups ?? [],
+          coverageGoalPct: draft.planning?.strategy.coverageGoalPct ?? null,
+          secondaryDescription: draft.planning?.secondaryTargetGroup?.description || null,
+        };
+      })(),
     };
   }, [
     railTab,
@@ -1437,6 +1625,12 @@ function Workspace({
     study.result,
     study.error,
     draft.modelControls?.studyId,
+    draft.planning?.targetGroup.criteria,
+    draft.planning?.targetGroup.description,
+    draft.planning?.secondaryTargetGroup?.description,
+    draft.planning?.strategy.coverageGoalPct,
+    modelControls.target,
+    locale,
   ]);
 
   useUnsavedNavigation(
@@ -2087,9 +2281,10 @@ function Workspace({
                     threshold={threshold}
                     canPlan={canPlan}
                     onSelectSite={(siteId) => setInspectedSiteId(siteId)}
-                    onRemoveFace={(faceId) =>
-                      setDraft((c) => ({ ...c, faces: c.faces.filter((f) => f.faceId !== faceId) }))
-                    }
+                    onRemoveFace={(faceId) => {
+                      setHumanEditRevision((v) => v + 1);
+                      setDraft((c) => ({ ...c, faces: c.faces.filter((f) => f.faceId !== faceId) }));
+                    }}
                     onUpdateDigitalSpots={updateDigitalSpots}
                     onCenterOnSite={(latitude, longitude) => {
                       setModelControls({ ...modelControls, center: { latitude, longitude } });
@@ -2202,7 +2397,7 @@ function Workspace({
             <LiveVoiceCoPlanner
               orgId={orgId}
               locale={locale}
-              contextKey={`planner:${orgId}:${draft.country}:${activeLocation?.id ?? ''}:${draft.window.startDate}:${draft.window.endDate}:${draft.budget}:${draft.faces.map((f) => f.faceId).sort().join(',')}`}
+              contextKey={`planner:${orgId}:${draft.country}:${activeLocation?.id ?? ''}:${draft.window.startDate}:${draft.window.endDate}:${draft.budget}:${audience.objective}:${threshold}:${draft.planning?.strategy.coverageGoalPct ?? ''}:${JSON.stringify(draft.planning?.targetGroup.criteria ?? modelControls.target ?? {})}:${draft.faces.map((f) => f.faceId).sort().join(',')}`}
               country={strategyCountry}
               city={strategyCity}
               budget={(activeLocationBudget ?? parseAmount(draft.budget)) ?? undefined}
@@ -2215,8 +2410,17 @@ function Workspace({
               radiusKm={modelControls.radiusKm}
               candidates={candidates}
               objective={audience.objective}
+              reachWeight={audience.reachWeight}
               minimumOpportunities={Math.max(1, Number(threshold) || 4)}
+              coverageGoalPct={draft.planning?.strategy.coverageGoalPct ?? null}
               target={(draft.planning?.targetGroup.criteria ?? modelControls.target ?? {}) as Record<string, unknown>}
+              secondaryTarget={
+                draft.planning?.secondaryTargetGroup
+                  ? (draft.planning.secondaryTargetGroup.criteria as Record<string, unknown>)
+                  : null
+              }
+              dayparts={includedPeriods}
+              humanEditRevision={humanEditRevision}
               strategy={poiStrategy}
               screenState={liveScreenState}
               onUiAction={handleRealtimeUiAction}

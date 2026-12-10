@@ -50,8 +50,13 @@ export function LiveVoiceCoPlanner({
   radiusKm,
   candidates,
   objective,
+  reachWeight,
   minimumOpportunities,
+  coverageGoalPct,
   target,
+  secondaryTarget,
+  dayparts,
+  humanEditRevision = 0,
   strategy,
   screenState,
   onUiAction,
@@ -74,8 +79,13 @@ export function LiveVoiceCoPlanner({
   radiusKm?: number;
   candidates?: { siteId: string; faceId: string }[];
   objective?: 'reach' | 'frequency' | 'reach_and_frequency';
+  reachWeight?: number;
   minimumOpportunities?: number;
+  coverageGoalPct?: number | null;
   target?: Record<string, unknown>;
+  secondaryTarget?: Record<string, unknown> | null;
+  dayparts?: string[];
+  humanEditRevision?: number;
   strategy: PoiStrategyResponse | null;
   screenState?: LiveScreenState;
   onUiAction: (action: RealtimeUiAction) => void;
@@ -128,8 +138,13 @@ export function LiveVoiceCoPlanner({
     radiusKm,
     candidates,
     objective,
+    reachWeight,
     minimumOpportunities,
+    coverageGoalPct,
     target,
+    secondaryTarget,
+    dayparts,
+    humanEditRevision,
     contextKey,
     screenState,
   });
@@ -146,8 +161,13 @@ export function LiveVoiceCoPlanner({
     radiusKm,
     candidates,
     objective,
+    reachWeight,
     minimumOpportunities,
+    coverageGoalPct,
     target,
+    secondaryTarget,
+    dayparts,
+    humanEditRevision,
     contextKey,
     screenState,
   };
@@ -187,6 +207,15 @@ export function LiveVoiceCoPlanner({
       bits.push(
         `forecast=${st.studyState.status}${st.studyState.picksCount != null ? `(${st.studyState.picksCount} picks)` : ''}`,
       );
+    }
+    if (st.targetSummary) {
+      const tBits = [
+        st.targetSummary.sex ? `sex=${st.targetSummary.sex}` : null,
+        st.targetSummary.ageBands?.length ? `ages=${st.targetSummary.ageBands.join(',')}` : null,
+        st.targetSummary.secGroups?.length ? `sec=${st.targetSummary.secGroups.join(',')}` : null,
+        st.targetSummary.coverageGoalPct != null ? `goal=${st.targetSummary.coverageGoalPct}%` : null,
+      ].filter(Boolean);
+      bits.push(`target=${tBits.length ? tBits.join(';') : st.targetSummary.description ?? 'all'}`);
     }
     return bits.join(' | ');
   }, []);
@@ -266,8 +295,24 @@ export function LiveVoiceCoPlanner({
           ? Math.round(st.recommendedReachNPlus).toLocaleString('en-US')
           : 'N/A';
       const minOpp = minimumOpportunities ?? 4;
+      const localCovBits: string[] = [];
+      if (st.localCoverage1PlusPct != null) {
+        localCovBits.push(`local 1+ coverage=${st.localCoverage1PlusPct.toFixed(1)}%`);
+      }
+      if (st.localCoverageNPlusPct != null) {
+        localCovBits.push(`local ${minOpp}+ coverage=${st.localCoverageNPlusPct.toFixed(1)}%`);
+      }
+      if (st.corridorCeiling1PlusPct != null) {
+        localCovBits.push(`corridor ceiling=${st.corridorCeiling1PlusPct.toFixed(1)}% 1+`);
+      }
+      if (st.frontierKneeFaces != null && st.frontierKneeSpendSavedPct != null) {
+        localCovBits.push(
+          `efficient knee=${st.frontierKneeFaces} faces (saves ${Math.round(st.frontierKneeSpendSavedPct)}% spend)`,
+        );
+      }
+      const extraDiag = localCovBits.length > 0 ? ` [${localCovBits.join(', ')}]` : '';
       pushContextMessage(
-        `[FORECAST COMPLETED] Study ${st.studyId} is now READY (resultStatus=${st.resultStatus ?? 'ready'}). ACS recommended ${picks} faces totaling ${costStr}, reaching ${r1} (1+) and ${rN} (${minOpp}+). Call inspect_adtm_acs_study if you want individual board details, or share the headline numbers with the user now.`,
+        `[FORECAST COMPLETED] Study ${st.studyId} is now READY (resultStatus=${st.resultStatus ?? 'ready'}). ACS recommended ${picks} faces totaling ${costStr}, reaching ${r1} (1+) and ${rN} (${minOpp}+)${extraDiag}. Call inspect_adtm_acs_study if you want individual board AS tiers/codes, or share the headline numbers with the user now.`,
         true,
       );
     } else {
@@ -302,10 +347,13 @@ export function LiveVoiceCoPlanner({
     let accumulatedStandbyMs = 0;
     const abort = new AbortController();
 
-    // Per-attempt call tracking & response-level tool coordination (prevents duplicate sends & early response.create)
+    // Per-attempt call tracking & response-level sequential tool coordination
+    // Sequential queuing per delegationKey ensures sibling tool calls (e.g. update_campaign_brief
+    // followed by run_adtm_acs_study) see the updated brief synchronously without racing!
     const handledCalls = new Set<string>();
     const pendingByResponse = new Map<string, number>();
     const completedResponses = new Set<string>();
+    const delegationQueues = new Map<string, Promise<void>>();
 
     const cleanupAttempt = () => {
       if (attemptCancelled) return;
@@ -582,8 +630,10 @@ export function LiveVoiceCoPlanner({
             { id: callId, label: toolName.replace(/_/g, ' '), status: 'running' },
           ]);
 
-          void (async () => {
+          const prevChain = delegationQueues.get(responseId) ?? Promise.resolve();
+          const nextChain = prevChain.then(async () => {
             const sid = attemptSessionId;
+            // Read snapshot RIGHT BEFORE executing this tool so sibling brief patches apply first!
             const sentSnap = { ...planSnapshotRef.current };
             let outputForModel: Record<string, unknown> = { error: 'Tool could not run.' };
 
@@ -611,10 +661,20 @@ export function LiveVoiceCoPlanner({
                     ...(sentSnap.radiusKm ? { radiusKm: sentSnap.radiusKm } : {}),
                     ...(sentSnap.candidates?.length ? { candidates: sentSnap.candidates } : {}),
                     ...(sentSnap.objective ? { objective: sentSnap.objective } : {}),
+                    ...(sentSnap.reachWeight !== undefined
+                      ? { reachWeight: sentSnap.reachWeight }
+                      : {}),
                     ...(sentSnap.minimumOpportunities
                       ? { minimumOpportunities: sentSnap.minimumOpportunities }
                       : {}),
+                    ...(sentSnap.coverageGoalPct !== undefined
+                      ? { coverageGoalPct: sentSnap.coverageGoalPct }
+                      : {}),
                     ...(sentSnap.target ? { target: sentSnap.target } : {}),
+                    ...(sentSnap.secondaryTarget !== undefined
+                      ? { secondaryTarget: sentSnap.secondaryTarget }
+                      : {}),
+                    ...(sentSnap.dayparts?.length ? { dayparts: sentSnap.dayparts } : {}),
                     ...(sentSnap.screenState ? { screenState: sentSnap.screenState } : {}),
                   },
                 },
@@ -624,12 +684,16 @@ export function LiveVoiceCoPlanner({
 
               outputForModel = result.output;
               if (!result.deduplicated) {
-                const draftChanged = planSnapshotRef.current.contextKey !== sentSnap.contextKey;
+                // Only fence destructive cart overwrites when the HUMAN edited the workspace mid-flight,
+                // never when voice's own sibling brief updates mutated the draft.
+                const humanChanged =
+                  planSnapshotRef.current.humanEditRevision !== sentSnap.humanEditRevision;
                 for (const action of result.uiActions) {
                   if (
                     (action.type === 'apply_faces_to_plan' ||
-                      action.type === 'apply_acs_recommendation') &&
-                    draftChanged
+                      action.type === 'apply_acs_recommendation' ||
+                      action.type === 'update_plan_faces') &&
+                    humanChanged
                   ) {
                     outputForModel = {
                       ...result.output,
@@ -638,6 +702,83 @@ export function LiveVoiceCoPlanner({
                         'The planner edited their working plan while this call was running, so no faces were overwritten.',
                     };
                     continue;
+                  }
+                  // Synchronously project brief/study patches onto planSnapshotRef so the next
+                  // queued sibling call in the same delegation turn sees the canonical updated state.
+                  if (action.type === 'update_plan_brief') {
+                    const cur = planSnapshotRef.current;
+                    const parsedBudget =
+                      action.budget && Number.isFinite(Number(action.budget))
+                        ? Number(action.budget)
+                        : cur.budget;
+                    const nextTarget = action.target
+                      ? {
+                          ...(cur.target ?? {}),
+                          ...(action.target.sex !== undefined
+                            ? { sex: action.target.sex ?? undefined }
+                            : {}),
+                          ...(action.target.ageBands !== undefined
+                            ? { ageBands: action.target.ageBands }
+                            : {}),
+                          ...(action.target.secGroups !== undefined
+                            ? {
+                                sec:
+                                  action.target.secGroups.length > 0
+                                    ? { groups: action.target.secGroups }
+                                    : undefined,
+                              }
+                            : {}),
+                        }
+                      : cur.target;
+                    const nextSecondary =
+                      action.secondaryTarget === null
+                        ? null
+                        : action.secondaryTarget
+                          ? {
+                              ...(cur.secondaryTarget ?? {}),
+                              ...(action.secondaryTarget.sex !== undefined
+                                ? { sex: action.secondaryTarget.sex ?? undefined }
+                                : {}),
+                              ...(action.secondaryTarget.ageBands !== undefined
+                                ? { ageBands: action.secondaryTarget.ageBands }
+                                : {}),
+                              ...(action.secondaryTarget.secGroups !== undefined
+                                ? {
+                                    sec:
+                                      action.secondaryTarget.secGroups.length > 0
+                                        ? { groups: action.secondaryTarget.secGroups }
+                                        : undefined,
+                                  }
+                                : {}),
+                            }
+                          : cur.secondaryTarget;
+                    planSnapshotRef.current = {
+                      ...cur,
+                      budget: parsedBudget,
+                      currency: action.currency ?? cur.currency,
+                      startDate: action.startDate ?? cur.startDate,
+                      endDate: action.endDate ?? cur.endDate,
+                      objective: action.objective ?? cur.objective,
+                      reachWeight:
+                        action.reachWeight !== undefined ? action.reachWeight : cur.reachWeight,
+                      minimumOpportunities:
+                        action.minimumOpportunities !== undefined
+                          ? action.minimumOpportunities
+                          : cur.minimumOpportunities,
+                      coverageGoalPct:
+                        action.coverageGoalPct !== undefined
+                          ? action.coverageGoalPct
+                          : cur.coverageGoalPct,
+                      target: nextTarget,
+                      secondaryTarget: nextSecondary,
+                    };
+                  } else if (action.type === 'sync_study') {
+                    planSnapshotRef.current = {
+                      ...planSnapshotRef.current,
+                      studyId: action.studyId,
+                      ...(action.center ? { center: action.center } : {}),
+                      ...(action.radiusKm ? { radiusKm: action.radiusKm } : {}),
+                    };
                   }
                   onUiActionRef.current(action);
                 }
@@ -684,9 +825,11 @@ export function LiveVoiceCoPlanner({
               }
               const left = Math.max(0, (pendingByResponse.get(responseId) ?? 1) - 1);
               pendingByResponse.set(responseId, left);
+              if (left === 0) delegationQueues.delete(responseId);
               maybeContinueResponse(responseId);
             }
-          })();
+          });
+          delegationQueues.set(responseId, nextChain);
         };
 
         const exitStandbyIfActive = () => {
