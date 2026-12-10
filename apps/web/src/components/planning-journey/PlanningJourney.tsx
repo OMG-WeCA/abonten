@@ -570,7 +570,22 @@ function Workspace({
   const lastStrategyRequestRef = useRef<PoiStrategyRequest | null>(null);
   const [mobilePane, setMobilePane] = useState<'rail' | 'map'>('rail');
   const [inspectedSiteId, setInspectedSiteId] = useState<string | null>(null);
-  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [startingOver, setStartingOver] = useState(false);
+  const [workspaceNotice, setWorkspaceNotice] = useState<{
+    message: string;
+    tone?: 'info' | 'warning';
+    undoFaces?: AgencyDraftFace[];
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = sessionStorage.getItem('abonten.planner.flash-notice');
+      if (!raw) return null;
+      sessionStorage.removeItem('abonten.planner.flash-notice');
+      return JSON.parse(raw) as { message: string; tone?: 'info' | 'warning' };
+    } catch {
+      return null;
+    }
+  });
   const [page, setPage] = useState(1);
   const [focusVersion, setFocusVersion] = useState(0);
   const [savingDialog, setSavingDialog] = useState(false);
@@ -2018,6 +2033,154 @@ function Workspace({
       ? { center: activeCenter, radiusKm: modelControls.radiusKm }
       : null;
 
+  function resetLocalWorkspaceChrome() {
+    setCampaignPlanStatus(null);
+    setPoiStrategy(null);
+    setPinnedPlaces([]);
+    setLocationStudies({});
+    setInspectedSiteId(null);
+    setActiveLocationId(null);
+    setLayerVisibility({
+      unselectedBoards: true,
+      recommendedBoards: true,
+      inPlanBoards: true,
+      pois: true,
+      poiRings: true,
+      trafficFlows: true,
+      corridorRings: true,
+      customPlaces: true,
+      boardFormat: 'all',
+      relevantOnly: false,
+      focusSiteIds: null,
+    });
+    setMixLens('audience');
+    setPlanStageState('brief');
+    setRailTab('plan');
+  }
+
+  /**
+   * Stage 2 non-destructive 'Clear mix' (#1143): removes selected boards & forecast/POIs
+   * while keeping brief, client, budget, flight dates, and audience targets intact (with 1-click Undo).
+   */
+  function handleClearMix() {
+    const prevFaces = draft.faces;
+    setDraft((current) => ({
+      ...current,
+      faces: [],
+      modelControls: current.modelControls
+        ? { ...current.modelControls, studyId: undefined }
+        : undefined,
+    }));
+    setPoiStrategy(null);
+    setPinnedPlaces([]);
+    setLocationStudies({});
+    setInspectedSiteId(null);
+    setWorkspaceNotice({
+      tone: 'info',
+      message: t(
+        `Cleared mix${prevFaces.length > 0 ? ` (${prevFaces.length} ${prevFaces.length === 1 ? 'face' : 'faces'})` : ''} — brief, budget, and audience kept.`,
+        `Mix effacé${prevFaces.length > 0 ? ` (${prevFaces.length} faces)` : ''} — brief, budget et cible conservés.`,
+      ),
+      ...(prevFaces.length > 0 ? { undoFaces: prevFaces } : {}),
+    });
+  }
+
+  /**
+   * Non-destructive one-click 'Start over' (#1143):
+   * - If linked to an org campaign with holds/versions, leaves it untouched and explicitly names it + hold count.
+   * - Otherwise auto-saves recoverable work as a draft in My Plans before opening a clean Stage 1.
+   */
+  async function handleStartOver() {
+    if (startingOver) return;
+    setStartingOver(true);
+    setWorkspaceNotice(null);
+    try {
+      const linkedCampaignName =
+        campaignPlanStatus?.campaignName ||
+        commercial.campaignName ||
+        work.meta?.name ||
+        t('Previous campaign', 'Campagne précédente');
+      const activeHoldsCount = campaignPlanStatus
+        ? campaignPlanStatus.holds.heldCount +
+          campaignPlanStatus.holds.requestedCount +
+          campaignPlanStatus.holds.confirmedCount
+        : 0;
+
+      if (commercial.linkedCampaignId) {
+        const notice = {
+          tone: 'warning' as const,
+          message:
+            activeHoldsCount > 0
+              ? t(
+                  `${linkedCampaignName} keeps its ${activeHoldsCount} ${activeHoldsCount === 1 ? 'hold' : 'holds'} in My Plans.`,
+                  `${linkedCampaignName} conserve ses ${activeHoldsCount} options dans Mes Plans.`,
+                )
+              : t(
+                  `${linkedCampaignName} remains safely saved in My Plans.`,
+                  `${linkedCampaignName} reste enregistrée dans Mes Plans.`,
+                ),
+        };
+        work.resetDraft();
+        resetLocalWorkspaceChrome();
+        setWorkspaceNotice(notice);
+        if (intent.draftId || intent.campaignId || intent.view || intent.focus) {
+          try {
+            sessionStorage.setItem('abonten.planner.flash-notice', JSON.stringify(notice));
+          } catch {}
+          router.replace('/planner?new=1');
+        }
+        return;
+      }
+
+      const hasWork =
+        hasRecoverableTabWork(draft, work.meta) ||
+        draft.faces.length > 0 ||
+        Boolean(commercial.campaignName?.trim());
+
+      if (hasWork && canPlan) {
+        const autoName =
+          commercial.campaignName?.trim() ||
+          work.meta?.name?.trim() ||
+          `${market?.name ?? draft.country} ${t('Working Plan', 'Plan en cours')} (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
+        const saved = await work.save(autoName, !work.meta?.recordId);
+        if (!saved) {
+          setWorkspaceNotice({
+            tone: 'warning',
+            message: t(
+              'Could not auto-save your current work to My Plans. Save manually before starting over.',
+              'Impossible d’enregistrer automatiquement votre travail. Enregistrez manuellement avant de recommencer.',
+            ),
+          });
+          return;
+        }
+        const notice = {
+          tone: 'info' as const,
+          message: t(
+            `Saved "${autoName}" to My Plans and started a clean plan.`,
+            `« ${autoName} » enregistré dans Mes Plans — nouveau plan prêt.`,
+          ),
+        };
+        work.resetDraft();
+        resetLocalWorkspaceChrome();
+        setWorkspaceNotice(notice);
+        if (intent.draftId || intent.campaignId || intent.view || intent.focus) {
+          try {
+            sessionStorage.setItem('abonten.planner.flash-notice', JSON.stringify(notice));
+          } catch {}
+          router.replace('/planner?new=1');
+        }
+      } else {
+        work.resetDraft();
+        resetLocalWorkspaceChrome();
+        if (intent.draftId || intent.campaignId || intent.view || intent.focus) {
+          router.replace('/planner?new=1');
+        }
+      }
+    } finally {
+      setStartingOver(false);
+    }
+  }
+
   return (
     <main className="planning-journey buyer-workspace">
       <header className="journey-toolbar">
@@ -2041,12 +2204,16 @@ function Workspace({
         <button
           type="button"
           className="journey-button"
-          data-testid="reset-plan-btn"
-          title={t('Clear working plan and start fresh', 'Réinitialiser le plan et repartir à zéro')}
-          onClick={() => setConfirmResetOpen(true)}
+          data-testid="start-over-plan-btn"
+          disabled={startingOver}
+          title={t(
+            'Auto-save current work to My Plans and open a clean Stage 1',
+            'Enregistrer le travail dans Mes Plans et repartir d’un plan vierge',
+          )}
+          onClick={() => void handleStartOver()}
         >
           <RotateCcw size={14} aria-hidden="true" />
-          <span>{t('Reset', 'Réinitialiser')}</span>
+          <span>{startingOver ? t('Saving…', 'Enregistrement…') : t('Start over', 'Recommencer')}</span>
         </button>
         <Link
           href="/campaigns"
@@ -2301,6 +2468,44 @@ function Workspace({
                       </button>
                     );
                   })}
+                </div>
+              )}
+
+              {workspaceNotice && (
+                <div
+                  role="status"
+                  data-testid="workspace-reset-notice"
+                  className={`mx-3 mt-2.5 flex items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-[11px] ${
+                    workspaceNotice.tone === 'warning'
+                      ? 'border-warning/40 bg-warning/10 text-warning'
+                      : 'border-border bg-surface text-foreground'
+                  }`}
+                >
+                  <span className="leading-snug">{workspaceNotice.message}</span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {workspaceNotice.undoFaces && workspaceNotice.undoFaces.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="undo-clear-mix-btn"
+                        className="rounded border border-primary/40 bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-foreground hover:border-primary"
+                        onClick={() => {
+                          const restore = workspaceNotice.undoFaces!;
+                          setDraft((current) => ({ ...current, faces: restore }));
+                          setWorkspaceNotice(null);
+                        }}
+                      >
+                        {t('Undo', 'Annuler')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={t('Dismiss notice', 'Fermer')}
+                      className="text-muted hover:text-foreground"
+                      onClick={() => setWorkspaceNotice(null)}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -2771,11 +2976,25 @@ function Workspace({
               )}
 
               {railTab === 'plan' && planStage === 'mix' && (
-                <div className="border-t border-border bg-surface-2 p-3">
+                <div className="flex items-center gap-2 border-t border-border bg-surface-2 p-3">
+                  <button
+                    type="button"
+                    data-testid="stage2-clear-mix-btn"
+                    className="journey-button shrink-0"
+                    disabled={draft.faces.length === 0 && !study.result && !poiStrategy}
+                    title={t(
+                      'Remove selected boards and forecast while keeping your brief, budget, and audience',
+                      'Effacer les panneaux et prévisions tout en conservant le brief et la cible',
+                    )}
+                    onClick={handleClearMix}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>{t('Clear mix', 'Vider mix')}</span>
+                  </button>
                   <button
                     type="button"
                     data-testid="stage2-next-cta"
-                    className="journey-primary journey-wide flex items-center justify-center gap-2"
+                    className="journey-primary flex-1 flex items-center justify-center gap-2"
                     onClick={() => setPlanStage('hold_send')}
                   >
                     <span>
@@ -3135,97 +3354,6 @@ function Workspace({
           locale={locale}
           replayPending={Boolean(work.meta?.pendingCreate)}
         />
-      )}
-
-      {confirmResetOpen && (
-        <div
-          className="buyer-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('Reset working plan', 'Réinitialiser le plan')}
-          data-testid="reset-plan-dialog"
-        >
-          <div className="buyer-modal-card max-w-md space-y-4 p-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold text-foreground">
-                  {commercial.linkedCampaignId
-                    ? t('Start a fresh blank plan?', 'Démarrer un nouveau plan vierge ?')
-                    : t('Reset this working plan?', 'Réinitialiser ce plan ?')}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-muted">
-                  {commercial.linkedCampaignId
-                    ? t(
-                        'Clears your current planner workspace (boards, brief, POIs, and forecast) so you can start a new plan from Stage 1. Your active campaign and partner holds remain safely saved in My Plans.',
-                        'Efface votre espace de travail actuel (panneaux, brief, POI et prévision) pour repartir de zéro. Votre campagne active et ses options restent enregistrées dans Mes Plans.',
-                      )
-                    : t(
-                        'Clears all selected boards, brief settings, audience targets, POIs, and forecast results so you can start fresh from Stage 1. Previously saved drafts in My Plans are untouched.',
-                        'Efface tous les panneaux sélectionnés, paramètres du brief, cibles, POI et prévisions pour repartir à zéro à l’étape 1. Vos brouillons enregistrés dans Mes Plans restent intacts.',
-                      )}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="journey-icon"
-                aria-label={t('Close', 'Fermer')}
-                onClick={() => setConfirmResetOpen(false)}
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                className="journey-button"
-                onClick={() => setConfirmResetOpen(false)}
-              >
-                {t('Cancel', 'Annuler')}
-              </button>
-              <button
-                type="button"
-                className="journey-primary"
-                data-testid="confirm-reset-plan-btn"
-                onClick={() => {
-                  work.resetDraft();
-                  setCampaignPlanStatus(null);
-                  setPoiStrategy(null);
-                  setPinnedPlaces([]);
-                  setLocationStudies({});
-                  setInspectedSiteId(null);
-                  setActiveLocationId(null);
-                  setLayerVisibility({
-                    unselectedBoards: true,
-                    recommendedBoards: true,
-                    inPlanBoards: true,
-                    pois: true,
-                    poiRings: true,
-                    trafficFlows: true,
-                    corridorRings: true,
-                    customPlaces: true,
-                    boardFormat: 'all',
-                    relevantOnly: false,
-                    focusSiteIds: null,
-                  });
-                  setMixLens('audience');
-                  setPlanStageState('brief');
-                  setRailTab('plan');
-                  setConfirmResetOpen(false);
-                  if (intent.draftId || intent.campaignId || intent.view || intent.focus) {
-                    router.replace('/planner?new=1');
-                  }
-                }}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                <span>
-                  {commercial.linkedCampaignId
-                    ? t('Start Fresh', 'Nouveau plan')
-                    : t('Reset Plan', 'Réinitialiser')}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
       )}
 
       {work.replacement && (
