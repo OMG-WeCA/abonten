@@ -172,15 +172,15 @@ export class PlanVersionsService {
           COALESCE(f.width, s.width) AS width,
           COALESCE(f.height, s.height) AS height,
           COALESCE(f.units, s.units, 'm') AS units,
-          ST_Y(s.location::geometry) AS latitude,
-          ST_X(s.location::geometry) AS longitude,
+          s.latitude AS latitude,
+          s.longitude AS longitude,
           b.start_date::text AS "startDate",
           b.end_date::text AS "endDate",
           b.status AS status,
           b.hold_expires_at AS "holdExpiresAt",
           b.pending_extension_hours AS "pendingExtensionHours",
           b.pending_extension_requested_at AS "pendingExtensionRequestedAt",
-          front_asset.file_ref AS "photoRef",
+          front_asset.storage_ref AS "photoRef",
           b.rate AS rate,
           COALESCE(q.rack_subtotal, b.rate) AS "rackRate",
           COALESCE(b.currency, c.currency, 'NGN') AS currency
@@ -192,14 +192,14 @@ export class PlanVersionsService {
        LEFT JOIN organizations partner ON partner.id::text = s.organization_id::text
        LEFT JOIN quotes q ON q.booking_id::text = b.id::text
        LEFT JOIN LATERAL (
-         SELECT a.file_ref
+         SELECT a.storage_ref
          FROM site_assets a
          WHERE a.site_id::text = s.id::text
-           AND a.asset_type IN ('photo_front', 'photo_close', 'photo_wide', 'photo_context')
-         ORDER BY CASE a.asset_type
-           WHEN 'photo_front' THEN 0
-           WHEN 'photo_close' THEN 1
-           WHEN 'photo_wide' THEN 2
+           AND a.media_type = 'image'
+         ORDER BY CASE a.kind
+           WHEN 'front' THEN 0
+           WHEN 'context' THEN 1
+           WHEN 'night' THEN 2
            ELSE 3 END,
            a.created_at DESC
          LIMIT 1
