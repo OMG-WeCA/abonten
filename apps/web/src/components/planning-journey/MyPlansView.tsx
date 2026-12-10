@@ -106,6 +106,7 @@ export function MyPlansView({
   hasUnsavedTabDraft,
   onResumeTabDraft,
   onOpenDraft,
+  onOpenCampaign,
   onNewPlan,
   onUploadBrief,
   versionSummaries,
@@ -121,6 +122,7 @@ export function MyPlansView({
   hasUnsavedTabDraft: boolean;
   onResumeTabDraft: () => void;
   onOpenDraft: (draftId: string) => void;
+  onOpenCampaign?: (campaignId: string) => void;
   onNewPlan: () => void;
   onUploadBrief: () => void;
   versionSummaries?: Record<string, MyPlansVersionSummary>;
@@ -544,7 +546,17 @@ export function MyPlansView({
                             )}
                           </div>
                           <div className="flex justify-end gap-2">
-                            {plan.sourceDraftId ? (
+                            {onOpenCampaign ? (
+                              <button
+                                type="button"
+                                data-testid={`open-org-plan-${plan.campaignId}`}
+                                onClick={() => onOpenCampaign(plan.campaignId)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs font-semibold text-foreground hover:border-primary hover:text-primary"
+                              >
+                                <span>{t('Open in Planner', 'Ouvrir')}</span>
+                                <ArrowRight size={13} aria-hidden="true" />
+                              </button>
+                            ) : plan.sourceDraftId ? (
                               <button
                                 type="button"
                                 onClick={() => onOpenDraft(plan.sourceDraftId!)}

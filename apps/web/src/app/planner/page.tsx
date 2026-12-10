@@ -11,6 +11,7 @@ function PlannerWorkspace() {
       key={params.toString()}
       intent={{
         draftId: params.get('draft'),
+        campaignId: params.get('campaign'),
         newPlan: params.get('new') === '1',
         view: params.get('view'),
         focus: params.get('focus'),

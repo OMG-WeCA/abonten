@@ -123,6 +123,7 @@ import './planning-journey.css';
 
 interface JourneyIntent {
   draftId: string | null;
+  campaignId?: string | null;
   newPlan: boolean;
   view: string | null;
   focus: string | null;
@@ -292,7 +293,8 @@ export function PlanningJourney({ intent }: { intent: JourneyIntent }) {
     );
   }
 
-  const showMyPlans = !intent.draftId && !intent.newPlan && !intent.view && !intent.focus;
+  const showMyPlans =
+    !intent.draftId && !intent.campaignId && !intent.newPlan && !intent.view && !intent.focus;
   if (showMyPlans) {
     const orgId = auth.activeOrganization.organizationId;
     const localTabDraft = loadAgencyDraft(auth.profile.id, orgId);
@@ -314,6 +316,7 @@ export function PlanningJourney({ intent }: { intent: JourneyIntent }) {
         hasUnsavedTabDraft={hasUnsavedTabDraft}
         onResumeTabDraft={() => router.push('/planner?view=workspace')}
         onOpenDraft={(id) => router.push(`/planner?draft=${encodeURIComponent(id)}`)}
+        onOpenCampaign={(cid) => router.push(`/planner?campaign=${encodeURIComponent(cid)}`)}
         onNewPlan={() => router.push('/planner?new=1')}
         onUploadBrief={() => router.push('/planner?new=1&focus=brief')}
       />
@@ -364,7 +367,7 @@ function Workspace({
     intent.view === 'inventory' ? 'inventory' : 'plan',
   );
   const [planStage, setPlanStageState] = useState<PlanJourneyStage>(
-    intent.view === 'review'
+    intent.campaignId || intent.view === 'review'
       ? 'hold_send'
       : intent.view === 'models' || intent.view === 'strategy'
         ? 'mix'
@@ -390,6 +393,43 @@ function Workspace({
       .then((res) => setCampaignPlanStatus(res))
       .catch(() => undefined);
   };
+
+  useEffect(() => {
+    if (!intent.campaignId) return;
+    const controller = new AbortController();
+    void getCampaignPlanStatus(orgId, intent.campaignId, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setCampaignPlanStatus(res);
+        setPlanStageState('hold_send');
+        setRailTab('plan');
+        setDraft((current) => ({
+          ...current,
+          currency: res.currency || current.currency,
+          budget: res.totalBudget != null ? String(res.totalBudget) : current.budget,
+          window: {
+            startDate: res.flightStart || current.window.startDate,
+            endDate: res.flightEnd || current.window.endDate,
+          },
+          faces: res.lines.map((l) => ({
+            siteId: l.siteId,
+            faceId: l.faceId,
+          })),
+          commercial: {
+            ...DEFAULT_COMMERCIAL_CONFIG,
+            ...(current.commercial ?? {}),
+            version: 1,
+            linkedCampaignId: res.campaignId,
+            campaignName: res.campaignName,
+            ...(res.clientOrgId ? { clientOrgId: res.clientOrgId } : {}),
+            ...(res.clientName ? { clientName: res.clientName } : {}),
+            activeStage: 'hold_send',
+          },
+        }));
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [orgId, intent.campaignId]);
 
   useEffect(() => {
     if (!commercial.linkedCampaignId) {
