@@ -1,4 +1,5 @@
 'use client';
+import './agency-dialog.css';
 import { useAgencyDialog } from './useAgencyDialog';
 export function PlanningReplacementDialog({
   locale,

@@ -1,0 +1,150 @@
+/* Shared styles for native <dialog class="agency-save-dialog"> modals so routes
+   like /planner (which do not import agency.css) always render centered, styled dialogs. */
+dialog.agency-save-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  margin: auto;
+  padding: 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: var(--color-surface-2);
+  color: var(--color-foreground);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 50%);
+  font-size: 14px;
+}
+
+dialog.agency-save-dialog::backdrop {
+  background: rgb(3 8 20 / 75%);
+  backdrop-filter: blur(4px);
+}
+
+dialog.agency-save-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+dialog.agency-save-dialog h2 {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--color-foreground);
+}
+
+dialog.agency-save-dialog p {
+  margin-top: 12px;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+dialog.agency-save-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 22px;
+}
+
+dialog.agency-save-dialog button {
+  cursor: pointer;
+}
+
+dialog.agency-save-dialog .agency-save-error {
+  color: var(--color-error);
+}
+
+dialog.agency-save-dialog .agency-save-conflict {
+  display: grid;
+  gap: 12px;
+}
+
+dialog.agency-save-dialog .agency-save-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 18px;
+  min-height: 42px;
+  border-radius: 9px;
+  border: 1px solid var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-brand-white);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+dialog.agency-save-dialog .agency-save-primary:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+
+dialog.agency-save-dialog .agency-save-primary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+dialog.agency-save-dialog .agency-secondary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 10px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 9px;
+  background: var(--color-surface);
+  color: var(--color-foreground);
+  border: 1px solid var(--color-border);
+}
+
+dialog.agency-save-dialog .agency-secondary-button:hover:not(:disabled) {
+  background: var(--color-background);
+}
+
+dialog.agency-save-dialog .agency-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 34px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  color: var(--color-muted);
+  background: transparent;
+}
+
+dialog.agency-save-dialog .agency-icon-button:hover {
+  color: var(--color-foreground);
+  background: var(--color-surface);
+}
+
+dialog.agency-save-dialog .agency-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+dialog.agency-save-dialog .agency-field > :is(input, select, textarea) {
+  border: 1px solid var(--color-border);
+  background: var(--color-background);
+  color: var(--color-foreground);
+  border-radius: 8px;
+  min-height: 40px;
+  padding: 8px 12px;
+  width: 100%;
+  font-size: 13px;
+}
+
+dialog.agency-save-dialog :is(input, button):focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}

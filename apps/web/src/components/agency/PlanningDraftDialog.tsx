@@ -1,5 +1,6 @@
 'use client';
 
+import './agency-dialog.css';
 import { useAgencyDialog } from './useAgencyDialog';
 import { Loader2, X } from 'lucide-react';
 import { displayUiText } from '../../lib/display-ui-text';
