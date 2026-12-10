@@ -26,6 +26,17 @@ body {
   color: #ffffff;
 }
 
+/* Prevent iOS/touch Safari auto-zoom on form focus (#1176) */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select,
+  [contenteditable='true'],
+  dialog.agency-save-dialog .agency-field > :is(input, select, textarea) {
+    font-size: max(16px, 1rem);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Page-load fade (first paint)                                        */
 /* ------------------------------------------------------------------ */
