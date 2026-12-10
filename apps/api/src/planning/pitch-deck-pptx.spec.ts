@@ -253,4 +253,103 @@ describe('Step 5: Editable .pptx Client Pitch Pack & Cost-vs-Reach Chart (#1077-
     assert.equal(svg.includes('secret 60-day payment concession'), false);
     assert.equal(svg.includes('Principal Margin'), false);
   });
+
+  it('uses distinct per-face photos on a two-face Lagos unipole without swapping Face A and Face B (#1101)', () => {
+    const sharedSiteId = '00000000-0000-4000-8000-000000000099';
+    const faceAId = '00000000-0000-4000-8000-000000000191';
+    const faceBId = '00000000-0000-4000-8000-000000000192';
+    const agencyCommercial = computePlanCommercialSummary({
+      currency: 'NGN',
+      countryCode: 'NG',
+      budgetAmount: 10_000_000,
+      budgetBasis: 'media_and_production',
+      commercialModel: 'transparent_fee',
+      agencyFeePct: 15,
+      vatPct: 7.5,
+      arconVettingFee: 0,
+      lines: [
+        {
+          siteId: sharedSiteId,
+          faceId: faceAId,
+          siteName: 'Third Mainland Approach Unipole',
+          faceName: 'Face A',
+          vendorName: 'Accra Outdoor Media',
+          market: 'Lagos',
+          format: 'static',
+          illuminated: true,
+          dimensions: '12×4m',
+          facing: 'N',
+          flightDays: 28,
+          billingUnit: 'month',
+          billingQuantity: 1,
+          rateCardTotal: 2_500_000,
+          agencyBuyTotal: 2_500_000,
+          clientMediaTotal: 2_500_000,
+          productionCost: 150_000,
+          permitMode: 'included',
+          startDate: '2027-01-01',
+          endDate: '2027-01-29',
+          holdStatus: 'held',
+          holdExpiresAt: '2026-12-13T18:00:00Z',
+        },
+        {
+          siteId: sharedSiteId,
+          faceId: faceBId,
+          siteName: 'Third Mainland Approach Unipole',
+          faceName: 'Face B',
+          vendorName: 'Accra Outdoor Media',
+          market: 'Lagos',
+          format: 'static',
+          illuminated: true,
+          dimensions: '12×4m',
+          facing: 'S',
+          flightDays: 28,
+          billingUnit: 'month',
+          billingQuantity: 1,
+          rateCardTotal: 2_400_000,
+          agencyBuyTotal: 2_400_000,
+          clientMediaTotal: 2_400_000,
+          productionCost: 150_000,
+          permitMode: 'included',
+          startDate: '2027-01-01',
+          endDate: '2027-01-29',
+          holdStatus: 'held',
+          holdExpiresAt: '2026-12-13T18:00:00Z',
+        },
+      ],
+    });
+
+    const faceAPhoto = makePngWithDimensions(1600, 900); // landscape
+    const faceBPhoto = makePngWithDimensions(900, 1200); // portrait -> distinct placement & media file
+
+    const buf = buildPitchDeckPptx({
+      versionNumber: 1,
+      versionStatus: 'sent',
+      lockedAtIso: '2026-12-10T10:00:00Z',
+      campaignName: 'Two-Face Lagos Proof',
+      agencyName: 'mediaReach OMD Lagos',
+      clientName: 'Unilever West Africa',
+      flightStart: '2027-01-01',
+      flightEnd: '2027-01-29',
+      earliestHoldExpiresAt: '2026-12-13T18:00:00Z',
+      agencyCommercial,
+      audience: null,
+      facePhotos: {
+        [faceAId]: { data: faceAPhoto, ext: 'png' },
+        [faceBId]: { data: faceBPhoto, ext: 'png' },
+      },
+    });
+
+    const entries = readZipEntries(buf);
+    // Both distinct face media files embedded on slide 5
+    assert.ok(entries['ppt/media/site-1-1.png']);
+    assert.ok(entries['ppt/media/site-2-2.png']);
+    const slide5 = entries['ppt/slides/slide5.xml'];
+    const slide5Rels = entries['ppt/slides/_rels/slide5.xml.rels'];
+    assert.equal(slide5Rels.includes('../media/site-1-1.png'), true);
+    assert.equal(slide5Rels.includes('../media/site-2-2.png'), true);
+    // Face A gets landscape cover crop; Face B gets portrait letterbox (cx="1687500")
+    assert.equal(slide5.includes('<a:srcRect l="0" t="12963" r="0" b="12963"/>'), true);
+    assert.equal(slide5.includes('cx="1687500" cy="2250000"'), true);
+  });
 });

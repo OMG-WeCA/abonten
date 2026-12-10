@@ -196,11 +196,15 @@ export class PlanVersionsService {
          FROM site_assets a
          WHERE a.site_id::text = s.id::text
            AND a.media_type = 'image'
-         ORDER BY CASE a.kind
-           WHEN 'front' THEN 0
-           WHEN 'context' THEN 1
-           WHEN 'night' THEN 2
-           ELSE 3 END,
+           AND COALESCE(a.kind, '') <> 'diagram'
+           AND (a.face_id::text = f.id::text OR a.face_id IS NULL)
+         ORDER BY
+           CASE WHEN a.face_id::text = f.id::text THEN 0 ELSE 1 END,
+           CASE a.kind
+             WHEN 'front' THEN 0
+             WHEN 'context' THEN 1
+             WHEN 'night' THEN 2
+             ELSE 3 END,
            a.created_at DESC
          LIMIT 1
        ) front_asset ON true

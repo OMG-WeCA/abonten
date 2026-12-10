@@ -232,7 +232,7 @@ export class PlanVersionsController {
     );
 
     const mapImage = await this.fetchCorridorMapImage(snapshot.agencyCommercial.lines);
-    const sitePhotos = await this.loadSitePhotos(snapshot.agencyCommercial.lines);
+    const facePhotos = await this.loadFacePhotos(snapshot.agencyCommercial.lines);
 
     const buffer = buildPitchDeckPptx({
       versionNumber: entity.versionNumber,
@@ -250,7 +250,7 @@ export class PlanVersionsController {
       agencyCommercial: snapshot.agencyCommercial,
       audience: snapshot.audience ?? null,
       mapImage,
-      sitePhotos,
+      facePhotos,
     });
 
     const slug =
@@ -349,15 +349,19 @@ export class PlanVersionsController {
     }
   }
 
-  /** Load site reference photos from object storage or HTTPS ref (bounded to 1.5MB each). */
-  private async loadSitePhotos(
-    lines: readonly { siteId: string; photoUrl: string | null }[],
+  /** Load per-face reference photos from object storage or HTTPS ref (bounded to 1.5MB each, #1101). */
+  private async loadFacePhotos(
+    lines: readonly { faceId: string; photoUrl: string | null }[],
   ): Promise<Record<string, EmbeddedSlideImage>> {
     const out: Record<string, EmbeddedSlideImage> = {};
-    const seen = new Set<string>();
+    const urlCache = new Map<string, EmbeddedSlideImage | null>();
     for (const line of lines) {
-      if (!line.photoUrl || seen.has(line.siteId)) continue;
-      seen.add(line.siteId);
+      if (!line.photoUrl || out[line.faceId]) continue;
+      if (urlCache.has(line.photoUrl)) {
+        const cached = urlCache.get(line.photoUrl);
+        if (cached) out[line.faceId] = cached;
+        continue;
+      }
       try {
         let buf: Buffer | null = null;
         if (/^https?:\/\//i.test(line.photoUrl)) {
@@ -373,10 +377,15 @@ export class PlanVersionsController {
           const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
           const isJpg = buf[0] === 0xff && buf[1] === 0xd8;
           if (isPng || isJpg) {
-            out[line.siteId] = { data: buf, ext: isPng ? 'png' : 'jpg' };
+            const img: EmbeddedSlideImage = { data: buf, ext: isPng ? 'png' : 'jpg' };
+            urlCache.set(line.photoUrl, img);
+            out[line.faceId] = img;
+            continue;
           }
         }
+        urlCache.set(line.photoUrl, null);
       } catch {
+        urlCache.set(line.photoUrl, null);
         // Missing or unreadable asset falls back gracefully to placeholder box on slide card
       }
     }

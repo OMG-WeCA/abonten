@@ -151,7 +151,9 @@ export interface PitchDeckPptxInput {
   audience: PlanVersionAudienceSnapshot | null;
   /** Optional rendered Mapbox Static API corridor map image showing all numbered boards (#1077, #1078). */
   mapImage?: EmbeddedSlideImage | null;
-  /** Optional site reference photos keyed by siteId (#1078). */
+  /** Preferred per-face reference photos keyed by faceId so Face A and Face B never mix photos (#1101). */
+  facePhotos?: Record<string, EmbeddedSlideImage>;
+  /** Optional site-level fallback reference photos keyed by siteId (#1078). */
   sitePhotos?: Record<string, EmbeddedSlideImage>;
 }
 
@@ -1121,7 +1123,10 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
       const cardW = 5400000;
       const photoH = 2250000;
       const photoY = 980000;
-      const sitePhoto = input.sitePhotos?.[line.siteId];
+      const sitePhoto =
+        input.facePhotos?.[line.faceId] ??
+        input.sitePhotos?.[line.faceId] ??
+        input.sitePhotos?.[line.siteId];
 
       if (sitePhoto) {
         const rId = `rId${2 + idx}`;
