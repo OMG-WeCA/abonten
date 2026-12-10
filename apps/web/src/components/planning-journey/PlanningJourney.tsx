@@ -47,6 +47,8 @@ import {
   budgetBasisLabel,
   computePlanCommercialSummary,
   DEFAULT_COMMERCIAL_CONFIG,
+  defaultCommercialConfigForCountry,
+  marketCommercialDefaults,
   type PlanCommercialLineInput,
 } from '../../lib/plan-commercial';
 import {
@@ -369,7 +371,8 @@ function Workspace({
   );
   const [catalog, setCatalog] = useState<CatalogFilter>('partner');
 
-  const commercial: PlanCommercialConfig = draft.commercial ?? DEFAULT_COMMERCIAL_CONFIG;
+  const commercial: PlanCommercialConfig =
+    draft.commercial ?? defaultCommercialConfigForCountry(draft.country || org.country);
 
   function setCommercial(next: PlanCommercialConfig) {
     setDraft((current) => ({ ...current, commercial: next }));
@@ -985,17 +988,21 @@ function Workspace({
         startDate: ov?.startDate ?? draft.window.startDate,
         endDate: ov?.endDate ?? draft.window.endDate,
         isMustHave: mustHaveSiteIdSet.has(item.ref.siteId),
-        notes: ov?.notes,
+        internalNote: ov?.internalNote ?? ov?.notes,
+        clientNote: ov?.clientNote,
       };
     });
 
     return computePlanCommercialSummary({
       currency: draft.currency || 'NGN',
+      countryCode: draft.country || org.country,
       budgetAmount: budgetAmount !== null && budgetAmount > 0 ? budgetAmount : null,
       budgetBasis: commercial.budgetBasis,
       commercialModel: commercial.commercialModel,
       agencyFeePct: commercial.agencyFeePct,
-      vatPct: commercial.vatPct,
+      vatPct: commercial.vatCustomized
+        ? commercial.vatPct
+        : marketCommercialDefaults(draft.country || org.country).vatPct,
       arconVettingFee: commercial.arconVettingFee,
       lines,
       audience: baseAudience
@@ -1149,9 +1156,19 @@ function Workspace({
   function setMarket(value: string) {
     setDraft((current) => {
       const controls = current.modelControls ?? DEFAULT_MODEL_CONTROLS;
+      const mktDefaults = marketCommercialDefaults(value);
+      const curCommercial = current.commercial ?? defaultCommercialConfigForCountry(value);
       return {
         ...current,
         country: value,
+        commercial: curCommercial.vatCustomized
+          ? curCommercial
+          : {
+              ...curCommercial,
+              vatPct: mktDefaults.vatPct,
+              arconVettingFee: mktDefaults.showVettingByDefault ? curCommercial.arconVettingFee : 0,
+              version: 1,
+            },
         ...(current.planning
           ? {
               planning: {
@@ -1993,15 +2010,6 @@ function Workspace({
         </button>
         <button
           type="button"
-          className="journey-button journey-toolbar-save"
-          disabled={!canPlan}
-          onClick={() => openSave()}
-        >
-          <Save size={15} />
-          <span>{t('Save plan', 'Enregistrer')}</span>
-        </button>
-        <button
-          type="button"
           className="journey-icon journey-theme"
           aria-label={
             theme === 'dark'
@@ -2014,30 +2022,32 @@ function Workspace({
         </button>
       </header>
 
-      <CampaignBriefBar
-        locale={locale}
-        draft={draft}
-        threshold={threshold}
-        open={railTab === 'plan' && planStage === 'brief'}
-        onToggle={() => {
-          setRailCollapsed(false);
-          setInspectedSiteId(null);
-          setPlanStage(railTab === 'plan' && planStage === 'brief' ? 'mix' : 'brief');
-          setMobilePane('rail');
-        }}
-        poiSummary={commercial.poiFocusEnabled || poiStrategy ? briefPoiSummary : null}
-        onOpenStrategy={
-          commercial.poiFocusEnabled || poiStrategy
-            ? () => {
-                setRailCollapsed(false);
-                setInspectedSiteId(null);
-                setMixLens('poi');
-                setPlanStage('mix');
-                setMobilePane('rail');
-              }
-            : undefined
-        }
-      />
+      {!(railTab === 'plan' && planStage === 'brief') && (
+        <CampaignBriefBar
+          locale={locale}
+          draft={draft}
+          threshold={threshold}
+          open={false}
+          onToggle={() => {
+            setRailCollapsed(false);
+            setInspectedSiteId(null);
+            setPlanStage('brief');
+            setMobilePane('rail');
+          }}
+          poiSummary={commercial.poiFocusEnabled || poiStrategy ? briefPoiSummary : null}
+          onOpenStrategy={
+            commercial.poiFocusEnabled || poiStrategy
+              ? () => {
+                  setRailCollapsed(false);
+                  setInspectedSiteId(null);
+                  setMixLens('poi');
+                  setPlanStage('mix');
+                  setMobilePane('rail');
+                }
+              : undefined
+          }
+        />
+      )}
 
       <section
         ref={stageRef}
@@ -2598,11 +2608,21 @@ function Workspace({
               </div>
 
               {railTab === 'plan' && planStage === 'brief' && (
-                <div className="border-t border-border bg-surface-2 p-3">
+                <div className="flex items-center gap-2 border-t border-border bg-surface-2 p-3">
+                  <button
+                    type="button"
+                    className="journey-button shrink-0"
+                    disabled={!canPlan}
+                    data-testid="stage1-save-draft-btn"
+                    onClick={() => openSave()}
+                  >
+                    <Save size={14} aria-hidden="true" />
+                    <span>{t('Save draft', 'Brouillon')}</span>
+                  </button>
                   <button
                     type="button"
                     data-testid="stage1-next-cta"
-                    className="journey-primary journey-wide flex items-center justify-center gap-2"
+                    className="journey-primary flex-1 flex items-center justify-center gap-2"
                     onClick={() => {
                       setMixLens('audience');
                       setPlanStage('mix');
@@ -2883,8 +2903,14 @@ function Workspace({
             aria-pressed={mobilePane === 'rail'}
             onClick={() => setMobilePane('rail')}
           >
-            <Layers size={14} />
-            {t('Boards', 'Panneaux')}
+            <ClipboardList size={14} />
+            {railTab === 'inventory'
+              ? t('Inventory', 'Inventaire')
+              : planStage === 'brief'
+                ? t('1. Brief', '1. Brief')
+                : planStage === 'mix'
+                  ? t('2. Mix', '2. Mix')
+                  : t('3. Hold & Send', '3. Options & Envoi')}
           </button>
           <button
             type="button"

@@ -34,6 +34,7 @@ import { formatMoney, parseAmount } from '../../lib/number-format';
 import {
   budgetBasisLabel,
   DEFAULT_COMMERCIAL_CONFIG,
+  marketCommercialDefaults,
   PLAN_HOLD_WINDOWS_HOURS,
   type PlanCommercialSummary,
 } from '../../lib/plan-commercial';
@@ -182,6 +183,8 @@ export function PlanCart({
     sameCurrencyRack > 0 && agencySavingsAmount > 0
       ? Math.round((agencySavingsAmount / sameCurrencyRack) * 1000) / 10
       : 0;
+  const marketDefaults = marketCommercialDefaults(draft.country);
+  const showVettingField = marketDefaults.showVettingByDefault || commercial.arconVettingFee > 0;
   const knownBudget = commercialSummary.budgetAmount !== null && commercialSummary.budgetAmount > 0;
   const fitKnown = knownBudget && shortlist.length > 0 && budgetSummary.unpricedCount === 0;
   const utilizationPct =
@@ -531,35 +534,40 @@ export function PlanCart({
             )}
             <label className="block space-y-0.5">
               <span className="text-[10px] font-semibold uppercase text-muted">
-                {t('VAT %', 'TVA %')}
+                {marketDefaults.taxLabel} %
               </span>
               <input
                 type="number"
                 min={0}
                 max={100}
-                step={0.5}
+                step={0.25}
                 value={commercial.vatPct}
                 onChange={(e) =>
-                  updateCommercial({ vatPct: Math.max(0, Number(e.target.value) || 0) })
+                  updateCommercial({
+                    vatPct: Math.max(0, Number(e.target.value) || 0),
+                    vatCustomized: true,
+                  })
                 }
                 className="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground"
               />
             </label>
-            <label className="block space-y-0.5">
-              <span className="text-[10px] font-semibold uppercase text-muted">
-                {t('ARCON Vetting', 'Visa ARCON')}
-              </span>
-              <input
-                type="number"
-                min={0}
-                step={50000}
-                value={commercial.arconVettingFee}
-                onChange={(e) =>
-                  updateCommercial({ arconVettingFee: Math.max(0, Number(e.target.value) || 0) })
-                }
-                className="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground"
-              />
-            </label>
+            {showVettingField && (
+              <label className="block space-y-0.5">
+                <span className="text-[10px] font-semibold uppercase text-muted">
+                  {marketDefaults.vettingLabel}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  step={50000}
+                  value={commercial.arconVettingFee}
+                  onChange={(e) =>
+                    updateCommercial({ arconVettingFee: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground"
+                />
+              </label>
+            )}
           </div>
 
           <dl className="space-y-1 border-t border-border pt-2 text-xs">
@@ -577,7 +585,7 @@ export function PlanCart({
             </div>
             {commercialSummary.arconVettingFee > 0 && (
               <div className="flex justify-between text-muted">
-                <dt>{t('Creative Vetting (ARCON · campaign)', 'Validation créative (ARCON)')}</dt>
+                <dt>{marketDefaults.vettingLabel}</dt>
                 <dd className="font-medium text-foreground">
                   {formatMoney(commercialSummary.arconVettingFee, commercialSummary.currency, locale)}
                 </dd>
@@ -585,7 +593,7 @@ export function PlanCart({
             )}
             {commercialSummary.permitPassThroughSubtotal > 0 && (
               <div className="flex justify-between text-muted">
-                <dt>{t('Signage Permits (LASAA pass-through)', 'Permis LASAA (refacturés)')}</dt>
+                <dt>{marketDefaults.permitLabel} ({t('pass-through', 'refacturé')})</dt>
                 <dd className="font-medium text-foreground">
                   {formatMoney(commercialSummary.permitPassThroughSubtotal, commercialSummary.currency, locale)}
                 </dd>
@@ -603,7 +611,7 @@ export function PlanCart({
             )}
             <div className="flex justify-between text-muted">
               <dt>
-                {t('VAT', 'TVA')} ({commercialSummary.vatPct}%)
+                {marketDefaults.taxLabel} ({commercialSummary.vatPct}%)
               </dt>
               <dd className="font-medium text-foreground">
                 {formatMoney(commercialSummary.vatAmount, commercialSummary.currency, locale)}
@@ -829,7 +837,7 @@ export function PlanCart({
 
                 <details className="mt-2 border-t border-border/60 pt-1.5 text-[11px]">
                   <summary className="cursor-pointer select-none font-medium text-muted hover:text-foreground">
-                    {t('Line costs (Production, LASAA permit)', 'Coûts ligne (Production, LASAA)')}
+                    {t(`Line costs & notes (${marketDefaults.permitLabel})`, `Coûts ligne et notes`)}
                   </summary>
                   {(() => {
                     const ov = getLineOverride(item.ref.faceId);
@@ -853,7 +861,7 @@ export function PlanCart({
                           />
                         </label>
                         <label className="block space-y-0.5">
-                          <span className="text-[10px] text-muted">{t('LASAA Permit', 'Permis LASAA')}</span>
+                          <span className="text-[10px] text-muted">{marketDefaults.permitLabel}</span>
                           <select
                             value={permitMode}
                             onChange={(e) =>
@@ -869,7 +877,7 @@ export function PlanCart({
                         </label>
                         {permitMode === 'pass_through' && (
                           <label className="block space-y-0.5">
-                            <span className="text-[10px] text-muted">{t('LASAA Fee', 'Montant LASAA')}</span>
+                            <span className="text-[10px] text-muted">{marketDefaults.permitLabel}</span>
                             <input
                               type="number"
                               min={0}
@@ -906,6 +914,41 @@ export function PlanCart({
                             />
                           </label>
                         )}
+                        <label className="col-span-2 block space-y-0.5">
+                          <span className="text-[10px] text-muted">
+                            {t('Client Schedule Note (shown to client)', 'Note client (visible sur le plan)')}
+                          </span>
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={ov.clientNote ?? ''}
+                            placeholder={t('e.g. Facing inbound commuter traffic', 'ex. Face au trafic entrant')}
+                            onChange={(e) =>
+                              patchLineOverride(item.ref.faceId, {
+                                clientNote: e.target.value || undefined,
+                              })
+                            }
+                            className="w-full rounded border border-border bg-surface-2 px-2 py-1 text-xs text-foreground"
+                          />
+                        </label>
+                        <label className="col-span-2 block space-y-0.5">
+                          <span className="text-[10px] text-warning">
+                            {t('Agency Internal Note (never sent to client)', 'Note interne agence (jamais envoyée au client)')}
+                          </span>
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={ov.internalNote ?? ov.notes ?? ''}
+                            placeholder={t('e.g. Negotiated 60-day payment concession', 'ex. Conditions d’achat négociées')}
+                            onChange={(e) =>
+                              patchLineOverride(item.ref.faceId, {
+                                internalNote: e.target.value || undefined,
+                                notes: undefined,
+                              })
+                            }
+                            className="w-full rounded border border-warning/40 bg-surface-2 px-2 py-1 text-xs text-foreground"
+                          />
+                        </label>
                       </div>
                     );
                   })()}

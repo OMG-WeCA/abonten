@@ -457,6 +457,92 @@ export function JourneyModel({
 
   return (
     <div className="models-tab">
+      {data && base && selectionMatches && selectedFaceIds.length > 0 && (
+        <section
+          className="mb-2.5 rounded-xl border border-border bg-surface-2 p-2.5 space-y-2"
+          aria-label={t('Plan headline KPIs', 'Indicateurs clés du plan')}
+          data-testid="mix-headline-kpis"
+        >
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+            <div className="rounded-lg border border-primary/30 bg-primary/10 px-2 py-1.5">
+              <span className="block text-[10px] font-semibold uppercase text-muted">
+                {t('1+ Reach', 'Portée 1+')}
+              </span>
+              <strong className="text-sm font-bold text-foreground">{fmtNum(reach1!, locale)}</strong>
+              {reach1Pct != null && (
+                <span className="block text-[10px] text-muted">{fmtNum(reach1Pct, locale, 1)}%</span>
+              )}
+            </div>
+            <div className="rounded-lg border border-border bg-surface px-2 py-1.5">
+              <span className="block text-[10px] font-semibold uppercase text-muted">
+                {nVal}+ {t('Reach', 'Portée')}
+              </span>
+              <strong className="text-sm font-bold text-foreground">
+                {reachN != null ? fmtNum(reachN, locale) : '—'}
+              </strong>
+              {reachNPct != null && (
+                <span className="block text-[10px] text-muted">{fmtNum(reachNPct, locale, 1)}%</span>
+              )}
+            </div>
+            <div className="rounded-lg border border-border bg-surface px-2 py-1.5">
+              <span className="block text-[10px] font-semibold uppercase text-muted">
+                {t('Avg Freq', 'Fréq. moy.')}
+              </span>
+              <strong className="text-sm font-bold text-foreground">
+                {base.averageOtsFrequency != null
+                  ? `${fmtNum(base.averageOtsFrequency, locale, 1)}×`
+                  : '—'}
+              </strong>
+              <span className="block text-[10px] text-muted">
+                {fmtNum(base.modeledOtsImpressions, locale)} OTS
+              </span>
+            </div>
+            <div className="rounded-lg border border-border bg-surface px-2 py-1.5">
+              <span className="block text-[10px] font-semibold uppercase text-muted">
+                {t('Media CPM', 'CPM Média')}
+              </span>
+              <strong className="text-sm font-bold text-foreground">
+                {modeledCpm != null ? formatMoney(modeledCpm, currency, locale) : '—'}
+              </strong>
+              <span className="block text-[10px] text-muted">{t('per 1k OTS', '/ 1k ODV')}</span>
+            </div>
+          </div>
+
+          {commercialSummary && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-1.5 text-xs">
+              <span className="text-muted">
+                {t('Against Budget', 'Budget')}:{' '}
+                <strong className="text-foreground">
+                  {formatMoney(commercialSummary.againstBudgetAmount, commercialSummary.currency, locale)}
+                </strong>
+                {commercialSummary.budgetAmount != null && (
+                  <>
+                    {' '}
+                    / {formatMoney(commercialSummary.budgetAmount, commercialSummary.currency, locale)}
+                  </>
+                )}
+                <span className="ml-1 text-[10px]">
+                  ({budgetBasisLabel(commercialSummary.budgetBasis)})
+                </span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                {commercialSummary.againstBudgetPct != null && (
+                  <strong className={commercialSummary.overBudget ? 'text-error' : 'text-success'}>
+                    {commercialSummary.againstBudgetPct}%
+                  </strong>
+                )}
+                {commercialSummary.billedOnTopAmount > 0 && (
+                  <span className="text-[10px] text-muted">
+                    +{formatMoney(commercialSummary.billedOnTopAmount, commercialSummary.currency, locale)}{' '}
+                    {t('on top', 'en sus')}
+                  </span>
+                )}
+              </span>
+            </div>
+          )}
+        </section>
+      )}
+
       {targetLocations && targetLocations.length >= 2 && (
         <section className="models-locations-strip" aria-label={t('Target locations', 'Zones ciblées')}>
           <div className="models-locations-head">

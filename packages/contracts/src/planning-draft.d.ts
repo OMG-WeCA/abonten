@@ -63,6 +63,11 @@ export interface PlanCommercialLineOverride {
   startDate?: string;
   /** Optional per-line exclusive end date (YYYY-MM-DD). */
   endDate?: string;
+  /** Agency-internal commercial note (buying terms, vendor concessions). NEVER shown to clients. */
+  internalNote?: string;
+  /** Client-facing schedule note (shown on client schedule and approval view). */
+  clientNote?: string;
+  /** @deprecated Legacy alias normalized into internalNote (never client-visible). */
   notes?: string;
 }
 
@@ -76,8 +81,10 @@ export interface PlanCommercialConfig {
   commercialModel: PlanCommercialModel;
   /** Applied only when commercialModel === 'transparent_fee' (0..100). */
   agencyFeePct: number;
-  /** VAT / sales tax rate percentage (0..100, default 7.5 for NG). */
+  /** VAT / TVA / sales tax rate percentage (0..100, market-defaulted when unset/auto). */
   vatPct: number;
+  /** True once planner manually edits vatPct so market changes don't overwrite it. */
+  vatCustomized?: boolean;
   /** Campaign-level creative vetting fee (e.g. ARCON in Nigeria). */
   arconVettingFee: number;
   /** Default LASAA / state signage permit handling for lines without an override. */

@@ -180,6 +180,8 @@ describe('plan-commercial canonical math', () => {
           clientMediaTotal: 3_150_000, // client selling rate
           productionCost: 200_000,
           permitMode: 'included',
+          internalNote: 'vendor gave extra 5% for 60-day payment',
+          clientNote: 'Prime evening commuter facing',
         },
       ],
     });
@@ -193,14 +195,57 @@ describe('plan-commercial canonical math', () => {
     const clientView = projectClientCommercialSummary(summary);
     const serialized = JSON.stringify(clientView);
 
-    // Zero leakage of private buying rate, margin, or internal keys
+    // Zero leakage of private buying rate, margin, internalNote, or internal keys (#1037, #1048)
     assert.equal(serialized.includes('2417891'), false);
     assert.equal(serialized.includes('732109'), false);
     assert.equal(serialized.includes('agencyBuy'), false);
     assert.equal(serialized.includes('agencyMargin'), false);
     assert.equal(serialized.includes('agencyDiscount'), false);
+    assert.equal(serialized.includes('60-day payment'), false);
+    assert.equal(serialized.includes('internalNote'), false);
+    assert.equal(clientView.lines[0].clientNote, 'Prime evening commuter facing');
     assert.equal(clientView.mediaSubtotal, 3_150_000);
     assert.equal(clientView.grandTotalPayable, summary.grandTotalPayable);
+  });
+
+  it('defaults tax and regulatory labels by WeCA market (Douala CM XAF uses 19.25% TVA, no Nigerian LASAA/ARCON, #1049)', () => {
+    const summary = computePlanCommercialSummary({
+      currency: 'XAF',
+      countryCode: 'CM',
+      budgetAmount: 15_000_000,
+      budgetBasis: 'media_and_production',
+      commercialModel: 'transparent_fee',
+      agencyFeePct: 10,
+      // vatPct intentionally omitted -> defaults to Cameroon 19.25% TVA
+      arconVettingFee: 0,
+      lines: [
+        {
+          siteId: '00000000-0000-4000-8000-000000000040',
+          faceId: '00000000-0000-4000-8000-000000000140',
+          siteName: 'Boulevard de la Liberté Douala',
+          faceName: 'Face A',
+          market: 'Douala',
+          flightDays: 28,
+          billingUnit: 'month',
+          billingQuantity: 1,
+          rateCardTotal: 10_000_000,
+          agencyBuyTotal: 10_000_000,
+          productionCost: 0,
+          permitMode: 'included',
+        },
+      ],
+    });
+
+    assert.equal(summary.countryCode, 'CM');
+    assert.equal(summary.vatPct, 19.25);
+    assert.equal(summary.taxLabel, 'TVA');
+    assert.equal(summary.permitLabel, 'Municipal Signage Permit');
+    assert.equal(summary.permitLabel.includes('LASAA'), false);
+    assert.equal(summary.vettingLabel.includes('ARCON'), false);
+    // 10,000,000 media + 1,000,000 agency fee = 11,000,000 * 19.25% = 2,117,500
+    assert.equal(summary.agencyFee, 1_000_000);
+    assert.equal(summary.vatAmount, 2_117_500);
+    assert.equal(summary.grandTotalPayable, 13_117_500);
   });
 
   it('auto-detects lapsed holds against reference clock (#1029)', () => {

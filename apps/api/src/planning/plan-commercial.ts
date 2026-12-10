@@ -33,18 +33,97 @@ export const PLAN_PERMIT_MODES: readonly PlanPermitMode[] = ['included', 'pass_t
 export const PLAN_JOURNEY_STAGES: readonly PlanJourneyStage[] = ['brief', 'mix', 'hold_send'];
 export const PLAN_HOLD_WINDOWS_HOURS = [48, 72, 120, 168] as const;
 
-export const DEFAULT_COMMERCIAL_CONFIG: PlanCommercialConfig = {
-  version: 1,
-  budgetBasis: 'media_and_production',
-  commercialModel: 'transparent_fee',
-  agencyFeePct: 8,
-  vatPct: 7.5,
-  arconVettingFee: 0,
-  permitDefaultMode: 'included',
-  holdWindowHours: 72,
-  poiFocusEnabled: false,
-  activeStage: 'brief',
+export interface MarketCommercialDefaults {
+  countryCode: string;
+  vatPct: number;
+  taxLabel: string;
+  permitLabel: string;
+  vettingLabel: string;
+  showVettingByDefault: boolean;
+  defaultCurrency: string;
+}
+
+const MARKET_COMMERCIAL_DEFAULTS: Record<string, MarketCommercialDefaults> = {
+  NG: {
+    countryCode: 'NG',
+    vatPct: 7.5,
+    taxLabel: 'VAT',
+    permitLabel: 'LASAA Signage Permit',
+    vettingLabel: 'ARCON Creative Vetting',
+    showVettingByDefault: true,
+    defaultCurrency: 'NGN',
+  },
+  GH: {
+    countryCode: 'GH',
+    vatPct: 21,
+    taxLabel: 'VAT + Levies',
+    permitLabel: 'Municipal Signage Permit',
+    vettingLabel: 'Creative Vetting',
+    showVettingByDefault: false,
+    defaultCurrency: 'GHS',
+  },
+  CI: {
+    countryCode: 'CI',
+    vatPct: 18,
+    taxLabel: 'TVA',
+    permitLabel: 'Municipal Signage Permit',
+    vettingLabel: 'Creative Vetting',
+    showVettingByDefault: false,
+    defaultCurrency: 'XOF',
+  },
+  BJ: {
+    countryCode: 'BJ',
+    vatPct: 18,
+    taxLabel: 'TVA',
+    permitLabel: 'Municipal Signage Permit',
+    vettingLabel: 'Creative Vetting',
+    showVettingByDefault: false,
+    defaultCurrency: 'XOF',
+  },
+  CM: {
+    countryCode: 'CM',
+    vatPct: 19.25,
+    taxLabel: 'TVA',
+    permitLabel: 'Municipal Signage Permit',
+    vettingLabel: 'Creative Vetting',
+    showVettingByDefault: false,
+    defaultCurrency: 'XAF',
+  },
 };
+
+export function marketCommercialDefaults(countryCode?: string | null): MarketCommercialDefaults {
+  const code = (countryCode ?? '').trim().toUpperCase();
+  return (
+    MARKET_COMMERCIAL_DEFAULTS[code] ?? {
+      countryCode: code || 'WECA',
+      vatPct: 0,
+      taxLabel: 'VAT / Tax',
+      permitLabel: 'Signage Permit',
+      vettingLabel: 'Creative Vetting',
+      showVettingByDefault: false,
+      defaultCurrency: 'USD',
+    }
+  );
+}
+
+export function defaultCommercialConfigForCountry(countryCode?: string | null): PlanCommercialConfig {
+  const market = marketCommercialDefaults(countryCode);
+  return {
+    version: 1,
+    budgetBasis: 'media_and_production',
+    commercialModel: 'transparent_fee',
+    agencyFeePct: 8,
+    vatPct: market.vatPct,
+    arconVettingFee: 0,
+    permitDefaultMode: 'included',
+    holdWindowHours: 72,
+    poiFocusEnabled: false,
+    activeStage: 'brief',
+  };
+}
+
+export const DEFAULT_COMMERCIAL_CONFIG: PlanCommercialConfig =
+  defaultCommercialConfigForCountry('NG');
 
 export type PlanHoldStatus =
   | 'not_held'
@@ -85,6 +164,11 @@ export interface PlanCommercialLineInput {
   holdStatus?: PlanHoldStatus;
   holdExpiresAt?: string | null;
   isMustHave?: boolean;
+  /** Agency-internal commercial note (buying terms, concessions). NEVER exposed to clients. */
+  internalNote?: string;
+  /** Client-facing schedule note (shown in client schedule and approval view). */
+  clientNote?: string;
+  /** @deprecated Legacy alias routed to internalNote (never client-visible). */
   notes?: string;
 }
 
@@ -98,11 +182,14 @@ export interface PlanCommercialAudienceInput {
 
 export interface PlanCommercialSummaryInput {
   currency: string;
+  /** Optional ISO country code (NG, GH, CI, BJ, CM) to resolve market tax/regulatory labels & default VAT. */
+  countryCode?: string | null;
   budgetAmount: number | null;
   budgetBasis: PlanBudgetBasis;
   commercialModel: PlanCommercialModel;
   agencyFeePct: number;
-  vatPct: number;
+  /** Optional explicit VAT %; defaults to marketCommercialDefaults(countryCode).vatPct when undefined. */
+  vatPct?: number;
   arconVettingFee: number;
   fxRef?: string | null;
   lines: readonly PlanCommercialLineInput[];
@@ -149,16 +236,19 @@ export interface AgencyPlanCommercialLine {
   effectiveHoldStatus: PlanHoldStatus;
   holdExpiresAt: string | null;
   isMustHave: boolean;
-  notes: string;
+  /** INTERNAL ONLY — buying terms, vendor concessions. Stripped in ClientPlanCommercialLine. */
+  internalNote: string;
+  /** Client-facing schedule note. */
+  clientNote: string;
 }
 
 /**
  * Client-safe line shape: structurally omits agencyBuyTotal, agencyBuyUnitRate,
- * agencyDiscountPct, and agencyMargin so private buying terms can never leak.
+ * agencyDiscountPct, agencyMargin, and internalNote so private buying terms can never leak.
  */
 export type ClientPlanCommercialLine = Omit<
   AgencyPlanCommercialLine,
-  'agencyBuyTotal' | 'agencyBuyUnitRate' | 'agencyDiscountPct' | 'agencyMargin'
+  'agencyBuyTotal' | 'agencyBuyUnitRate' | 'agencyDiscountPct' | 'agencyMargin' | 'internalNote'
 >;
 
 export interface PlanHoldSummary {
@@ -176,6 +266,10 @@ export interface PlanHoldSummary {
 
 export interface PlanCommercialSummary {
   currency: string;
+  countryCode: string;
+  taxLabel: string;
+  permitLabel: string;
+  vettingLabel: string;
   fxRef: string | null;
   budgetAmount: number | null;
   budgetBasis: PlanBudgetBasis;
@@ -269,6 +363,7 @@ export function computePlanCommercialSummary(
   input: PlanCommercialSummaryInput,
 ): PlanCommercialSummary {
   const nowMs = input.nowMs ?? Date.now();
+  const market = marketCommercialDefaults(input.countryCode);
   const commercialModel: PlanCommercialModel =
     input.commercialModel === 'principal_margin' ? 'principal_margin' : 'transparent_fee';
   const budgetBasis: PlanBudgetBasis = PLAN_BUDGET_BASES.includes(input.budgetBasis)
@@ -278,7 +373,8 @@ export function computePlanCommercialSummary(
   // Enforce mutual exclusivity: never charge an agency fee on top of principal margin.
   const effectiveAgencyFeePct =
     commercialModel === 'transparent_fee' ? clampPct(input.agencyFeePct) : 0;
-  const vatPct = clampPct(input.vatPct);
+  const vatPct =
+    input.vatPct !== undefined ? clampPct(input.vatPct) : clampPct(market.vatPct);
   const arconVettingFee = nonNegative(input.arconVettingFee);
 
   const lines: AgencyPlanCommercialLine[] = input.lines.map((raw) => {
@@ -349,7 +445,8 @@ export function computePlanCommercialSummary(
       effectiveHoldStatus,
       holdExpiresAt,
       isMustHave: raw.isMustHave === true,
-      notes: raw.notes?.trim() || '',
+      internalNote: (raw.internalNote ?? raw.notes ?? '').trim(),
+      clientNote: (raw.clientNote ?? '').trim(),
     };
   });
 
@@ -384,16 +481,16 @@ export function computePlanCommercialSummary(
   if (budgetBasis === 'media_only') {
     againstBudgetAmount = mediaSubtotal;
     if (productionSubtotal > 0) billedOnTopLabels.push('Production');
-    if (arconVettingFee > 0) billedOnTopLabels.push('ARCON');
-    if (permitPassThroughSubtotal > 0) billedOnTopLabels.push('Signage permits');
+    if (arconVettingFee > 0) billedOnTopLabels.push(market.vettingLabel);
+    if (permitPassThroughSubtotal > 0) billedOnTopLabels.push(market.permitLabel);
     if (agencyFee > 0) billedOnTopLabels.push('Agency fee');
-    if (vatAmount > 0) billedOnTopLabels.push('VAT');
+    if (vatAmount > 0) billedOnTopLabels.push(market.taxLabel);
   } else if (budgetBasis === 'media_and_production') {
     againstBudgetAmount = roundMoney(
       mediaSubtotal + productionAndVettingSubtotal + permitPassThroughSubtotal,
     );
     if (agencyFee > 0) billedOnTopLabels.push('Agency fee');
-    if (vatAmount > 0) billedOnTopLabels.push('VAT');
+    if (vatAmount > 0) billedOnTopLabels.push(market.taxLabel);
   } else {
     againstBudgetAmount = grandTotalPayable;
   }
@@ -491,6 +588,10 @@ export function computePlanCommercialSummary(
 
   return {
     currency: input.currency,
+    countryCode: market.countryCode,
+    taxLabel: market.taxLabel,
+    permitLabel: market.permitLabel,
+    vettingLabel: market.vettingLabel,
     fxRef: input.fxRef ?? null,
     budgetAmount: validBudget,
     budgetBasis,
@@ -573,11 +674,15 @@ export function projectClientCommercialSummary(
     effectiveHoldStatus: line.effectiveHoldStatus,
     holdExpiresAt: line.holdExpiresAt,
     isMustHave: line.isMustHave,
-    notes: line.notes,
+    clientNote: line.clientNote,
   }));
 
   return {
     currency: summary.currency,
+    countryCode: summary.countryCode,
+    taxLabel: summary.taxLabel,
+    permitLabel: summary.permitLabel,
+    vettingLabel: summary.vettingLabel,
     fxRef: summary.fxRef,
     budgetAmount: summary.budgetAmount,
     budgetBasis: summary.budgetBasis,
@@ -704,6 +809,7 @@ export function normalizeCommercialConfig(value: unknown): PlanCommercialConfig 
     'commercialModel',
     'agencyFeePct',
     'vatPct',
+    'vatCustomized',
     'arconVettingFee',
     'permitDefaultMode',
     'holdWindowHours',
@@ -812,6 +918,8 @@ export function normalizeCommercialConfig(value: unknown): PlanCommercialConfig 
         'permitCost',
         'startDate',
         'endDate',
+        'internalNote',
+        'clientNote',
         'notes',
       ]);
       if (typeof row.faceId !== 'string' || !UUID_RE.test(row.faceId)) {
@@ -849,12 +957,26 @@ export function normalizeCommercialConfig(value: unknown): PlanCommercialConfig 
         }
         out.endDate = row.endDate;
       }
-      if (row.notes !== undefined) {
+      if (row.internalNote !== undefined) {
+        const cleaned = assertBoundedString(row.internalNote, 200);
+        if (cleaned) out.internalNote = cleaned;
+      } else if (row.notes !== undefined) {
+        // Legacy notes migrate strictly into internalNote (never client-visible).
         const cleaned = assertBoundedString(row.notes, 200);
-        if (cleaned) out.notes = cleaned;
+        if (cleaned) out.internalNote = cleaned;
+      }
+      if (row.clientNote !== undefined) {
+        const cleaned = assertBoundedString(row.clientNote, 200);
+        if (cleaned) out.clientNote = cleaned;
       }
       return out;
     });
+  }
+
+  let vatCustomized: boolean | undefined;
+  if (input.vatCustomized !== undefined) {
+    if (typeof input.vatCustomized !== 'boolean') throw new Error('Invalid vatCustomized.');
+    vatCustomized = input.vatCustomized;
   }
 
   return {
@@ -866,6 +988,7 @@ export function normalizeCommercialConfig(value: unknown): PlanCommercialConfig 
     commercialModel,
     agencyFeePct,
     vatPct,
+    ...(vatCustomized !== undefined ? { vatCustomized } : {}),
     arconVettingFee,
     permitDefaultMode,
     ...(holdWindowHours !== undefined ? { holdWindowHours } : {}),
