@@ -582,7 +582,7 @@ function Workspace({
   const [workspaceNotice, setWorkspaceNotice] = useState<{
     message: string;
     tone?: 'info' | 'warning';
-    undoFaces?: AgencyDraftFace[];
+    undoMix?: { faces: AgencyDraftFace[]; studyId?: string };
   } | null>(() => {
     if (typeof window === 'undefined') return null;
     try {
@@ -2066,12 +2066,21 @@ function Workspace({
     setRailTab('plan');
   }
 
+  // Hide Clear-mix Undo as soon as the planner starts building a new mix (#1150)
+  useEffect(() => {
+    if (workspaceNotice?.undoMix && draft.faces.length > 0) {
+      setWorkspaceNotice(null);
+    }
+  }, [draft.faces.length, workspaceNotice?.undoMix]);
+
   /**
-   * Stage 2 non-destructive 'Clear mix' (#1143): removes selected boards & forecast/POIs
-   * while keeping brief, client, budget, flight dates, and audience targets intact (with 1-click Undo).
+   * Stage 2 non-destructive 'Clear mix' (#1143, #1150): removes only the selected boards
+   * and forecast link while keeping brief, client, budget, flight dates, audience targets,
+   * pinned places, and POI strategy intact — with 1-click Undo restoring both boards and studyId.
    */
   function handleClearMix() {
     const prevFaces = draft.faces;
+    const prevStudyId = draft.modelControls?.studyId;
     setDraft((current) => ({
       ...current,
       faces: [],
@@ -2079,17 +2088,17 @@ function Workspace({
         ? { ...current.modelControls, studyId: undefined }
         : undefined,
     }));
-    setPoiStrategy(null);
-    setPinnedPlaces([]);
     setLocationStudies({});
     setInspectedSiteId(null);
     setWorkspaceNotice({
       tone: 'info',
       message: t(
-        `Cleared mix${prevFaces.length > 0 ? ` (${prevFaces.length} ${prevFaces.length === 1 ? 'face' : 'faces'})` : ''} — brief, budget, and audience kept.`,
-        `Mix effacé${prevFaces.length > 0 ? ` (${prevFaces.length} faces)` : ''} — brief, budget et cible conservés.`,
+        `Cleared mix${prevFaces.length > 0 ? ` (${prevFaces.length} ${prevFaces.length === 1 ? 'face' : 'faces'})` : ''} — brief, POIs, and audience kept.`,
+        `Mix effacé${prevFaces.length > 0 ? ` (${prevFaces.length} faces)` : ''} — brief, POI et cible conservés.`,
       ),
-      ...(prevFaces.length > 0 ? { undoFaces: prevFaces } : {}),
+      ...(prevFaces.length > 0 || prevStudyId
+        ? { undoMix: { faces: prevFaces, studyId: prevStudyId } }
+        : {}),
     });
   }
 
@@ -2523,14 +2532,25 @@ function Workspace({
                 >
                   <span className="leading-snug">{workspaceNotice.message}</span>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {workspaceNotice.undoFaces && workspaceNotice.undoFaces.length > 0 && (
+                    {workspaceNotice.undoMix && (
                       <button
                         type="button"
                         data-testid="undo-clear-mix-btn"
                         className="rounded border border-primary/40 bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-foreground hover:border-primary"
                         onClick={() => {
-                          const restore = workspaceNotice.undoFaces!;
-                          setDraft((current) => ({ ...current, faces: restore }));
+                          const restore = workspaceNotice.undoMix!;
+                          setDraft((current) => ({
+                            ...current,
+                            faces: restore.faces,
+                            ...(restore.studyId && current.modelControls
+                              ? {
+                                  modelControls: {
+                                    ...current.modelControls,
+                                    studyId: restore.studyId,
+                                  },
+                                }
+                              : {}),
+                          }));
                           setWorkspaceNotice(null);
                         }}
                       >
@@ -3021,10 +3041,10 @@ function Workspace({
                     type="button"
                     data-testid="stage2-clear-mix-btn"
                     className="journey-button shrink-0"
-                    disabled={draft.faces.length === 0 && !study.result && !poiStrategy}
+                    disabled={draft.faces.length === 0 && !study.result}
                     title={t(
-                      'Remove selected boards and forecast while keeping your brief, budget, and audience',
-                      'Effacer les panneaux et prévisions tout en conservant le brief et la cible',
+                      'Remove selected boards and forecast while keeping your brief, POIs, and audience',
+                      'Effacer les panneaux et prévisions tout en conservant le brief, les POI et la cible',
                     )}
                     onClick={handleClearMix}
                   >
