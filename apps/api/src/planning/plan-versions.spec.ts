@@ -329,6 +329,19 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
     assert.equal(approved.approvalNote, 'PO-UNI-2027-01');
 
     // 6. Emeka confirms exact approved v2 lines -> calls BookingService.confirmBooking for exact booking
+    // First verify rate drift after approval is rejected (#1069)
+    const originalRate = liveRows[0].rate;
+    liveRows[0].rate = originalRate + 100_000;
+    await assert.rejects(
+      () =>
+        service.confirmApprovedVersion(
+          { userId: EMEKA_ID, organizationId: AGENCY_ORG },
+          v2.id,
+        ),
+      ConflictException,
+    );
+    liveRows[0].rate = originalRate;
+
     const confirmed = await service.confirmApprovedVersion(
       { userId: EMEKA_ID, organizationId: AGENCY_ORG },
       v2.id,
@@ -337,5 +350,194 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
     assert.deepEqual(confirmedBookings, [BOOKING_ID]);
     assert.equal(campaign.status, 'booked');
     assert.equal(audits.some((a) => a.action === 'plan.version_confirmed'), true);
+  });
+
+  it('requires media partner approval for hold extensions — agency cannot self-extend (#1068)', async () => {
+    const AGENCY_ORG = '00000000-0000-4000-8000-000000000001';
+    const PARTNER_ORG = '00000000-0000-4000-8000-000000000003';
+    const OTHER_PARTNER_ORG = '00000000-0000-4000-8000-000000000004';
+    const CAMPAIGN_ID = '00000000-0000-4000-8000-000000000020';
+    const BOOKING_ID = '00000000-0000-4000-8000-000000000502';
+    const AMA_ID = '00000000-0000-4000-8000-000000000301';
+    const AISHA_ID = '00000000-0000-4000-8000-000000000101';
+
+    const originalExpiry = new Date(Date.now() + 24 * 3_600_000);
+    const booking: BookingEntity = {
+      id: BOOKING_ID,
+      campaignItemId: '00000000-0000-4000-8000-000000000602',
+      faceId: '00000000-0000-4000-8000-000000000402',
+      startDate: '2027-01-01',
+      endDate: '2027-02-01',
+      status: 'held',
+      holdExpiresAt: originalExpiry,
+      rate: 2_000_000,
+      currency: 'NGN',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const notifications: NotificationEntity[] = [];
+    const audits: AuditLogEntity[] = [];
+
+    const fakeManager = {
+      getRepository(entity: unknown) {
+        if (entity === CampaignEntity) {
+          return {
+            findOne: async () => ({
+              id: CAMPAIGN_ID,
+              organizationId: AGENCY_ORG,
+              name: 'Accra Launch',
+              currency: 'GHS',
+              status: 'booking',
+            }),
+          };
+        }
+        if (entity === BookingEntity) {
+          return {
+            findOne: async () => booking,
+            save: async (rec: BookingEntity) => Object.assign(booking, rec),
+          };
+        }
+        if (entity === OrganizationEntity) {
+          return { findOne: async () => ({ id: AGENCY_ORG, name: 'mediaReach OMD' }) };
+        }
+        if (entity === PlanVersionEntity) {
+          return { find: async () => [] };
+        }
+        if (entity === NotificationEntity) {
+          return {
+            create: (d: Partial<NotificationEntity>) => d as NotificationEntity,
+            save: async (rec: NotificationEntity) => {
+              notifications.push(rec);
+              return rec;
+            },
+          };
+        }
+        if (entity === AuditLogEntity) {
+          return {
+            create: (d: Partial<AuditLogEntity>) => d as AuditLogEntity,
+            save: async (rec: AuditLogEntity) => {
+              audits.push(rec);
+              return rec;
+            },
+          };
+        }
+        throw new Error(`Unexpected repo ${String(entity)}`);
+      },
+      query: async (sql: string) => {
+        if (sql.includes('FROM campaign_items ci')) {
+          return [
+            {
+              bookingId: BOOKING_ID,
+              campaignItemId: booking.campaignItemId,
+              siteId: '00000000-0000-4000-8000-000000000302',
+              faceId: booking.faceId,
+              siteCode: 'ACC-01',
+              siteName: 'Airport Bypass Unipole',
+              faceLabel: 'A',
+              vendorName: 'Accra Outdoor Media',
+              market: 'Accra',
+              country: 'GH',
+              format: 'static',
+              orientationDeg: 90,
+              illuminationType: 'backlit',
+              width: 12,
+              height: 4,
+              units: 'm',
+              latitude: 5.6,
+              longitude: -0.18,
+              startDate: '2027-01-01',
+              endDate: '2027-02-01',
+              status: booking.status,
+              holdExpiresAt: booking.holdExpiresAt,
+              rate: 2_000_000,
+              rackRate: 2_000_000,
+              currency: 'GHS',
+            },
+          ];
+        }
+        if (sql.includes('FROM bookings b') && sql.includes('memberships m')) {
+          return [
+            {
+              bookingId: BOOKING_ID,
+              partnerOrgId: PARTNER_ORG,
+              siteName: 'Airport Bypass Unipole',
+              userId: AMA_ID,
+            },
+          ];
+        }
+        if (sql.includes('AS "partnerOrgId"')) {
+          return [
+            {
+              partnerOrgId: PARTNER_ORG,
+              agencyOrgId: AGENCY_ORG,
+              campaignId: CAMPAIGN_ID,
+              siteName: 'Airport Bypass Unipole',
+            },
+          ];
+        }
+        if (sql.includes('FROM memberships')) {
+          return [{ userId: AISHA_ID }];
+        }
+        return [];
+      },
+    };
+
+    const service = new PlanVersionsService(
+      { transaction: async <T>(fn: (m: unknown) => Promise<T>) => fn(fakeManager) } as never,
+      { expireStaleHolds: async () => [] } as never,
+    );
+
+    // 1. Agency requests extension -> holdExpiresAt MUST NOT change, partner ama@ is notified
+    await service.extendCampaignHolds(
+      { userId: AISHA_ID, organizationId: AGENCY_ORG },
+      CAMPAIGN_ID,
+      168,
+    );
+    assert.equal(booking.holdExpiresAt?.getTime(), originalExpiry.getTime());
+    assert.equal(
+      notifications.some(
+        (n) => n.userId === AMA_ID && n.eventType === 'booking.hold_extension_requested',
+      ),
+      true,
+    );
+
+    // 2. Different partner org cannot answer
+    await assert.rejects(
+      () =>
+        service.respondToHoldExtension(
+          { userId: AMA_ID, organizationId: OTHER_PARTNER_ORG },
+          BOOKING_ID,
+          'accept',
+          168,
+        ),
+      ForbiddenException,
+    );
+
+    // 3. Accra Outdoor Media (ama@) declines -> holdExpiresAt stays unchanged, agency notified
+    const declined = await service.respondToHoldExtension(
+      { userId: AMA_ID, organizationId: PARTNER_ORG },
+      BOOKING_ID,
+      'decline',
+      168,
+      'Another buyer queued',
+    );
+    assert.equal(declined.decision, 'decline');
+    assert.equal(booking.holdExpiresAt?.getTime(), originalExpiry.getTime());
+    assert.equal(
+      notifications.some(
+        (n) => n.userId === AISHA_ID && n.eventType === 'booking.hold_extension_declined',
+      ),
+      true,
+    );
+
+    // 4. Partner accepts 7d extension -> holdExpiresAt moves forward
+    const accepted = await service.respondToHoldExtension(
+      { userId: AMA_ID, organizationId: PARTNER_ORG },
+      BOOKING_ID,
+      'accept',
+      168,
+    );
+    assert.equal(accepted.decision, 'accept');
+    assert.ok((booking.holdExpiresAt?.getTime() ?? 0) > originalExpiry.getTime());
   });
 });

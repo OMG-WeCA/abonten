@@ -35,6 +35,7 @@ import { planningDays, planningLastDay } from '../../lib/agency-planning';
 import { createCampaignFromPlan, listBrandClients } from '../../lib/booking-api';
 import {
   confirmApprovedPlanVersion,
+  downloadPlanPitchDeckPptx,
   downloadPlanScheduleXlsx,
   extendCampaignHolds,
   lockPlanVersion,
@@ -550,12 +551,15 @@ export function PlanCart({
                           commercial.holdWindowHours ?? 72,
                         );
                         setVersionNotice(
-                          t('Partner hold window extended.', 'Durée d’option prolongée.'),
+                          t(
+                            'Hold extension requested — partner notified to accept or decline.',
+                            'Prolongation demandée — le partenaire a été notifié.',
+                          ),
                         );
                         onRefreshCampaignStatus?.(campaignPlanStatus.campaignId);
                       } catch (err) {
                         setVersionError(
-                          err instanceof Error ? err.message : t('Could not extend holds.', 'Échec de prolongation.'),
+                          err instanceof Error ? err.message : t('Could not request extension.', 'Échec de demande.'),
                         );
                       } finally {
                         setVersionBusy(null);
@@ -564,7 +568,9 @@ export function PlanCart({
                   }}
                   className="rounded-md border border-border bg-surface px-2.5 py-1 text-[11px] font-semibold text-foreground hover:border-primary disabled:opacity-50"
                 >
-                  {versionBusy === 'extend' ? t('Extending…', 'En cours…') : t('Extend Holds', 'Prolonger')}
+                  {versionBusy === 'extend'
+                    ? t('Requesting…', 'Envoi…')
+                    : t('Request Extension', 'Demander prolongation')}
                 </button>
               )}
               <button
@@ -833,6 +839,21 @@ export function PlanCart({
                     >
                       <Download size={10} aria-hidden="true" />
                       {t('Client Schedule (.xlsx)', 'Plan Client (.xlsx)')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`export-pptx-v${ver.versionNumber}`}
+                      onClick={() => {
+                        void downloadPlanPitchDeckPptx(ver.id, orgId).catch((err) =>
+                          setVersionError(
+                            err instanceof Error ? err.message : t('Export failed.', 'Échec export.'),
+                          ),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-foreground hover:border-primary"
+                    >
+                      <Download size={10} aria-hidden="true" />
+                      {t('Pitch Pack (.pptx)', 'Présentation (.pptx)')}
                     </button>
                     <button
                       type="button"

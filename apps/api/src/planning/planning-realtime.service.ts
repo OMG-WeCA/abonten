@@ -570,6 +570,18 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
   },
   {
     type: 'function',
+    name: 'export_media_schedule',
+    description:
+      'Navigate the planner straight to Stage 3 (Hold & Send) deliverables to download the Client Schedule (.xlsx), Agency Internal Schedule (.xlsx), or editable Client Pitch Pack (.pptx) for a locked plan version.',
+    parameters: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['xlsx_client', 'xlsx_agency', 'pptx_pitch'] },
+      },
+    },
+  },
+  {
+    type: 'function',
     name: 'update_campaign_brief',
     description:
       'Update the canonical working campaign brief live in the workspace: budget, currency, flight dates, reach/frequency objective, minimum OTS frequency (N+), optional local corridor coverageGoalPct, and primary/secondary demographic targeting (gender/sex, WorldPop age bands or agePreset like 18_plus / 20_34 / 25_44, and SEC classes A, B, C1, C2, D, E).',
@@ -2320,6 +2332,25 @@ export class PlanningRealtimeService {
             label: `Opened ${stage ? `Plan · ${stage}` : tab === 'models' ? 'Plan · Mix' : tab}`,
             output: { tab, ...(stage ? { stage } : {}) },
             uiActions: [{ type: 'open_tab', tab, ...(stage ? { stage } : {}) }],
+          };
+          break;
+        }
+
+        case 'export_media_schedule': {
+          const fmt = asString(args.format, 24) || 'xlsx_client';
+          response = {
+            sessionId,
+            callId,
+            contextKey,
+            toolName,
+            status: 'succeeded',
+            label: `Opened Hold & Send deliverables (${fmt})`,
+            output: {
+              format: fmt,
+              guidance:
+                'Opened Stage 3 (Hold & Send). Lock a version snapshot (vN) after placing partner holds to download Client Schedule (.xlsx), Agency Internal (.xlsx), or Client Pitch Pack (.pptx).',
+            },
+            uiActions: [{ type: 'open_tab', tab: 'plan', stage: 'hold_send' }],
           };
           break;
         }

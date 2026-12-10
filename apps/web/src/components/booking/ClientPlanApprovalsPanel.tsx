@@ -6,6 +6,7 @@ import { CheckCircle2, Clock, Download, FileCheck2, ShieldAlert } from 'lucide-r
 import type { ClientApprovalRecord } from '@abonten/contracts/plan-versions';
 import {
   approveClientPlanVersion,
+  downloadPlanPitchDeckPptx,
   downloadPlanScheduleXlsx,
   listClientApprovals,
 } from '../../lib/plan-versions-api';
@@ -334,7 +335,24 @@ export function ClientPlanApprovalsPanel() {
                       className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground hover:border-primary"
                     >
                       <Download size={13} aria-hidden="true" />
-                      <span>{t('Download Schedule (.xlsx)', 'Télécharger (.xlsx)')}</span>
+                      <span>{t('Schedule (.xlsx)', 'Plan (.xlsx)')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`client-download-pptx-v${item.versionNumber}`}
+                      onClick={() => {
+                        void downloadPlanPitchDeckPptx(item.id, orgId).catch((err) =>
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : t('Could not download pitch pack.', 'Échec du téléchargement.'),
+                          ),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground hover:border-primary"
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>{t('Pitch Pack (.pptx)', 'Présentation (.pptx)')}</span>
                     </button>
 
                     {item.status === 'sent' && !item.hasLapsedHold && (

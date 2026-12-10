@@ -19,6 +19,7 @@ import { CapabilitiesGuard } from '../capabilities/capabilities.guard';
 import { Capability } from '../capabilities/capability.enum';
 import { RequireCapabilities } from '../capabilities/require-capabilities.decorator';
 import { buildMediaScheduleXlsx } from './media-schedule-xlsx.builder';
+import { buildPitchDeckPptx } from './pitch-deck-pptx.builder';
 import {
   PlanVersionsService,
   type LockPlanVersionInput,
@@ -67,7 +68,8 @@ export class PlanVersionsController {
   @Post('plans/campaign/:campaignId/extend-holds')
   @RequireCapabilities(Capability.BOOKING_REQUEST)
   @ApiOperation({
-    summary: 'Extend active or requested partner option holds on a campaign (48h / 72h / 5d / 7d)',
+    summary:
+      'Request a partner hold extension (48h / 72h / 5d / 7d); media partner must accept before expiry moves',
   })
   extendHolds(
     @Req() req: Request & { user: AuthenticatedUser },
@@ -79,6 +81,31 @@ export class PlanVersionsController {
       throw new BadRequestException('holdHours must be 48, 72, 120, or 168.');
     }
     return this.service.extendCampaignHolds(this.actor(req), campaignId, hrs);
+  }
+
+  @Post('plans/bookings/:bookingId/hold-extension')
+  @RequireCapabilities(Capability.BOOKING_APPROVE)
+  @ApiOperation({
+    summary: 'Media partner accepts or declines an agency hold extension request (#1068)',
+  })
+  respondToHoldExtension(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('bookingId', ParseUUIDPipe) bookingId: string,
+    @Body() body: { decision?: 'accept' | 'decline'; holdHours?: number; reason?: string },
+  ) {
+    if (body?.decision !== 'accept' && body?.decision !== 'decline') {
+      throw new BadRequestException("decision must be 'accept' or 'decline'.");
+    }
+    const hrsRaw = body.holdHours !== undefined ? Number(body.holdHours) : 72;
+    const hrs =
+      hrsRaw === 48 || hrsRaw === 72 || hrsRaw === 120 || hrsRaw === 168 ? hrsRaw : 72;
+    return this.service.respondToHoldExtension(
+      this.actor(req),
+      bookingId,
+      body.decision,
+      hrs,
+      body.reason,
+    );
   }
 
   @Post('plans/campaign/:campaignId/versions')
@@ -163,6 +190,55 @@ export class PlanVersionsController {
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  }
+
+  @Get('plans/versions/:versionId/pitch-deck.pptx')
+  @ApiOperation({
+    summary:
+      'Download editable .pptx Client Pitch Pack (always strictly client-projected; zero agency buy/margin leakage)',
+  })
+  async downloadPitchDeckPptx(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Res() res: Response,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+  ) {
+    const { entity, snapshot } = await this.service.loadAuthorizedVersionSnapshot(
+      this.actor(req),
+      versionId,
+      'client',
+    );
+
+    const buffer = buildPitchDeckPptx({
+      versionNumber: entity.versionNumber,
+      versionStatus: entity.status,
+      lockedAtIso: new Date(entity.createdAt).toISOString(),
+      campaignName: entity.campaignName,
+      agencyName: snapshot.agencyName || 'Agency',
+      clientName: snapshot.clientName || 'Client',
+      flightStart: snapshot.flightStart ?? null,
+      flightEnd: snapshot.flightEnd ?? null,
+      earliestHoldExpiresAt: entity.earliestHoldExpiresAt
+        ? new Date(entity.earliestHoldExpiresAt).toISOString()
+        : null,
+      agencyCommercial: snapshot.agencyCommercial,
+      audience: snapshot.audience ?? null,
+    });
+
+    const slug =
+      entity.campaignName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'client-pitch-pack';
+    const filename = `${slug}-v${entity.versionNumber}-pitch-pack.pptx`;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     );
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Cache-Control', 'no-store');

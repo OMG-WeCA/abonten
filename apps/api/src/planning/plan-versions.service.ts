@@ -476,7 +476,9 @@ export class PlanVersionsService {
   }
 
   /**
-   * Extend active/requested partner hold window on a campaign's bookings (#1029, #1058).
+   * Request a hold extension from each media partner on a campaign's active holds (#1068).
+   * Agencies NEVER mutate partner holdExpiresAt directly — the media partner must accept
+   * or decline the extension request via respondToHoldExtension().
    */
   async extendCampaignHolds(
     actor: PlanVersionActor,
@@ -502,31 +504,162 @@ export class PlanVersionsService {
         throw new BadRequestException('No active or requested holds available to extend.');
       }
 
-      const newExpiry = new Date(Date.now() + holdHours * 3_600_000);
-      const bookingRepo = manager.getRepository(BookingEntity);
-      for (const line of extendable) {
-        await bookingRepo.update(
-          { id: line.bookingId },
-          { holdExpiresAt: newExpiry },
+      // Resolve owning partner org per booking and notify their approvers (never self-mutating hold_expires_at!)
+      const partnerOwners = await manager.query<
+        { bookingId: string; partnerOrgId: string; siteName: string; userId: string }[]
+      >(
+        `SELECT DISTINCT b.id::text AS "bookingId",
+                s.organization_id::text AS "partnerOrgId",
+                s.name AS "siteName",
+                m.user_id::text AS "userId"
+         FROM bookings b
+         JOIN site_faces f ON f.id = b.face_id::uuid
+         JOIN billboard_sites s ON s.id = f.site_id::uuid
+         JOIN memberships m ON m.organization_id = s.organization_id::uuid
+         WHERE b.id = ANY($1::uuid[])
+           AND m.status = 'active'
+           AND m.role IN ('org_owner', 'org_admin', 'inventory_manager')`,
+        [extendable.map((l) => l.bookingId)],
+      );
+
+      const notifRepo = manager.getRepository(NotificationEntity);
+      const labelWindow = holdHours >= 120 ? `${holdHours / 24}d` : `${holdHours}h`;
+      for (const row of partnerOwners) {
+        await notifRepo.save(
+          notifRepo.create({
+            organizationId: row.partnerOrgId,
+            userId: row.userId,
+            category: 'booking',
+            eventType: 'booking.hold_extension_requested',
+            severity: 'info',
+            title: `Hold extension requested (${labelWindow}): ${row.siteName}`,
+            body: `Agency requested a ${labelWindow} hold extension for campaign "${campaign.name}". Accept or decline in your Bookings Inbox.`,
+            deepLink: `/bookings`,
+            entityType: 'booking',
+            entityId: row.bookingId,
+            metadata: {
+              campaignId: campaign.id,
+              bookingId: row.bookingId,
+              requestedHoldHours: holdHours,
+              status: 'pending',
+            },
+          }),
         );
       }
 
       await this.audit(
         manager,
         actor,
-        'plan.holds_extended',
+        'plan.hold_extension_requested',
         'campaign',
         campaign.id,
         null,
         {
-          bookingCount: extendable.length,
-          holdHours,
-          newHoldExpiresAt: newExpiry.toISOString(),
+          bookingIds: extendable.map((l) => l.bookingId),
+          requestedHoldHours: holdHours,
+          notifiedPartnerUsers: partnerOwners.length,
         },
       );
     });
 
     return this.getCampaignPlanStatus(actor, campaignId);
+  }
+
+  /**
+   * Media partner accepts or declines an agency hold extension request (#1068).
+   * Only partner acceptance moves hold_expires_at forward.
+   */
+  async respondToHoldExtension(
+    actor: PlanVersionActor,
+    bookingId: string,
+    decision: 'accept' | 'decline',
+    holdHours: 48 | 72 | 120 | 168 = 72,
+    reason?: string,
+  ): Promise<{ bookingId: string; decision: 'accept' | 'decline'; holdExpiresAt: string | null }> {
+    return this.db.transaction(async (manager) => {
+      await this.bookingService.expireStaleHolds(manager);
+      const bookingRepo = manager.getRepository(BookingEntity);
+      const booking = await bookingRepo.findOne({ where: { id: bookingId } });
+      if (!booking) throw new NotFoundException('Booking not found.');
+
+      const [meta] = await manager.query<
+        { partnerOrgId: string; agencyOrgId: string; campaignId: string; siteName: string }[]
+      >(
+        `SELECT s.organization_id::text AS "partnerOrgId",
+                c.organization_id::text AS "agencyOrgId",
+                c.id::text AS "campaignId",
+                s.name AS "siteName"
+         FROM site_faces f
+         JOIN billboard_sites s ON s.id = f.site_id::uuid
+         JOIN campaign_items ci ON ci.id = $2::uuid
+         JOIN campaigns c ON c.id = ci.campaign_id::uuid
+         WHERE f.id = $1::uuid`,
+        [booking.faceId, booking.campaignItemId],
+      );
+      if (!meta) throw new NotFoundException('Booking context not found.');
+      if (meta.partnerOrgId !== actor.organizationId) {
+        throw new ForbiddenException('Only the owning media partner can approve or decline hold extensions.');
+      }
+
+      let updatedExpiry: string | null = booking.holdExpiresAt
+        ? new Date(booking.holdExpiresAt).toISOString()
+        : null;
+
+      if (decision === 'accept') {
+        const nextExpiry = new Date(Date.now() + holdHours * 3_600_000);
+        booking.status = 'held';
+        booking.holdExpiresAt = nextExpiry;
+        await bookingRepo.save(booking);
+        updatedExpiry = nextExpiry.toISOString();
+      }
+
+      // Notify agency team of partner's decision
+      const agencyUsers = await manager.query<{ userId: string }[]>(
+        `SELECT DISTINCT user_id::text AS "userId"
+         FROM memberships
+         WHERE organization_id = $1::uuid AND status = 'active'`,
+        [meta.agencyOrgId],
+      );
+      const notifRepo = manager.getRepository(NotificationEntity);
+      for (const u of agencyUsers) {
+        await notifRepo.save(
+          notifRepo.create({
+            organizationId: meta.agencyOrgId,
+            userId: u.userId,
+            category: 'booking',
+            eventType:
+              decision === 'accept'
+                ? 'booking.hold_extension_accepted'
+                : 'booking.hold_extension_declined',
+            severity: decision === 'accept' ? 'success' : 'warning',
+            title:
+              decision === 'accept'
+                ? `Hold extension accepted: ${meta.siteName}`
+                : `Hold extension declined: ${meta.siteName}`,
+            body:
+              decision === 'accept'
+                ? `Media partner extended hold until ${updatedExpiry?.slice(0, 16).replace('T', ' ')} UTC.`
+                : `Media partner declined the hold extension${reason ? `: ${reason}` : '.'}`,
+            deepLink: `/campaigns?id=${meta.campaignId}`,
+            entityType: 'booking',
+            entityId: booking.id,
+            metadata: { decision, holdExpiresAt: updatedExpiry, reason: reason ?? null },
+          }),
+        );
+      }
+
+      await this.audit(
+        manager,
+        actor,
+        decision === 'accept' ? 'plan.hold_extension_accepted' : 'plan.hold_extension_declined',
+        'booking',
+        booking.id,
+        { holdExpiresAt: booking.holdExpiresAt?.toISOString() ?? null },
+        { decision, holdExpiresAt: updatedExpiry, reason: reason ?? null },
+      );
+
+      return { bookingId: booking.id, decision, holdExpiresAt: updatedExpiry };
+    });
   }
 
   /**
@@ -1062,17 +1195,39 @@ export class PlanVersionsService {
       }
 
       const snap = version.snapshotJson as unknown as StoredPlanSnapshot;
-      const expectedFaceIds = [...(snap.faceIds ?? [])].sort();
+      const expectedLines = (snap.agencyCommercial?.lines ?? []).map((l) => ({
+        faceId: l.faceId,
+        startDate: l.startDate ?? '',
+        endDate: l.endDate ?? '',
+        rate: Math.round((l.agencyBuyTotal ?? 0) * 100) / 100,
+      }));
       const liveLines = await this.loadCampaignLines(manager, version.campaignId);
-      const liveFaceIds = liveLines.map((l) => l.faceId).sort();
+      const liveComparable = liveLines.map((l) => ({
+        faceId: l.faceId,
+        startDate: l.startDate,
+        endDate: l.endDate,
+        rate: Math.round((l.rate ?? 0) * 100) / 100,
+      }));
 
-      if (
-        expectedFaceIds.length === 0 ||
-        expectedFaceIds.length !== liveFaceIds.length ||
-        expectedFaceIds.some((id, idx) => id !== liveFaceIds[idx])
-      ) {
+      const sortByFace = <T extends { faceId: string }>(arr: T[]) =>
+        [...arr].sort((a, b) => a.faceId.localeCompare(b.faceId));
+      const expSorted = sortByFace(expectedLines);
+      const liveSorted = sortByFace(liveComparable);
+
+      const exactMatch =
+        expSorted.length > 0 &&
+        expSorted.length === liveSorted.length &&
+        expSorted.every(
+          (exp, idx) =>
+            exp.faceId === liveSorted[idx].faceId &&
+            exp.startDate === liveSorted[idx].startDate &&
+            exp.endDate === liveSorted[idx].endDate &&
+            Math.abs(exp.rate - liveSorted[idx].rate) < 0.01,
+        );
+
+      if (!exactMatch) {
         throw new ConflictException(
-          'Campaign lines no longer match the exact approved version. Lock and re-send a new version.',
+          'Campaign lines (faces, dates, or rates) no longer match the exact approved version. Lock and re-send a new version.',
         );
       }
 
