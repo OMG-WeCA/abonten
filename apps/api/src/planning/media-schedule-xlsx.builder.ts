@@ -930,7 +930,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     ['Average OTS Frequency', aud?.avgFrequency != null ? { type: 'num', value: Math.round(aud.avgFrequency * 100) / 100, style: S_TEXT } : { type: 'str', value: '—', style: S_TEXT }, 'Modeled OTS per reached person'],
     ['Modeled OTS Impressions', aud?.modeledOts != null ? { type: 'num', value: Math.round(aud.modeledOts), style: S_NUM } : { type: 'str', value: 'Not modeled', style: S_TEXT }, 'Uncalibrated AAM planning estimate'],
     [
-      `Media CPM (${summary.currency} / 1,000 OTS)`,
+      `CPM (per 1,000 impressions, ${summary.currency})`,
       summary.mediaCpm != null && aud?.modeledOts
         ? {
             type: 'formula',
@@ -942,7 +942,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
       'Canonical Media Spend / (Modeled OTS / 1,000)',
     ],
     [
-      `Cost per 1,000 Target 1+ (${summary.currency})`,
+      `Cost per 1,000 people reached (${summary.currency})`,
       summary.costPerThousandTarget1Plus != null
         ? { type: 'num', value: summary.costPerThousandTarget1Plus, style: S_NUM }
         : { type: 'str', value: '—', style: S_TEXT },

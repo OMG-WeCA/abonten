@@ -238,10 +238,10 @@ export function resolveClientCostReachSeries(
     const savedAmount = Math.max(0, maxReachMix.cost - efficientMix.cost);
     headline = `Recommended Efficient Mix captures ${efficientMix.reachCapturePct}% of max-reach impact at ${efficientMix.spendSavedPct}% lower media spend`;
     rationaleBullets.push(
-      `Recommended Mix (${efficientMix.faceCount} faces · ${fmtFullMoney(efficientMix.cost, c.currency)}): ${efficientMix.reach1Plus.toLocaleString('en-US')} 1+ reach${efficientMix.costPer1kReach1Plus != null ? ` (${fmtFullMoney(efficientMix.costPer1kReach1Plus, c.currency)} / 1k)` : ''}.`,
+      `Recommended Mix (${efficientMix.faceCount} faces · ${fmtFullMoney(efficientMix.cost, c.currency)}): ${efficientMix.reach1Plus.toLocaleString('en-US')} 1+ reach${efficientMix.costPer1kReach1Plus != null ? ` (${fmtFullMoney(efficientMix.costPer1kReach1Plus, c.currency)} per 1,000 people reached)` : ''}.`,
     );
     rationaleBullets.push(
-      `Max-Reach Option (${maxReachMix.faceCount} faces · ${fmtFullMoney(maxReachMix.cost, c.currency)}): ${maxReachMix.reach1Plus.toLocaleString('en-US')} 1+ reach${maxReachMix.costPer1kReach1Plus != null ? ` (${fmtFullMoney(maxReachMix.costPer1kReach1Plus, c.currency)} / 1k)` : ''}.`,
+      `Max-Reach Option (${maxReachMix.faceCount} faces · ${fmtFullMoney(maxReachMix.cost, c.currency)}): ${maxReachMix.reach1Plus.toLocaleString('en-US')} 1+ reach${maxReachMix.costPer1kReach1Plus != null ? ` (${fmtFullMoney(maxReachMix.costPer1kReach1Plus, c.currency)} per 1,000 people reached)` : ''}.`,
     );
     rationaleBullets.push(
       `Incremental spend beyond the knee (${fmtFullMoney(savedAmount, c.currency)}) enters diminishing returns as corridors overlap.`,
@@ -402,7 +402,7 @@ export function buildCostReachChartSvg(input: CostReachChartSvgInput): string {
       `Saves ${series.efficientMix.spendSavedPct}%`,
       '#059669',
       `${fmtFullMoney(series.efficientMix.cost, series.currency)} · ${series.efficientMix.faceCount} faces`,
-      `${series.efficientMix.reach1Plus.toLocaleString('en-US')} 1+ reach (${series.efficientMix.reachCapturePct}% of max)${series.efficientMix.costPer1kReach1Plus != null ? ` · ${fmtFullMoney(series.efficientMix.costPer1kReach1Plus, series.currency)}/1k` : ''}`,
+      `${series.efficientMix.reach1Plus.toLocaleString('en-US')} 1+ reach (${series.efficientMix.reachCapturePct}% of max)${series.efficientMix.costPer1kReach1Plus != null ? ` · ${fmtFullMoney(series.efficientMix.costPer1kReach1Plus, series.currency)} / 1k people` : ''}`,
     );
   }
   if (series.maxReachMix) {
@@ -411,7 +411,7 @@ export function buildCostReachChartSvg(input: CostReachChartSvgInput): string {
       `${series.maxReachMix.faceCount} faces`,
       '#0A0E27',
       `${fmtFullMoney(series.maxReachMix.cost, series.currency)}`,
-      `${series.maxReachMix.reach1Plus.toLocaleString('en-US')} 1+ reach${series.maxReachMix.costPer1kReach1Plus != null ? ` · ${fmtFullMoney(series.maxReachMix.costPer1kReach1Plus, series.currency)}/1k` : ''}`,
+      `${series.maxReachMix.reach1Plus.toLocaleString('en-US')} 1+ reach${series.maxReachMix.costPer1kReach1Plus != null ? ` · ${fmtFullMoney(series.maxReachMix.costPer1kReach1Plus, series.currency)} / 1k people` : ''}`,
     );
   }
   addCardRow(
@@ -419,7 +419,7 @@ export function buildCostReachChartSvg(input: CostReachChartSvgInput): string {
     `${series.selectedPlan.faceCount} faces`,
     '#E4002B',
     `${fmtFullMoney(series.selectedPlan.cost, series.currency)} Media`,
-    `${series.selectedPlan.reach1Plus > 0 ? `${series.selectedPlan.reach1Plus.toLocaleString('en-US')} 1+ reach` : 'Forecast pending'}${series.selectedPlan.costPer1kReach1Plus != null ? ` · ${fmtFullMoney(series.selectedPlan.costPer1kReach1Plus, series.currency)}/1k` : ''}`,
+    `${series.selectedPlan.reach1Plus > 0 ? `${series.selectedPlan.reach1Plus.toLocaleString('en-US')} 1+ reach` : 'Forecast pending'}${series.selectedPlan.costPer1kReach1Plus != null ? ` · ${fmtFullMoney(series.selectedPlan.costPer1kReach1Plus, series.currency)} / 1k people` : ''}`,
   );
 
   return `<?xml version="1.0" encoding="UTF-8"?>

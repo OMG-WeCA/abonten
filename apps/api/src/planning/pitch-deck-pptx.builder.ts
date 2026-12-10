@@ -484,8 +484,11 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
           { text: 'IMPRESSIONS & CPM', sizePt: 10, bold: true, colorHex: '64748B' },
           { text: fmtNumPlain(aud?.modeledOts), sizePt: 22, bold: true, colorHex: '0A0E27' },
           {
-            text: c.mediaCpm != null ? `Cost per 1,000: ${fmtMoneyPlain(c.mediaCpm, c.currency)}` : 'Cost per 1,000: —',
-            sizePt: 11,
+            text:
+              c.mediaCpm != null
+                ? `CPM (per 1,000 impressions): ${fmtMoneyPlain(c.mediaCpm, c.currency)}`
+                : 'CPM (per 1,000 impressions): —',
+            sizePt: 10,
             colorHex: '2563EB',
           },
         ],
@@ -1060,7 +1063,7 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
       colorHex: 'E4002B',
     },
     {
-      text: `${fmtMoneyPlain(costReach.selectedPlan.cost, costReach.currency)} Media · ${fmtNumPlain(costReach.selectedPlan.reach1Plus)} 1+ reach${costReach.selectedPlan.costPer1kReach1Plus != null ? ` (${fmtMoneyPlain(costReach.selectedPlan.costPer1kReach1Plus, costReach.currency)}/1k)` : ''}`,
+      text: `${fmtMoneyPlain(costReach.selectedPlan.cost, costReach.currency)} Media · ${fmtNumPlain(costReach.selectedPlan.reach1Plus)} 1+ reach${costReach.selectedPlan.costPer1kReach1Plus != null ? ` (${fmtMoneyPlain(costReach.selectedPlan.costPer1kReach1Plus, costReach.currency)} per 1,000 people reached)` : ''}`,
       sizePt: 10,
       colorHex: '0F172A',
     },
@@ -1280,7 +1283,7 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
             colorHex: '334155',
           },
           {
-            text: `• Media CPM: ${c.mediaCpm != null ? fmtMoneyPlain(c.mediaCpm, c.currency) : '—'} (Media Spend / Modeled OTS per 1,000) · Cost per 1,000 Target 1+: ${c.costPerThousandTarget1Plus != null ? fmtMoneyPlain(c.costPerThousandTarget1Plus, c.currency) : '—'}`,
+            text: `• CPM (per 1,000 impressions): ${c.mediaCpm != null ? fmtMoneyPlain(c.mediaCpm, c.currency) : '—'} · Cost per 1,000 people reached (1+): ${c.costPerThousandTarget1Plus != null ? fmtMoneyPlain(c.costPerThousandTarget1Plus, c.currency) : '—'}`,
             sizePt: 11,
             colorHex: '334155',
           },
