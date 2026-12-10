@@ -31,7 +31,7 @@ import { StorageService } from '../common/storage.service';
         },
       }),
     }),
-    ThrottlerModule.forRoot({ throttlers: [{ ttl: 60_000, limit: 100 }] }),
+    ThrottlerModule.forRoot({ throttlers: [{ ttl: 60_000, limit: 600 }] }),
   ],
   controllers: [AuthController, MeController, AdminInvitationsController, InvitationsController],
   providers: [
