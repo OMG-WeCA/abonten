@@ -8,6 +8,7 @@ import { NotificationsAndBookingAmendments1760000013000 } from './migrations/176
 import { AgencyNegotiatedRatesAndInvoicing1760000014000 } from './migrations/1760000014000-AgencyNegotiatedRatesAndInvoicing';
 import { NegotiatedRateApprovalWorkflow1760000015000 } from './migrations/1760000015000-NegotiatedRateApprovalWorkflow';
 import { PlanVersionsAndClientApprovals1760000016000 } from './migrations/1760000016000-PlanVersionsAndClientApprovals';
+import { BookingPendingHoldExtensions1760000017000 } from './migrations/1760000017000-BookingPendingHoldExtensions';
 import { InviteOnlyAdmission1760000007000 } from './migrations/1760000007000-InviteOnlyAdmission';
 import { DataSource } from 'typeorm';
 import { ENTITIES } from './common/entities';
@@ -65,6 +66,7 @@ export const AppDataSource = new DataSource({
     AgencyNegotiatedRatesAndInvoicing1760000014000,
     NegotiatedRateApprovalWorkflow1760000015000,
     PlanVersionsAndClientApprovals1760000016000,
+    BookingPendingHoldExtensions1760000017000,
   ],
   migrationsRun: false,
   logging: ['error', 'migration'],
