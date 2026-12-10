@@ -84,11 +84,13 @@ describe('Step 4: Server-side .xlsx Media Schedule (#1030, #1037, #1040, #1048, 
     assert.equal(allClientXml.includes('state="veryHidden"'), false);
     assert.equal(allClientXml.includes('hidden="1"'), false);
 
-    // STRICT #1037 & #1048 ASSERTIONS: private buy rate, margin, discount, and internalNote MUST NOT appear anywhere
+    // STRICT #1037, #1048, #1119, #1121 ASSERTIONS: private buy rate, margin, discount, internalNote,
+    // and vendor Rate Card column MUST NOT appear anywhere in principal_margin client .xlsx
     assert.equal(allClientXml.includes('2417891'), false);
     assert.equal(allClientXml.includes('2,417,891'), false);
     assert.equal(allClientXml.includes('732109'), false);
     assert.equal(allClientXml.includes('732,109'), false);
+    assert.equal(allClientXml.includes('Rate Card'), false);
     assert.equal(allClientXml.includes('Agency Buy Rate'), false);
     assert.equal(allClientXml.includes('Agency Discount'), false);
     assert.equal(allClientXml.includes('Principal Margin'), false);

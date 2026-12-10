@@ -660,14 +660,8 @@ export function projectClientCommercialSummary(
     flightDays: line.flightDays,
     billingUnit: line.billingUnit,
     billingQuantity: line.billingQuantity,
-    rateCardTotal:
-      summary.commercialModel === 'principal_margin'
-        ? Math.max(line.rateCardTotal, line.clientMediaTotal)
-        : line.rateCardTotal,
-    rateCardUnitRate:
-      summary.commercialModel === 'principal_margin'
-        ? Math.max(line.rateCardUnitRate, line.clientUnitRate)
-        : line.rateCardUnitRate,
+    rateCardTotal: line.rateCardTotal,
+    rateCardUnitRate: line.rateCardUnitRate,
     clientMediaTotal: line.clientMediaTotal,
     clientUnitRate: line.clientUnitRate,
     productionCost: line.productionCost,

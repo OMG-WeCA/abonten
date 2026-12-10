@@ -89,7 +89,7 @@ export function BriefCommercialSetup({
       aria-label={t('Client & commercial setup', 'Client et paramètres commerciaux')}
       data-testid="brief-commercial-setup"
     >
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2.5">
         <label className="block space-y-1">
           <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
             <Building2 size={12} aria-hidden="true" />
@@ -240,7 +240,7 @@ export function BriefCommercialSetup({
               'Exclure certaines zones ou partenaires des recommandations (uniquement par exclusion).',
             )}
           </p>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2">
             <div className="flex gap-1">
               <input
                 type="text"

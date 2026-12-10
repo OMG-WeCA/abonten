@@ -1253,7 +1253,8 @@ export class PlanVersionsService {
           flightDays: l.flightDays,
           billingUnit: l.billingUnit,
           billingQuantity: l.billingQuantity,
-          rateCardTotal: l.rateCardTotal,
+          rateCardTotal:
+            clientCommercial.commercialModel === 'principal_margin' ? null : l.rateCardTotal,
           clientMediaTotal: l.clientMediaTotal,
           productionCost: l.productionCost,
           permitMode: l.permitMode,

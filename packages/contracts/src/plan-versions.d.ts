@@ -219,7 +219,8 @@ export interface ClientApprovalLineView {
   flightDays: number;
   billingUnit: string;
   billingQuantity: number;
-  rateCardTotal: number;
+  /** Omitted (null) under principal_margin so client views never show fabricated or conflicting vendor rack rates (#1119). */
+  rateCardTotal: number | null;
   clientMediaTotal: number;
   productionCost: number;
   permitMode: 'included' | 'pass_through';

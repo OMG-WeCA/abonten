@@ -370,8 +370,8 @@ export function buildCostReachChartSvg(input: CostReachChartSvgInput): string {
     markers.push(`
       <line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${plotY + plotH}" stroke="#059669" stroke-width="1.5" stroke-dasharray="4 3"/>
       <circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="9" fill="#059669" stroke="#FFFFFF" stroke-width="2.5"/>
-      <rect x="${Math.max(plotX + 6, ex - 85).toFixed(1)}" y="${Math.max(plotY + 4, ey - 46).toFixed(1)}" width="176" height="30" rx="6" fill="#059669"/>
-      <text x="${(Math.max(plotX + 6, ex - 85) + 88).toFixed(1)}" y="${(Math.max(plotY + 4, ey - 46) + 19).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">Recommended Mix (${series.efficientMix.faceCount}f · -${series.efficientMix.spendSavedPct}%)</text>
+      <rect x="${Math.max(plotX + 6, ex - 103).toFixed(1)}" y="${Math.max(plotY + 4, ey - 46).toFixed(1)}" width="206" height="30" rx="6" fill="#059669"/>
+      <text x="${(Math.max(plotX + 6, ex - 103) + 103).toFixed(1)}" y="${(Math.max(plotY + 4, ey - 46) + 19).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">Recommended Mix (${series.efficientMix.faceCount}f · -${series.efficientMix.spendSavedPct}%)</text>
     `);
   }
 
@@ -391,7 +391,7 @@ export function buildCostReachChartSvg(input: CostReachChartSvgInput): string {
       <text x="848" y="${rowY + 24}" font-size="11" font-weight="700" fill="${accent}">${xmlEscape(title)}</text>
       <text x="1138" y="${rowY + 24}" text-anchor="end" font-size="11" font-weight="700" fill="#0A0E27">${xmlEscape(badge)}</text>
       <text x="848" y="${rowY + 48}" font-size="13" font-weight="700" fill="#0A0E27">${xmlEscape(detail1)}</text>
-      <text x="848" y="${rowY + 70}" font-size="11" fill="#475569">${xmlEscape(detail2)}</text>
+      <text x="848" y="${rowY + 70}" font-size="10" fill="#475569">${xmlEscape(detail2)}</text>
     `);
     rowY += 104;
   };

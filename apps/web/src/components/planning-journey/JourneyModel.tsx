@@ -463,7 +463,7 @@ export function JourneyModel({
           aria-label={t('Plan headline KPIs', 'Indicateurs clés du plan')}
           data-testid="mix-headline-kpis"
         >
-          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-1.5">
             <div className="rounded-lg border border-primary/30 bg-primary/10 px-2 py-1.5">
               <span className="block text-[10px] font-semibold uppercase text-muted">
                 {t('1+ Reach', 'Portée 1+')}

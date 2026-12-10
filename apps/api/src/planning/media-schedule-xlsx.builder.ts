@@ -315,7 +315,10 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
           ? `Approve by ${formattedDeadline} or partner holds lapse`
           : 'Partner holds pending — confirm option window before client sign-off';
 
-  const totalCols = 20 + (isAgency ? 4 : 0) + flightGrid.slots.length;
+  // #1119 & #1121: Under principal_margin, omit vendor Rate Card column on client copies
+  // (client sees only their agreed Client Media Rate — never a fabricated vendor reference rate).
+  const showRateCardCol = isAgency || summary.commercialModel !== 'principal_margin';
+  const totalCols = (showRateCardCol ? 20 : 19) + (isAgency ? 4 : 0) + flightGrid.slots.length;
   const lastColLetter = colLetter(totalCols);
 
   const paddedBannerRow = (text: string, style: number): CellSpec[] => [
@@ -409,7 +412,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     { type: 'str', value: 'Start Date', style: S_TH },
     { type: 'str', value: 'End Date (Incl.)', style: S_TH },
     { type: 'str', value: 'Duration', style: S_TH },
-    { type: 'str', value: `Rate Card (${summary.currency})`, style: S_TH },
+    ...(showRateCardCol ? [{ type: 'str' as const, value: `Rate Card (${summary.currency})`, style: S_TH }] : []),
     { type: 'str', value: `Client Media Rate (${summary.currency})`, style: S_TH },
     { type: 'str', value: `Production & Install (${summary.currency})`, style: S_TH },
     { type: 'str', value: `${summary.permitLabel} Policy`, style: S_TH },
@@ -420,11 +423,11 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     { type: 'str', value: 'Client Note', style: S_TH },
   ];
 
-  const COL_RATE_CARD = colLetter(12); // L
-  const COL_CLIENT_MEDIA = colLetter(13); // M
-  const COL_PROD = colLetter(14); // N
-  const COL_PERMIT_COST = colLetter(16); // P
-  const COL_LINE_TOTAL = colLetter(17); // Q
+  const COL_RATE_CARD = showRateCardCol ? colLetter(12) : ''; // L when shown
+  const COL_CLIENT_MEDIA = colLetter(showRateCardCol ? 13 : 12); // M or L
+  const COL_PROD = colLetter(showRateCardCol ? 14 : 13); // N or M
+  const COL_PERMIT_COST = colLetter(showRateCardCol ? 16 : 15); // P or O
+  const COL_LINE_TOTAL = colLetter(showRateCardCol ? 17 : 16); // Q or P
 
   let colAgencyBuy = '';
   let colAgencyMargin = '';
@@ -474,7 +477,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
       { type: 'str', value: line.startDate ?? '', style: S_TEXT },
       { type: 'str', value: inclusiveEndDate(line.endDate), style: S_TEXT },
       { type: 'str', value: durationText, style: S_TEXT },
-      { type: 'num', value: line.rateCardTotal, style: S_NUM },
+      ...(showRateCardCol ? [{ type: 'num' as const, value: line.rateCardTotal, style: S_NUM }] : []),
       { type: 'num', value: line.clientMediaTotal, style: S_NUM },
       { type: 'num', value: line.productionCost, style: S_NUM },
       {
@@ -531,12 +534,19 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     { type: 'str', value: '', style: S_TOTAL_LABEL },
     { type: 'str', value: `SUBTOTAL (${summary.lines.length} lines)`, style: S_TOTAL_LABEL },
     ...Array.from({ length: 9 }, (): CellSpec => ({ type: 'str', value: '', style: S_TOTAL_LABEL })),
-    {
-      type: 'formula',
-      formula: summary.lines.length > 0 ? `SUM(${COL_RATE_CARD}${firstDataRow}:${COL_RATE_CARD}${lastDataRow})` : '0',
-      cached: summary.rateCardSubtotal,
-      style: S_TOTAL_NUM,
-    },
+    ...(showRateCardCol
+      ? [
+          {
+            type: 'formula' as const,
+            formula:
+              summary.lines.length > 0
+                ? `SUM(${COL_RATE_CARD}${firstDataRow}:${COL_RATE_CARD}${lastDataRow})`
+                : '0',
+            cached: summary.rateCardSubtotal,
+            style: S_TOTAL_NUM,
+          },
+        ]
+      : []),
     {
       type: 'formula',
       formula: summary.lines.length > 0 ? `SUM(${COL_CLIENT_MEDIA}${firstDataRow}:${COL_CLIENT_MEDIA}${lastDataRow})` : '0',
@@ -787,7 +797,9 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   }
 
   const colWidths1 = [
-    5, 42, 26, 18, 14, 12, 10, 12, 12, 14, 16, 16, 18, 16, 22, 16, 18, 30, 24, 26,
+    5, 42, 26, 18, 14, 12, 10, 12, 12, 14, 16,
+    ...(showRateCardCol ? [16] : []),
+    18, 16, 22, 16, 18, 30, 24, 26,
     ...(isAgency ? [18, 14, 18, 28] : []),
     ...flightGrid.slots.map(() => (flightGrid.cadence === 'monthly' ? 7 : 5)),
   ];
