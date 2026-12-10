@@ -232,6 +232,7 @@ export interface MapPinnedPlace {
 
 export interface LiveScreenState {
   activeTab: 'inventory' | 'strategy' | 'models' | 'plan';
+  activeStage?: 'brief' | 'mix' | 'hold_send';
   daypart: string;
   viewport?: {
     centerLat: number;
@@ -305,7 +306,11 @@ export type RealtimeUiAction =
         | 'weekend_afternoon'
         | 'weekend_evening';
     }
-  | { type: 'open_tab'; tab: 'inventory' | 'strategy' | 'models' | 'plan' }
+  | {
+      type: 'open_tab';
+      tab: 'inventory' | 'strategy' | 'models' | 'plan';
+      stage?: 'brief' | 'mix' | 'hold_send';
+    }
   | { type: 'apply_acs_recommendation'; faces: { siteId: string; faceId: string }[] }
   | {
       type: 'update_plan_faces';

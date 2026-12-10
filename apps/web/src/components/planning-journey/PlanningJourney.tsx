@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  ArrowLeft,
+  ArrowRight,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -11,6 +13,7 @@ import {
   Compass,
   Home,
   Layers,
+  Lock,
   Map as MapIcon,
   MessageSquare,
   Mic,
@@ -34,10 +37,18 @@ import { PlanningReplacementDialog } from '../agency/PlanningReplacementDialog';
 import { workspaceAccessState } from '../../lib/account-session-recovery';
 import { hasRecoverableTabWork } from '../../lib/agency-home';
 import {
+  loadAgencyDraft,
   MAX_DRAFT_FACES,
   summarizeDraftBudget,
   type AgencyDraftFace,
 } from '../../lib/agency-draft';
+import { loadPlanningWorkSession } from '../../lib/planning-work-session';
+import {
+  budgetBasisLabel,
+  computePlanCommercialSummary,
+  DEFAULT_COMMERCIAL_CONFIG,
+  type PlanCommercialLineInput,
+} from '../../lib/plan-commercial';
 import {
   applicableFaceCurrencies,
   estimateFaceCost,
@@ -47,7 +58,11 @@ import {
 import { findMarket, marketLabel } from '../../lib/markets';
 import { formatMoney, parseAmount } from '../../lib/number-format';
 import { confirmUnsavedNavigation, useUnsavedNavigation } from '../../lib/unsaved-navigation';
-import type { PlanningModelControls } from '@abonten/contracts/planning-draft';
+import type {
+  PlanCommercialConfig,
+  PlanJourneyStage,
+  PlanningModelControls,
+} from '@abonten/contracts/planning-draft';
 import type {
   BudgetSplitRecommendationRequest,
   PlanningLocationRef,
@@ -71,6 +86,8 @@ import { audienceLabels } from './audienceLabels';
 import { STUDY_DAYPARTS } from './planningStudyBasis';
 import { JourneyAlternatives } from './JourneyAlternatives';
 import { JourneyBrief } from './JourneyBrief';
+import { BriefCommercialSetup } from './BriefCommercialSetup';
+import { MyPlansView } from './MyPlansView';
 import { JourneyAssistant } from './JourneyAssistant';
 import { CampaignBriefBar } from './CampaignBriefBar';
 import { BoardInspector } from './BoardInspector';
@@ -105,7 +122,8 @@ interface JourneyIntent {
   focus: string | null;
 }
 
-type RailTab = 'inventory' | 'strategy' | 'models' | 'plan';
+type RailTab = 'plan' | 'inventory';
+type MixLens = 'audience' | 'poi';
 type CatalogFilter = 'partner' | 'all' | 'demo' | 'research';
 
 const DEFAULT_AUDIENCE: {
@@ -226,8 +244,10 @@ function JourneyGate({ children }: { children: ReactNode }) {
 
 export function PlanningJourney({ intent }: { intent: JourneyIntent }) {
   const auth = useAuth();
-  const { locale } = useLocale();
+  const { locale, setLocale } = useLocale();
+  const { theme, toggle } = useTheme();
   const router = useRouter();
+  const [switchingOrg, setSwitchingOrg] = useState(false);
   const access = workspaceAccessState({
     ready: auth.ready,
     hasProfile: Boolean(auth.profile),
@@ -265,6 +285,35 @@ export function PlanningJourney({ intent }: { intent: JourneyIntent }) {
       </JourneyGate>
     );
   }
+
+  const showMyPlans = !intent.draftId && !intent.newPlan && !intent.view && !intent.focus;
+  if (showMyPlans) {
+    const orgId = auth.activeOrganization.organizationId;
+    const localTabDraft = loadAgencyDraft(auth.profile.id, orgId);
+    const localTabSession = loadPlanningWorkSession(auth.profile.id, orgId);
+    const hasUnsavedTabDraft = hasRecoverableTabWork(localTabDraft, localTabSession);
+    return (
+      <MyPlansView
+        orgId={orgId}
+        organizations={auth.organizations}
+        switchingOrg={switchingOrg}
+        onSwitchOrg={(nextOrgId) => {
+          setSwitchingOrg(true);
+          void auth.switchOrganization(nextOrgId).finally(() => setSwitchingOrg(false));
+        }}
+        locale={locale}
+        onChangeLocale={(next) => void setLocale(next)}
+        theme={theme}
+        onToggleTheme={toggle}
+        hasUnsavedTabDraft={hasUnsavedTabDraft}
+        onResumeTabDraft={() => router.push('/planner?view=workspace')}
+        onOpenDraft={(id) => router.push(`/planner?draft=${encodeURIComponent(id)}`)}
+        onNewPlan={() => router.push('/planner?new=1')}
+        onUploadBrief={() => router.push('/planner?new=1&focus=brief')}
+      />
+    );
+  }
+
   return (
     <Workspace
       key={`${auth.profile.id}:${auth.activeOrganization.organizationId}`}
@@ -306,18 +355,59 @@ function Workspace({
   const { draft, setDraft } = work;
 
   const [railTab, setRailTab] = useState<RailTab>(
+    intent.view === 'inventory' ? 'inventory' : 'plan',
+  );
+  const [planStage, setPlanStageState] = useState<PlanJourneyStage>(
     intent.view === 'review'
-      ? 'plan'
-      : intent.view === 'models'
-        ? 'models'
-        : intent.view === 'strategy'
-          ? 'strategy'
-          : 'inventory',
+      ? 'hold_send'
+      : intent.view === 'models' || intent.view === 'strategy'
+        ? 'mix'
+        : 'brief',
+  );
+  const [mixLens, setMixLens] = useState<MixLens>(
+    intent.view === 'strategy' ? 'poi' : 'audience',
   );
   const [catalog, setCatalog] = useState<CatalogFilter>('partner');
-  const [briefOpen, setBriefOpen] = useState(
-    intent.newPlan || intent.focus === 'budget' || intent.focus === 'flight',
-  );
+
+  const commercial: PlanCommercialConfig = draft.commercial ?? DEFAULT_COMMERCIAL_CONFIG;
+
+  function setCommercial(next: PlanCommercialConfig) {
+    setDraft((current) => ({ ...current, commercial: next }));
+  }
+
+  function setPlanStage(next: PlanJourneyStage) {
+    setPlanStageState(next);
+    setRailTab('plan');
+    setInspectedSiteId(null);
+    setDraft((current) => ({
+      ...current,
+      commercial: {
+        ...DEFAULT_COMMERCIAL_CONFIG,
+        ...(current.commercial ?? {}),
+        activeStage: next,
+        version: 1,
+      },
+    }));
+  }
+
+  // Sync saved activeStage when opening an existing draft (without overriding explicit intent.view)
+  const syncedDraftStageRef = useRef<number>(-1);
+  useEffect(() => {
+    if (work.status !== 'ready') return;
+    if (syncedDraftStageRef.current === work.replacementVersion) return;
+    syncedDraftStageRef.current = work.replacementVersion;
+    if (intent.view === 'review') {
+      setPlanStageState('hold_send');
+    } else if (intent.view === 'models' || intent.view === 'strategy') {
+      setPlanStageState('mix');
+    } else if (draft.commercial?.activeStage) {
+      setPlanStageState(draft.commercial.activeStage);
+    } else if (draft.faces.length > 0 && !intent.newPlan && !intent.focus) {
+      setPlanStageState('mix');
+    } else {
+      setPlanStageState('brief');
+    }
+  }, [work.status, work.replacementVersion, draft.commercial?.activeStage, draft.faces.length, intent.view, intent.newPlan, intent.focus]);
   const [compareOpen, setCompareOpen] = useState(intent.view === 'compare');
   const [chatOpen, setChatOpen] = useState(intent.view === 'assistant');
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -812,6 +902,125 @@ function Workspace({
     return [...ids];
   }, [study.result]);
 
+  const mustHaveSiteIdSet = useMemo(
+    () => new Set(commercial.mustHaveSiteIds ?? []),
+    [commercial.mustHaveSiteIds],
+  );
+
+  const mustHaveSiteNames = useMemo(() => {
+    const ids = commercial.mustHaveSiteIds ?? [];
+    return ids.map((id) => {
+      const board =
+        allMarketInventory.boards.find((b) => b.id === id) ??
+        facts.details[id]?.value;
+      return { id, name: board?.name ?? id.slice(0, 8) };
+    });
+  }, [commercial.mustHaveSiteIds, allMarketInventory.boards, facts.details]);
+
+  function toggleMustHaveSite(siteId: string) {
+    const existing = commercial.mustHaveSiteIds ?? [];
+    const next = existing.includes(siteId)
+      ? existing.filter((id) => id !== siteId)
+      : [...existing, siteId];
+    setCommercial({
+      ...DEFAULT_COMMERCIAL_CONFIG,
+      ...commercial,
+      mustHaveSiteIds: next.length ? next : undefined,
+      version: 1,
+    });
+  }
+
+  const planCommercialSummary = useMemo(() => {
+    const days = flightDays ?? 28;
+    const baseAudience =
+      study.result?.audience.status !== 'unavailable'
+        ? study.result?.audience.scenarios.find((s) => s.id === 'base')
+        : undefined;
+    const lines: PlanCommercialLineInput[] = shortlist.map((item) => {
+      const ov = commercial.lineOverrides?.find((o) => o.faceId === item.ref.faceId);
+      const ready = item.estimate?.status === 'ready' ? item.estimate : null;
+      const buyTotal = ready ? ready.amount : 0;
+      const rackTotal = ready ? (ready.rackAmount ?? ready.amount) : 0;
+      const isDigital = item.site?.format === 'digital_led';
+      const billingUnit = isDigital
+        ? 'week'
+        : ready?.basis === 'perWeek'
+          ? 'week'
+          : days >= 28 && days % 28 === 0
+            ? 'month'
+            : 'day';
+      const billingQuantity =
+        billingUnit === 'month'
+          ? days / 28
+          : billingUnit === 'week'
+            ? Math.max(1, Math.round((days / 7) * 10) / 10)
+            : days;
+      return {
+        siteId: item.ref.siteId,
+        faceId: item.ref.faceId,
+        siteName: item.site?.name,
+        faceName: item.face?.faceLabel ? `Face ${item.face.faceLabel}` : undefined,
+        vendorName: item.site?.code ? `Partner (${item.site.code})` : undefined,
+        market: item.site?.city ?? undefined,
+        format: item.site?.format ?? undefined,
+        illuminated: item.site
+          ? item.site.illuminationType !== 'none' && item.site.illuminationType !== 'unlit'
+          : null,
+        dimensions: item.face ? `${item.face.width}×${item.face.height}${item.face.units}` : null,
+        facing:
+          item.site?.orientationDeg != null ? `${Math.round(item.site.orientationDeg)}°` : null,
+        gps:
+          item.site && Number.isFinite(Number(item.site.latitude)) && Number.isFinite(Number(item.site.longitude))
+            ? { latitude: Number(item.site.latitude), longitude: Number(item.site.longitude) }
+            : null,
+        flightDays: days,
+        billingUnit,
+        billingQuantity,
+        rateCardTotal: rackTotal,
+        agencyBuyTotal: buyTotal,
+        clientMediaTotal: ov?.clientMediaTotal,
+        productionCost: ov?.productionCost ?? 0,
+        permitMode: ov?.permitMode ?? commercial.permitDefaultMode,
+        permitCost: ov?.permitCost ?? 0,
+        startDate: ov?.startDate ?? draft.window.startDate,
+        endDate: ov?.endDate ?? draft.window.endDate,
+        isMustHave: mustHaveSiteIdSet.has(item.ref.siteId),
+        notes: ov?.notes,
+      };
+    });
+
+    return computePlanCommercialSummary({
+      currency: draft.currency || 'NGN',
+      budgetAmount: budgetAmount !== null && budgetAmount > 0 ? budgetAmount : null,
+      budgetBasis: commercial.budgetBasis,
+      commercialModel: commercial.commercialModel,
+      agencyFeePct: commercial.agencyFeePct,
+      vatPct: commercial.vatPct,
+      arconVettingFee: commercial.arconVettingFee,
+      lines,
+      audience: baseAudience
+        ? {
+            modeledOts: baseAudience.modeledOtsImpressions,
+            reach1Plus: baseAudience.reach1Plus,
+            reachNPlus: baseAudience.reachNPlus,
+            targetThreshold: Number(threshold) || 4,
+            avgFrequency: baseAudience.averageOtsFrequency,
+          }
+        : null,
+    });
+  }, [
+    shortlist,
+    flightDays,
+    commercial,
+    draft.currency,
+    draft.window.startDate,
+    draft.window.endDate,
+    budgetAmount,
+    study.result,
+    threshold,
+    mustHaveSiteIdSet,
+  ]);
+
   function setModelControls(next: PlanningModelControls) {
     setDraft((current) => ({
       ...current,
@@ -975,7 +1184,7 @@ function Workspace({
     setSaveAsNew(asNew);
     if (!canPlan) return;
     if (flightDays === null) {
-      setBriefOpen(true);
+      setPlanStage('brief');
       setActionError(
         t('Set valid flight dates before saving.', 'Définissez des dates valides avant d’enregistrer.'),
       );
@@ -1314,14 +1523,29 @@ function Workspace({
         }));
         setRailCollapsed(false);
         setInspectedSiteId(null);
-        setRailTab('models');
+        setMixLens('audience');
+        setPlanStage('mix');
       }
     } else if (action.type === 'set_daypart') {
       setDaypart(action.daypart);
     } else if (action.type === 'open_tab') {
       setRailCollapsed(false);
       setInspectedSiteId(null);
-      setRailTab(action.tab);
+      if (action.tab === 'inventory') {
+        setRailTab('inventory');
+      } else if (action.tab === 'models') {
+        setMixLens('audience');
+        setPlanStage('mix');
+      } else if (action.tab === 'strategy') {
+        setCommercial({ ...DEFAULT_COMMERCIAL_CONFIG, ...commercial, poiFocusEnabled: true, version: 1 });
+        setMixLens('poi');
+        setPlanStage('mix');
+      } else {
+        setRailTab('plan');
+        if (action.stage) {
+          setPlanStage(action.stage);
+        }
+      }
     } else if (action.type === 'pin_places') {
       setPinnedPlaces((prev) =>
         action.mode === 'append'
@@ -1490,9 +1714,9 @@ function Workspace({
     return () => controller.abort();
   }, [orgId]);
 
-  // Load real OSM POI categories & run default Strategy evaluation when Strategy tab opens
+  // Load real OSM POI categories & run default Strategy evaluation when POI lens opens in Stage 2 (Mix)
   useEffect(() => {
-    if (railTab !== 'strategy') return;
+    if (!(railTab === 'plan' && planStage === 'mix' && mixLens === 'poi')) return;
     const controller = new AbortController();
     setPoiCategoriesLoading(true);
     void fetchPoiCategories(orgId, strategyCountry, strategyCity, controller.signal)
@@ -1506,7 +1730,7 @@ function Workspace({
       void runPoiStrategy();
     }
     return () => controller.abort();
-  }, [railTab, orgId, strategyCountry, strategyCity]);
+  }, [railTab, planStage, mixLens, orgId, strategyCountry, strategyCity]);
 
   const activePoiScenario =
     poiStrategy?.scenarios.find((s) => s.id === poiStrategy.activeScenarioId) ??
@@ -1561,6 +1785,7 @@ function Workspace({
     const effectiveResult = study.result ?? study.job?.result ?? null;
     return {
       activeTab: railTab,
+      activeStage: planStage,
       daypart,
       ...(mapViewport ? { viewport: mapViewport } : {}),
       layers: layerVisibility,
@@ -1654,7 +1879,7 @@ function Workspace({
     );
 
   const studyAreaOverlay =
-    activeCenter && (study.result || railTab === 'models')
+    activeCenter && (study.result || (railTab === 'plan' && planStage === 'mix'))
       ? { center: activeCenter, radiusKm: modelControls.radiusKm }
       : null;
 
@@ -1662,16 +1887,22 @@ function Workspace({
     <main className="planning-journey buyer-workspace">
       <header className="journey-toolbar">
         <Link href="/dashboard" className="journey-logo" aria-label="Abonten">
-          <Layers size={21} />
-          abonten
+          <span className="font-black tracking-tight">
+            abonten<span className="text-primary">.</span>
+          </span>
         </Link>
-        <Link
-          href="/dashboard"
-          className="journey-icon journey-toolbar-home"
-          aria-label={t('Dashboard', 'Tableau de bord')}
+        <button
+          type="button"
+          className="journey-button"
+          data-testid="back-to-my-plans-btn"
+          onClick={() => {
+            if (!confirmUnsavedNavigation()) return;
+            router.push('/planner');
+          }}
         >
-          <Home size={17} />
-        </Link>
+          <ArrowLeft size={14} aria-hidden="true" />
+          <span>{t('My Plans', 'Mes Plans')}</span>
+        </button>
         <Link
           href="/campaigns"
           className="journey-button"
@@ -1787,68 +2018,26 @@ function Workspace({
         locale={locale}
         draft={draft}
         threshold={threshold}
-        open={briefOpen}
-        onToggle={() => setBriefOpen((open) => !open)}
-        poiSummary={briefPoiSummary}
-        onOpenStrategy={() => {
+        open={railTab === 'plan' && planStage === 'brief'}
+        onToggle={() => {
           setRailCollapsed(false);
           setInspectedSiteId(null);
-          setRailTab('strategy');
+          setPlanStage(railTab === 'plan' && planStage === 'brief' ? 'mix' : 'brief');
           setMobilePane('rail');
         }}
+        poiSummary={commercial.poiFocusEnabled || poiStrategy ? briefPoiSummary : null}
+        onOpenStrategy={
+          commercial.poiFocusEnabled || poiStrategy
+            ? () => {
+                setRailCollapsed(false);
+                setInspectedSiteId(null);
+                setMixLens('poi');
+                setPlanStage('mix');
+                setMobilePane('rail');
+              }
+            : undefined
+        }
       />
-
-      {briefOpen && (
-        <div className="brief-drawer" role="region" aria-label={t('Edit campaign brief', 'Modifier le brief')}>
-          <div className="brief-drawer-inner">
-            <div className="brief-drawer-head">
-              <h2>{t('Campaign brief & audience', 'Brief de campagne et cible')}</h2>
-              <button
-                type="button"
-                className="journey-icon"
-                aria-label={t('Close brief', 'Fermer le brief')}
-                onClick={() => setBriefOpen(false)}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="brief-drawer-body">
-              <JourneyBrief
-                key={work.replacementVersion}
-                orgId={orgId}
-                locale={locale}
-                draft={draft}
-                onChange={setDraft}
-                onMarket={setMarket}
-                minimumOpportunities={threshold}
-                onMinimumOpportunities={setThreshold}
-                clusterFrontiers={clusterFrontiers}
-              />
-            </div>
-            <div className="brief-drawer-foot">
-              <button
-                type="button"
-                className="journey-button"
-                onClick={() => setBriefOpen(false)}
-              >
-                {t('Browse inventory', 'Parcourir les panneaux')}
-              </button>
-              <button
-                type="button"
-                className="journey-primary"
-                onClick={() => {
-                  setBriefOpen(false);
-                  setInspectedSiteId(null);
-                  setRailTab('models');
-                }}
-              >
-                <Sparkles size={14} aria-hidden="true" />
-                {t('Open Forecast & Mix', 'Ouvrir les prévisions')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       <section
         ref={stageRef}
@@ -1884,12 +2073,14 @@ function Workspace({
                 if (pt) {
                   setModelControls({ ...modelControls, center: pt });
                   setInspectedSiteId(null);
-                  setRailTab('models');
+                  setMixLens('audience');
+                  setPlanStage('mix');
                 }
               }}
               onRunModels={() => {
                 setInspectedSiteId(null);
-                setRailTab('models');
+                setMixLens('audience');
+                setPlanStage('mix');
                 if (study.canRun && !study.pending) void study.run();
               }}
               onRetry={() => facts.retry(inspectedSiteId)}
@@ -1900,51 +2091,277 @@ function Workspace({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={railTab === 'inventory'}
-                  className={railTab === 'inventory' ? 'is-active' : ''}
-                  onClick={() => setRailTab('inventory')}
-                >
-                  <Layers size={15} aria-hidden="true" />
-                  <span>{t('Inventory', 'Inventaire')}</span>
-                  <small>{filteredInventory.total}</small>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={railTab === 'strategy'}
-                  className={railTab === 'strategy' ? 'is-active' : ''}
-                  data-testid="rail-tab-strategy"
-                  onClick={() => setRailTab('strategy')}
-                >
-                  <Target size={15} aria-hidden="true" />
-                  <span>{t('Strategy', 'Stratégie')}</span>
-                  {poiStrategy && <span className="tab-live-dot" aria-hidden="true" />}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={railTab === 'models'}
-                  className={railTab === 'models' ? 'is-active' : ''}
-                  onClick={() => setRailTab('models')}
-                >
-                  <Sparkles size={15} aria-hidden="true" />
-                  <span>{t('Forecast', 'Prévisions')}</span>
-                  {study.result && <span className="tab-live-dot" aria-hidden="true" />}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
                   aria-selected={railTab === 'plan'}
                   className={railTab === 'plan' ? 'is-active' : ''}
+                  data-testid="rail-tab-plan"
                   onClick={() => setRailTab('plan')}
                 >
                   <ClipboardList size={15} aria-hidden="true" />
                   <span>{t('Plan', 'Plan')}</span>
                   {draft.faces.length > 0 && <small className="is-count">{draft.faces.length}</small>}
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={railTab === 'inventory'}
+                  className={railTab === 'inventory' ? 'is-active' : ''}
+                  data-testid="rail-tab-inventory"
+                  onClick={() => setRailTab('inventory')}
+                >
+                  <Layers size={15} aria-hidden="true" />
+                  <span>{t('Inventory', 'Inventaire')}</span>
+                  <small>{filteredInventory.total}</small>
+                </button>
               </nav>
 
+              {railTab === 'plan' && (
+                <div
+                  className="grid grid-cols-3 gap-1 border-b border-border bg-surface-2 px-3 py-2"
+                  role="tablist"
+                  aria-label={t('Plan stages', 'Étapes du plan')}
+                  data-testid="plan-stage-stepper"
+                >
+                  {(
+                    [
+                      ['brief', '1', t('Brief', 'Brief')],
+                      ['mix', '2', t('Mix', 'Mix')],
+                      ['hold_send', '3', t('Hold & Send', 'Options & Envoi')],
+                    ] as const
+                  ).map(([stageKey, numLabel, label]) => {
+                    const active = planStage === stageKey;
+                    const completed =
+                      (stageKey === 'brief' && (draft.faces.length > 0 || Boolean(study.result))) ||
+                      (stageKey === 'mix' && draft.faces.length > 0 && planStage === 'hold_send');
+                    return (
+                      <button
+                        key={stageKey}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-testid={`plan-stage-${stageKey}`}
+                        onClick={() => setPlanStage(stageKey)}
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                          active
+                            ? 'border-primary bg-primary/15 text-foreground'
+                            : completed
+                              ? 'border-success/40 bg-success/10 text-success'
+                              : 'border-border bg-surface text-muted hover:text-foreground'
+                        }`}
+                      >
+                        <span
+                          className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                            active
+                              ? 'bg-primary text-white'
+                              : completed
+                                ? 'bg-success text-white'
+                                : 'bg-surface-2 text-muted'
+                          }`}
+                        >
+                          {completed && !active ? <Check size={10} /> : numLabel}
+                        </span>
+                        <span className="truncate">{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="buyer-rail-body">
+                {railTab === 'plan' && planStage === 'brief' && (
+                  <div className="flex flex-col gap-3 p-3" data-testid="plan-stage-brief-body">
+                    <BriefCommercialSetup
+                      locale={locale}
+                      commercial={commercial}
+                      onChange={setCommercial}
+                      mustHaveSiteNames={mustHaveSiteNames}
+                      onRemoveMustHave={(siteId) => toggleMustHaveSite(siteId)}
+                    />
+                    <JourneyBrief
+                      key={work.replacementVersion}
+                      orgId={orgId}
+                      locale={locale}
+                      draft={draft}
+                      onChange={setDraft}
+                      onMarket={setMarket}
+                      minimumOpportunities={threshold}
+                      onMinimumOpportunities={setThreshold}
+                      clusterFrontiers={clusterFrontiers}
+                    />
+                  </div>
+                )}
+
+                {railTab === 'plan' && planStage === 'mix' && (
+                  <div data-testid="plan-stage-mix-body">
+                    {(commercial.poiFocusEnabled || poiStrategy) && (
+                      <div
+                        className="flex items-center gap-1.5 border-b border-border bg-surface-2 px-3 py-2"
+                        role="tablist"
+                        aria-label={t('Mix lens', 'Vue du mix')}
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mixLens === 'audience'}
+                          data-testid="mix-lens-audience"
+                          onClick={() => setMixLens('audience')}
+                          className={`flex-1 rounded-md border px-2.5 py-1 text-xs font-semibold ${
+                            mixLens === 'audience'
+                              ? 'border-primary bg-primary/15 text-foreground'
+                              : 'border-border bg-surface text-muted hover:text-foreground'
+                          }`}
+                        >
+                          {t('Audience Mix', 'Mix Audience')}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mixLens === 'poi'}
+                          data-testid="mix-lens-poi"
+                          onClick={() => setMixLens('poi')}
+                          className={`flex-1 rounded-md border px-2.5 py-1 text-xs font-semibold ${
+                            mixLens === 'poi'
+                              ? 'border-primary bg-primary/15 text-foreground'
+                              : 'border-border bg-surface text-muted hover:text-foreground'
+                          }`}
+                        >
+                          {t('POI Proximity', 'Proximité POI')}
+                        </button>
+                      </div>
+                    )}
+
+                    {mixLens === 'poi' && (commercial.poiFocusEnabled || poiStrategy) ? (
+                      <StrategyPanel
+                        locale={locale}
+                        country={strategyCountry}
+                        city={strategyCity}
+                        categories={poiCategories}
+                        categoriesLoading={poiCategoriesLoading}
+                        config={strategyConfig}
+                        onConfigChange={(patch) => {
+                          const next = { ...strategyConfig, ...patch };
+                          setStrategyConfig(next);
+                          if (
+                            poiStrategy &&
+                            patch.activeScenario &&
+                            Object.keys(patch).length === 1
+                          ) {
+                            setPoiStrategy((prev) =>
+                              prev ? projectStrategyScenario(prev, patch.activeScenario!) : prev,
+                            );
+                          } else if (
+                            patch.radiusMeters !== undefined ||
+                            patch.includeFloorReserve !== undefined ||
+                            patch.categories !== undefined ||
+                            patch.customPins !== undefined
+                          ) {
+                            void runPoiStrategy(patch);
+                          }
+                        }}
+                        strategy={poiStrategy}
+                        loading={strategyLoading}
+                        error={strategyError}
+                        onEvaluate={() => void runPoiStrategy()}
+                        onOpenSandbox={() => setSandboxOpen(true)}
+                        onApplyScenario={(scenarioId) => applyStrategyScenario(scenarioId)}
+                        onExport={(fmt) => void handleExportStrategy(fmt)}
+                        exporting={exportingStrategy}
+                        onInspectSite={(siteId) => setInspectedSiteId(siteId)}
+                        onFlyToPoi={(latitude, longitude) =>
+                          setFlyToTarget((prev) => ({
+                            latitude,
+                            longitude,
+                            zoom: 14,
+                            version: (prev?.version ?? 0) + 1,
+                          }))
+                        }
+                        onToggleFace={toggleStrategyFace}
+                        selectedFaceIds={selectedFaceIdSet}
+                        canPlan={canPlan}
+                        realtimeAvailable={realtimeAvailable}
+                        onStartVoice={() => {
+                          setVoiceOpen(true);
+                          setRailCollapsed(true);
+                          setChatOpen(false);
+                          setMobilePane('map');
+                        }}
+                      />
+                    ) : (
+                      <JourneyModel
+                        locale={locale}
+                        study={study}
+                        candidateCount={candidates.length}
+                        profiledCandidateCount={profiledCandidateCount}
+                        omittedCandidates={omittedCandidates}
+                        controls={modelControls}
+                        onControls={setModelControls}
+                        daypart={daypart}
+                        objective={audience.objective}
+                        reachWeight={audience.reachWeight}
+                        onObjectiveChange={(nextObj, nextWeight) =>
+                          setAudience({
+                            objective: nextObj,
+                            ...(nextWeight !== undefined ? { reachWeight: nextWeight } : {}),
+                          })
+                        }
+                        minimumOpportunities={threshold}
+                        onThresholdChange={setThreshold}
+                        selectedFaceIds={draft.faces.map((f) => f.faceId)}
+                        outOfCorridorCount={outOfCorridorCount}
+                        budgetSummary={budgetSummary}
+                        commercialSummary={planCommercialSummary}
+                        currency={draft.currency}
+                        corridorPresets={corridorPresets}
+                        targetLocations={targetLocations}
+                        activeLocationId={activeLocation?.id ?? null}
+                        completedLocationIds={completedLocationIds}
+                        activeLocationBudget={activeLocationBudget}
+                        campaignRollup={campaignRollup}
+                        onSelectLocation={(loc) => {
+                          setActiveLocationId(loc.id);
+                          setModelControls({ ...modelControls, center: undefined, studyId: undefined });
+                        }}
+                        onApplyRecommendation={applyRecommendation}
+                        onInspectFace={(siteId) => setInspectedSiteId(siteId)}
+                        onEditBrief={() => setPlanStage('brief')}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {railTab === 'plan' && planStage === 'hold_send' && (
+                  <div data-testid="plan-stage-hold-send-body">
+                    <PlanCart
+                      locale={locale}
+                      t={t}
+                      draft={draft}
+                      shortlist={shortlist}
+                      budgetSummary={budgetSummary}
+                      commercial={commercial}
+                      commercialSummary={planCommercialSummary}
+                      onCommercialChange={setCommercial}
+                      studyResult={study.result}
+                      inCorridorFaceIds={inCorridorFaceIds}
+                      modelControls={modelControls}
+                      threshold={threshold}
+                      canPlan={canPlan}
+                      onSelectSite={(siteId) => setInspectedSiteId(siteId)}
+                      onRemoveFace={(faceId) => {
+                        setHumanEditRevision((v) => v + 1);
+                        setDraft((c) => ({ ...c, faces: c.faces.filter((f) => f.faceId !== faceId) }));
+                      }}
+                      onUpdateDigitalSpots={updateDigitalSpots}
+                      onCenterOnSite={(latitude, longitude) => {
+                        setModelControls({ ...modelControls, center: { latitude, longitude } });
+                        setMixLens('audience');
+                        setPlanStage('mix');
+                      }}
+                      onSave={() => openSave(false)}
+                      onSaveAlternative={() => openSave(true)}
+                      onCompare={() => setCompareOpen(true)}
+                    />
+                  </div>
+                )}
+
                 {railTab === 'inventory' && (
                   <div className="inventory-pane">
                     <div className="catalog-chips" role="group" aria-label={t('Inventory filter', 'Filtre d’inventaire')}>
@@ -2120,6 +2537,15 @@ function Workspace({
                                       </button>
                                     );
                                   })}
+                                  <button
+                                    type="button"
+                                    className={`face-chip${mustHaveSiteIdSet.has(board.id) ? ' is-in-plan' : ''}`}
+                                    title={t('Lock site as must-have', 'Marquer comme incontournable')}
+                                    onClick={() => toggleMustHaveSite(board.id)}
+                                  >
+                                    <Lock size={10} aria-hidden="true" />
+                                    <span>{mustHaveSiteIdSet.has(board.id) ? t('Must-Have', 'Incontournable') : t('Pin', 'Épingler')}</span>
+                                  </button>
                                 </div>
                               )}
                             </li>
@@ -2169,133 +2595,73 @@ function Workspace({
                       )}
                   </div>
                 )}
+              </div>
 
-                {railTab === 'strategy' && (
-                  <StrategyPanel
-                    locale={locale}
-                    country={strategyCountry}
-                    city={strategyCity}
-                    categories={poiCategories}
-                    categoriesLoading={poiCategoriesLoading}
-                    config={strategyConfig}
-                    onConfigChange={(patch) => {
-                      const next = { ...strategyConfig, ...patch };
-                      setStrategyConfig(next);
-                      if (
-                        poiStrategy &&
-                        patch.activeScenario &&
-                        Object.keys(patch).length === 1
-                      ) {
-                        setPoiStrategy((prev) =>
-                          prev ? projectStrategyScenario(prev, patch.activeScenario!) : prev,
-                        );
-                      } else if (
-                        patch.radiusMeters !== undefined ||
-                        patch.includeFloorReserve !== undefined ||
-                        patch.categories !== undefined ||
-                        patch.customPins !== undefined
-                      ) {
-                        void runPoiStrategy(patch);
+              {railTab === 'plan' && planStage === 'brief' && (
+                <div className="border-t border-border bg-surface-2 p-3">
+                  <button
+                    type="button"
+                    data-testid="stage1-next-cta"
+                    className="journey-primary journey-wide flex items-center justify-center gap-2"
+                    onClick={() => {
+                      setMixLens('audience');
+                      setPlanStage('mix');
+                      if (study.canRun && !study.pending && !study.result) {
+                        void study.run();
                       }
                     }}
-                    strategy={poiStrategy}
-                    loading={strategyLoading}
-                    error={strategyError}
-                    onEvaluate={() => void runPoiStrategy()}
-                    onOpenSandbox={() => setSandboxOpen(true)}
-                    onApplyScenario={(scenarioId) => applyStrategyScenario(scenarioId)}
-                    onExport={(fmt) => void handleExportStrategy(fmt)}
-                    exporting={exportingStrategy}
-                    onInspectSite={(siteId) => setInspectedSiteId(siteId)}
-                    onFlyToPoi={(latitude, longitude) =>
-                      setFlyToTarget((prev) => ({
-                        latitude,
-                        longitude,
-                        zoom: 14,
-                        version: (prev?.version ?? 0) + 1,
-                      }))
-                    }
-                    onToggleFace={toggleStrategyFace}
-                    selectedFaceIds={selectedFaceIdSet}
-                    canPlan={canPlan}
-                    realtimeAvailable={realtimeAvailable}
-                    onStartVoice={() => {
-                      setVoiceOpen(true);
-                      setRailCollapsed(true);
-                      setChatOpen(false);
-                      setMobilePane('map');
-                    }}
-                  />
-                )}
+                  >
+                    <Sparkles size={15} aria-hidden="true" />
+                    <span>{t('Forecast & Build Mix', 'Prévoir et construire le mix')}</span>
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
 
-                {railTab === 'models' && (
-                  <JourneyModel
-                    locale={locale}
-                    study={study}
-                    candidateCount={candidates.length}
-                    profiledCandidateCount={profiledCandidateCount}
-                    omittedCandidates={omittedCandidates}
-                    controls={modelControls}
-                    onControls={setModelControls}
-                    daypart={daypart}
-                    objective={audience.objective}
-                    reachWeight={audience.reachWeight}
-                    onObjectiveChange={(nextObj, nextWeight) =>
-                      setAudience({
-                        objective: nextObj,
-                        ...(nextWeight !== undefined ? { reachWeight: nextWeight } : {}),
-                      })
-                    }
-                    minimumOpportunities={threshold}
-                    onThresholdChange={setThreshold}
-                    selectedFaceIds={draft.faces.map((f) => f.faceId)}
-                    outOfCorridorCount={outOfCorridorCount}
-                    budgetSummary={budgetSummary}
-                    currency={draft.currency}
-                    corridorPresets={corridorPresets}
-                    targetLocations={targetLocations}
-                    activeLocationId={activeLocation?.id ?? null}
-                    completedLocationIds={completedLocationIds}
-                    activeLocationBudget={activeLocationBudget}
-                    campaignRollup={campaignRollup}
-                    onSelectLocation={(loc) => {
-                      setActiveLocationId(loc.id);
-                      setModelControls({ ...modelControls, center: undefined, studyId: undefined });
-                    }}
-                    onApplyRecommendation={applyRecommendation}
-                    onInspectFace={(siteId) => setInspectedSiteId(siteId)}
-                    onEditBrief={() => setBriefOpen(true)}
-                  />
-                )}
+              {railTab === 'plan' && planStage === 'mix' && (
+                <div className="border-t border-border bg-surface-2 p-3">
+                  <button
+                    type="button"
+                    data-testid="stage2-next-cta"
+                    className="journey-primary journey-wide flex items-center justify-center gap-2"
+                    onClick={() => setPlanStage('hold_send')}
+                  >
+                    <span>
+                      {t('Continue to Hold & Send', 'Continuer vers Options & Envoi')}
+                      {draft.faces.length > 0 ? ` (${draft.faces.length})` : ''}
+                    </span>
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
 
-                {railTab === 'plan' && (
-                  <PlanCart
-                    locale={locale}
-                    t={t}
-                    draft={draft}
-                    shortlist={shortlist}
-                    budgetSummary={budgetSummary}
-                    studyResult={study.result}
-                    inCorridorFaceIds={inCorridorFaceIds}
-                    modelControls={modelControls}
-                    threshold={threshold}
-                    canPlan={canPlan}
-                    onSelectSite={(siteId) => setInspectedSiteId(siteId)}
-                    onRemoveFace={(faceId) => {
-                      setHumanEditRevision((v) => v + 1);
-                      setDraft((c) => ({ ...c, faces: c.faces.filter((f) => f.faceId !== faceId) }));
-                    }}
-                    onUpdateDigitalSpots={updateDigitalSpots}
-                    onCenterOnSite={(latitude, longitude) => {
-                      setModelControls({ ...modelControls, center: { latitude, longitude } });
-                      setRailTab('models');
-                    }}
-                    onSave={() => openSave(false)}
-                    onSaveAlternative={() => openSave(true)}
-                    onCompare={() => setCompareOpen(true)}
-                  />
-                )}
-              </div>
+              {railTab === 'inventory' && (
+                <div
+                  className="flex items-center justify-between gap-2 border-t border-border bg-surface-2 px-3 py-2.5"
+                  data-testid="inventory-back-to-plan-bar"
+                >
+                  <div className="min-w-0 text-xs">
+                    <div className="font-semibold text-foreground">
+                      {draft.faces.length} {draft.faces.length === 1 ? t('face in plan', 'face') : t('faces in plan', 'faces')}
+                      {planCommercialSummary.againstBudgetPct != null
+                        ? ` · ${planCommercialSummary.againstBudgetPct}%`
+                        : ''}
+                    </div>
+                    <div className="truncate text-[11px] text-muted">
+                      {formatMoney(planCommercialSummary.againstBudgetAmount, planCommercialSummary.currency, locale)}{' '}
+                      ({budgetBasisLabel(planCommercialSummary.budgetBasis)})
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="journey-primary shrink-0 flex items-center gap-1.5"
+                    onClick={() => setRailTab('plan')}
+                  >
+                    <span>{t('Back to Plan', 'Retour au Plan')}</span>
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
             </>
           )}
         </aside>
@@ -2360,7 +2726,8 @@ function Workspace({
                 className="map-flow-hint"
                 onClick={() => {
                   setInspectedSiteId(null);
-                  setRailTab('models');
+                  setMixLens('audience');
+                  setPlanStage('mix');
                   setMobilePane('rail');
                 }}
               >
@@ -2433,7 +2800,14 @@ function Workspace({
                 if (poiStrategy) setSandboxOpen(true);
                 else {
                   setRailCollapsed(false);
-                  setRailTab('strategy');
+                  setCommercial({
+                    ...DEFAULT_COMMERCIAL_CONFIG,
+                    ...commercial,
+                    poiFocusEnabled: true,
+                    version: 1,
+                  });
+                  setMixLens('poi');
+                  setPlanStage('mix');
                 }
               }}
               onClose={() => {
@@ -2496,7 +2870,7 @@ function Workspace({
                 }}
                 minimumOpportunities={threshold}
                 onOpenPlan={openSavedPlan}
-                onEditCampaign={() => setBriefOpen(true)}
+                onEditCampaign={() => setPlanStage('brief')}
                 onRecoverSave={() => openSave()}
               />
             </div>

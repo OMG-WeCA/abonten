@@ -558,11 +558,12 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
     type: 'function',
     name: 'open_workspace_tab',
     description:
-      'Open one of the /planner workspace panels (inventory, strategy for POI intelligence, models for ADTM/AAM/ACS Forecast, or plan for the campaign cart).',
+      'Open one of the /planner workspace views: plan (with optional stage: brief, mix, or hold_send) or inventory. Legacy aliases models (Plan -> Mix) and strategy (Plan -> Mix POI lens) are also supported.',
     parameters: {
       type: 'object',
       properties: {
-        tab: { type: 'string', enum: ['inventory', 'strategy', 'models', 'plan'] },
+        tab: { type: 'string', enum: ['plan', 'inventory', 'models', 'strategy'] },
+        stage: { type: 'string', enum: ['brief', 'mix', 'hold_send'] },
       },
       required: ['tab'],
     },
@@ -2297,6 +2298,7 @@ export class PlanningRealtimeService {
 
         case 'open_workspace_tab': {
           const tabRaw = asString(args.tab, 20);
+          const stageRaw = asString(args.stage, 20);
           const tab =
             tabRaw === 'inventory' ||
             tabRaw === 'strategy' ||
@@ -2304,16 +2306,20 @@ export class PlanningRealtimeService {
             tabRaw === 'plan'
               ? tabRaw
               : null;
-          if (!tab) throw new BadRequestException('Choose inventory, strategy, models, or plan.');
+          const stage =
+            stageRaw === 'brief' || stageRaw === 'mix' || stageRaw === 'hold_send'
+              ? stageRaw
+              : undefined;
+          if (!tab) throw new BadRequestException('Choose plan, inventory, models, or strategy.');
           response = {
             sessionId,
             callId,
             contextKey,
             toolName,
             status: 'succeeded',
-            label: `Opened ${tab === 'models' ? 'Forecast (ADTM/ACS)' : tab} tab`,
-            output: { tab },
-            uiActions: [{ type: 'open_tab', tab }],
+            label: `Opened ${stage ? `Plan · ${stage}` : tab === 'models' ? 'Plan · Mix' : tab}`,
+            output: { tab, ...(stage ? { stage } : {}) },
+            uiActions: [{ type: 'open_tab', tab, ...(stage ? { stage } : {}) }],
           };
           break;
         }

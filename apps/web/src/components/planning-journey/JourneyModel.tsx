@@ -25,6 +25,10 @@ import type {
 import { displayNumber } from '../../lib/locale-format';
 import { planningLastDay } from '../../lib/agency-planning';
 import { formatMoney } from '../../lib/number-format';
+import {
+  budgetBasisLabel,
+  type PlanCommercialSummary,
+} from '../../lib/plan-commercial';
 import { audienceLabels } from './audienceLabels';
 import type { JourneyStudy } from './usePlanningStudy';
 
@@ -348,6 +352,7 @@ export function JourneyModel({
   selectedFaceIds,
   outOfCorridorCount,
   budgetSummary,
+  commercialSummary,
   currency,
   corridorPresets,
   targetLocations,
@@ -379,6 +384,7 @@ export function JourneyModel({
     totals: Record<string, number>;
     fit: 'within' | 'over' | 'unknown';
   };
+  commercialSummary?: PlanCommercialSummary | null;
   currency: string;
   corridorPresets: { label: string; center: JourneyPoint }[];
   targetLocations?: PlanningLocationRef[];
@@ -436,15 +442,16 @@ export function JourneyModel({
   const reach1Pct = reach1 !== null && targetPop && targetPop > 0 ? (reach1 / targetPop) * 100 : null;
   const reachNPct = reachN !== null && targetPop && targetPop > 0 ? (reachN / targetPop) * 100 : null;
 
-  const sameCurrencySpend = budgetSummary.totals[currency] ?? 0;
+  const sameCurrencySpend = commercialSummary?.mediaSubtotal ?? (budgetSummary.totals[currency] ?? 0);
   const canShowCpm =
     Boolean(base) &&
     data?.audience.status === 'ready' &&
     outOfCorridorCount === 0 &&
-    budgetSummary.fit !== 'unknown' &&
     sameCurrencySpend > 0 &&
     base!.modeledOtsImpressions > 0;
-  const modeledCpm = canShowCpm ? (sameCurrencySpend / base!.modeledOtsImpressions) * 1000 : null;
+  const modeledCpm =
+    commercialSummary?.mediaCpm ??
+    (canShowCpm ? Math.round((sameCurrencySpend / base!.modeledOtsImpressions) * 1000) : null);
 
   const audienceSummary = audienceLabels(controls.target, locale);
 
@@ -818,11 +825,54 @@ export function JourneyModel({
                     <strong>{fmtNum(base.modeledOtsImpressions, locale)}</strong>
                     <small>
                       {modeledCpm != null
-                        ? `${formatMoney(modeledCpm, currency, locale)} ${t('/ 1,000 OTS', '/ 1 000 ODV')}`
+                        ? `${formatMoney(modeledCpm, currency, locale)} ${t('Media CPM', 'CPM Média')}`
                         : t('Uncalibrated planning estimate', 'Estimation de planification')}
                     </small>
                   </div>
                 </div>
+
+                {commercialSummary && commercialSummary.lines.length > 0 && (
+                  <div
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs"
+                    data-testid="mix-canonical-budget-bar"
+                  >
+                    <div>
+                      <span className="text-[11px] text-muted">
+                        {t('Against Budget', 'Sur le budget')} ({budgetBasisLabel(commercialSummary.budgetBasis)})
+                      </span>
+                      <div className="font-semibold text-foreground">
+                        {formatMoney(commercialSummary.againstBudgetAmount, commercialSummary.currency, locale)}
+                        {commercialSummary.budgetAmount != null && (
+                          <span className="ml-1 font-normal text-muted">
+                            / {formatMoney(commercialSummary.budgetAmount, commercialSummary.currency, locale)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      {commercialSummary.againstBudgetPct != null && (
+                        <span
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                            commercialSummary.overBudget
+                              ? 'border-error/40 bg-error/10 text-error'
+                              : 'border-success/40 bg-success/10 text-success'
+                          }`}
+                        >
+                          {commercialSummary.againstBudgetPct}% {t('used', 'utilisé')}
+                        </span>
+                      )}
+                      {commercialSummary.billedOnTopAmount > 0 && (
+                        <span className="mt-0.5 block text-[10px] text-muted">
+                          +{formatMoney(commercialSummary.billedOnTopAmount, commercialSummary.currency, locale)}{' '}
+                          {t('billed on top', 'facturé en sus')}
+                          {commercialSummary.billedOnTopLabels.length > 0
+                            ? ` (${commercialSummary.billedOnTopLabels.join(' + ')})`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {base.localPopulation != null && base.feederPopulation != null && (
                   <div className="models-origin-strip" aria-label={t('Local vs feeder audience', 'Audience locale vs bassin')}>
@@ -1017,56 +1067,91 @@ export function JourneyModel({
                   )}
                 </div>
 
-                {data.composite.frontierKnee && data.composite.frontierKnee.faceIds.length > 0 ? (
-                  <div className="mb-2 grid grid-cols-1 gap-1.5">
-                    <button
-                      type="button"
-                      className="journey-primary journey-wide"
-                      disabled={study.evaluating}
-                      onClick={() => {
-                        setUndoFaces(selectedFaceIds);
-                        onApplyRecommendation(data.composite.frontierKnee!.faceIds);
-                      }}
-                    >
-                      <Sparkles size={14} aria-hidden="true" />
-                      {t(
-                        `Apply efficient mix (${data.composite.frontierKnee.faceCount} faces · ${formatMoney(data.composite.frontierKnee.cost, data.composite.currency, locale)} · saves ${Math.round(data.composite.frontierKnee.spendSavedPct)}%)`,
-                        `Appliquer le mix efficient (${data.composite.frontierKnee.faceCount} faces · -${Math.round(data.composite.frontierKnee.spendSavedPct)} %)`,
+                {(() => {
+                  const hasKnee = Boolean(
+                    data.composite.frontierKnee && data.composite.frontierKnee.faceIds.length > 0,
+                  );
+                  const primaryIds = hasKnee
+                    ? data.composite.frontierKnee!.faceIds
+                    : data.composite.selectedFaceIds;
+                  const primaryCost = hasKnee
+                    ? data.composite.frontierKnee!.cost
+                    : data.composite.totalCost;
+                  const currentSet = new Set(selectedFaceIds);
+                  const primarySet = new Set(primaryIds);
+                  const addedCount = primaryIds.filter((id) => !currentSet.has(id)).length;
+                  const removedCount = selectedFaceIds.filter((id) => !primarySet.has(id)).length;
+                  const diffLabel =
+                    addedCount === 0 && removedCount === 0
+                      ? t('Matches your current plan', 'Identique à votre plan')
+                      : [
+                          addedCount > 0 ? `+${addedCount} ${t('added', 'ajoutées')}` : null,
+                          removedCount > 0 ? `-${removedCount} ${t('removed', 'retirées')}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(', ');
+
+                  return (
+                    <div className="mb-2.5 space-y-1.5">
+                      <button
+                        type="button"
+                        className="journey-primary journey-wide"
+                        data-testid="recommend-mix-btn"
+                        disabled={study.evaluating}
+                        onClick={() => {
+                          setUndoFaces(selectedFaceIds);
+                          onApplyRecommendation(primaryIds);
+                        }}
+                      >
+                        <Sparkles size={14} aria-hidden="true" />
+                        <span>
+                          {t(
+                            `Recommend mix (${primaryIds.length} faces · ${formatMoney(primaryCost, data.composite.currency, locale)})`,
+                            `Recommander le mix (${primaryIds.length} faces · ${formatMoney(primaryCost, data.composite.currency, locale)})`,
+                          )}
+                        </span>
+                      </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-[11px] text-muted">
+                        <span>
+                          {diffLabel}
+                          {hasKnee
+                            ? ` · ${t(`saves ${Math.round(data.composite.frontierKnee!.spendSavedPct)}% vs max-reach`, `économise ${Math.round(data.composite.frontierKnee!.spendSavedPct)} %`)}`
+                            : ''}
+                        </span>
+                      </div>
+                      {hasKnee && (
+                        <details className="rounded-lg border border-border bg-surface/60 px-2.5 py-1.5 text-xs">
+                          <summary className="cursor-pointer font-medium text-muted hover:text-foreground">
+                            {t(
+                              `See max-reach option (${data.composite.rows.length} faces · ${formatMoney(data.composite.totalCost, data.composite.currency, locale)})`,
+                              `Voir l’option portée max (${data.composite.rows.length} faces)`,
+                            )}
+                          </summary>
+                          <div className="mt-2 flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-muted">
+                              {t(
+                                'Uses full budget ceiling for maximum modeled reach.',
+                                'Utilise tout le plafond budgétaire pour maximiser la portée.',
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              className="journey-button shrink-0"
+                              disabled={study.evaluating}
+                              onClick={() => {
+                                setUndoFaces(selectedFaceIds);
+                                onApplyRecommendation(data.composite.selectedFaceIds);
+                              }}
+                            >
+                              <Check size={12} aria-hidden="true" />
+                              {t('Use max-reach', 'Utiliser max')}
+                            </button>
+                          </div>
+                        </details>
                       )}
-                    </button>
-                    <button
-                      type="button"
-                      className="journey-button journey-wide"
-                      disabled={study.evaluating}
-                      onClick={() => {
-                        setUndoFaces(selectedFaceIds);
-                        onApplyRecommendation(data.composite.selectedFaceIds);
-                      }}
-                    >
-                      <Check size={14} aria-hidden="true" />
-                      {t(
-                        `Apply max-reach mix (${data.composite.rows.length} faces · ${formatMoney(data.composite.totalCost, data.composite.currency, locale)})`,
-                        `Appliquer le mix max (${data.composite.rows.length} faces)`,
-                      )}
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="journey-button journey-wide"
-                    disabled={study.evaluating}
-                    onClick={() => {
-                      setUndoFaces(selectedFaceIds);
-                      onApplyRecommendation(data.composite.selectedFaceIds);
-                    }}
-                  >
-                    <Check size={14} aria-hidden="true" />
-                    {t(
-                      `Apply recommended mix (${data.composite.rows.length} faces · ${formatMoney(data.composite.totalCost, data.composite.currency, locale)})`,
-                      `Appliquer le mix recommandé (${data.composite.rows.length} faces)`,
-                    )}
-                  </button>
-                )}
+                    </div>
+                  );
+                })()}
 
                 <ol className="acs-list">
                   {data.composite.rows.map((row) => {
@@ -1079,6 +1164,12 @@ export function JourneyModel({
                       face?.periods
                         .filter((p) => !p.daypartId.endsWith('_evening') && p.viewabilityFit != null)
                         .reduce((max, p) => Math.max(max, Math.round(p.viewabilityFit ?? 0)), 0) ?? 0;
+
+                    // One compact quality chip per board row (Night unlit takes precedence when evening-ineligible)
+                    const singleChip = eligLabel
+                      ? { label: eligLabel, tone: 'is-warn' }
+                      : tierBadge;
+
                     return (
                       <li key={row.faceId} className={`acs-card${inPlan ? ' is-in-plan' : ''}`}>
                         <button
@@ -1097,9 +1188,9 @@ export function JourneyModel({
                               </span>
                             </div>
                             <div className="acs-card-lift">
-                              {tierBadge && (
-                                <span className={`buyer-badge ${tierBadge.tone}`}>
-                                  {tierBadge.label}
+                              {singleChip && (
+                                <span className={`buyer-badge ${singleChip.tone}`}>
+                                  {singleChip.label}
                                 </span>
                               )}
                               {data.composite.objective === 'reach_and_frequency' ? (
@@ -1119,55 +1210,53 @@ export function JourneyModel({
                                     : t(`at ${data.minimumOpportunities}+`, `à ${data.minimumOpportunities}+`)}
                                 </span>
                               )}
-                              {period?.directionalDemand != null && (
-                                <span className="acs-metric-pill">
-                                  {t('Demand', 'Demande')} {Math.round(period.directionalDemand)}
-                                </span>
-                              )}
-                              {eligLabel ? (
-                                <span
-                                  className="buyer-badge is-warn"
-                                  title={
-                                    period?.daypartEligibility === 'ineligible_unlit' && bestDayFit > 0
-                                      ? t(
-                                          `Unlit during evening/night hours (Daytime Directional Fit: ${bestDayFit}%)`,
-                                          `Non éclairé le soir/nuit (Visibilité jour : ${bestDayFit} %)`,
-                                        )
-                                      : undefined
-                                  }
-                                >
-                                  {period?.daypartEligibility === 'ineligible_unlit' && bestDayFit > 0
-                                    ? `${eligLabel} · ${t('Day', 'Jour')} ${bestDayFit}%`
-                                    : eligLabel}
-                                </span>
-                              ) : period?.viewabilityFit != null ? (
-                                <span
-                                  className="acs-metric-pill"
-                                  title={
-                                    period.directionalAssessmentCoverage != null &&
-                                    period.directionalAssessmentCoverage < 0.999
-                                      ? t(
-                                          `Conservative Fit (${Math.round(period.directionalAssessmentCoverage * 100)}% of approach weight assessed)`,
-                                          `Visibilité conservatrice (${Math.round(period.directionalAssessmentCoverage * 100)} % évalué)`,
-                                        )
-                                      : undefined
-                                  }
-                                >
-                                  {t('Fit', 'Visib.')} {Math.round(period.viewabilityFit)}%
-                                  {period.directionalAssessmentCoverage != null &&
-                                  period.directionalAssessmentCoverage < 0.999
-                                    ? '*'
-                                    : ''}
-                                </span>
-                              ) : null}
-                              {period?.directionShare != null && (
-                                <span className="acs-metric-pill">
-                                  {t('Dir', 'Sens')} {Math.round(period.directionShare * 100)}%
-                                </span>
-                              )}
                             </div>
                           </div>
                         </button>
+                        <details className="px-3 pb-2 text-[11px] text-muted">
+                          <summary className="cursor-pointer select-none font-medium text-muted hover:text-foreground">
+                            {t('Why this board', 'Pourquoi ce panneau')}
+                          </summary>
+                          <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 rounded-md border border-border/70 bg-surface-2 p-2 text-[11px]">
+                            <span>
+                              {t('ADTM Demand', 'Demande ADTM')}:{' '}
+                              <strong className="text-foreground">
+                                {period?.directionalDemand != null
+                                  ? `${Math.round(period.directionalDemand)} pct`
+                                  : '—'}
+                              </strong>
+                            </span>
+                            <span>
+                              {t('Directional Fit', 'Visibilité dir.')}:{' '}
+                              <strong className="text-foreground">
+                                {period?.viewabilityFit != null
+                                  ? `${Math.round(period.viewabilityFit)}%${
+                                      period.directionalAssessmentCoverage != null &&
+                                      period.directionalAssessmentCoverage < 0.999
+                                        ? ` (${Math.round(period.directionalAssessmentCoverage * 100)}% assessed)`
+                                        : ''
+                                    }`
+                                  : period?.daypartEligibility === 'ineligible_unlit' && bestDayFit > 0
+                                    ? `${t('Unlit night · Day', 'Non éclairé · Jour')} ${bestDayFit}%`
+                                    : '—'}
+                              </strong>
+                            </span>
+                            {period?.directionShare != null && (
+                              <span>
+                                {t('Approach Share', 'Part du sens')}:{' '}
+                                <strong className="text-foreground">
+                                  {Math.round(period.directionShare * 100)}%
+                                </strong>
+                              </span>
+                            )}
+                            <span>
+                              {t('Rank Rationale', 'Rôle dans le mix')}:{' '}
+                              <strong className="text-foreground">
+                                #{row.order} {t('marginal lift', 'gain marginal')}
+                              </strong>
+                            </span>
+                          </div>
+                        </details>
                       </li>
                     );
                   })}

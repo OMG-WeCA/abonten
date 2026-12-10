@@ -177,7 +177,7 @@ export function LiveVoiceCoPlanner({
   const formatCompactScreenNote = useCallback((st?: LiveScreenState): string => {
     if (!st) return '';
     const bits: string[] = [
-      `tab=${st.activeTab}`,
+      `tab=${st.activeTab}${st.activeStage ? `/${st.activeStage}` : ''}`,
       `daypart=${st.daypart}`,
     ];
     if (st.viewport) {

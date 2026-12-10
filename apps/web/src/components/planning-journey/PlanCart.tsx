@@ -6,23 +6,37 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
+  Clock,
   Download,
+  Lock,
   MapPin,
   Minus,
   Plus,
   Save,
   Send,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
 import type { BrandClientOption } from '@abonten/contracts/booking-workflow';
-import type { PlanningModelControls } from '@abonten/contracts/planning-draft';
+import type {
+  PlanCommercialConfig,
+  PlanCommercialLineOverride,
+  PlanPermitMode,
+  PlanningModelControls,
+} from '@abonten/contracts/planning-draft';
 import type { PlanningStudyResult } from '@abonten/contracts/planning-study';
 import type { AgencyDraft } from '../../lib/agency-draft';
 import { planningDays, planningLastDay } from '../../lib/agency-planning';
 import { createCampaignFromPlan, listBrandClients } from '../../lib/booking-api';
 import { displayNumber } from '../../lib/locale-format';
 import { formatMoney, parseAmount } from '../../lib/number-format';
+import {
+  budgetBasisLabel,
+  DEFAULT_COMMERCIAL_CONFIG,
+  PLAN_HOLD_WINDOWS_HOURS,
+  type PlanCommercialSummary,
+} from '../../lib/plan-commercial';
 import { prettyFormat } from '../sites/sites-ui';
 import type { JourneyFaceFacts, JourneyLocale, Translate } from './JourneyPanels';
 
@@ -38,6 +52,9 @@ export function PlanCart({
   draft,
   shortlist,
   budgetSummary,
+  commercial,
+  commercialSummary,
+  onCommercialChange,
   studyResult,
   inCorridorFaceIds,
   modelControls,
@@ -62,6 +79,9 @@ export function PlanCart({
     unpricedCount: number;
     uncheckedCount: number;
   };
+  commercial: PlanCommercialConfig;
+  commercialSummary: PlanCommercialSummary;
+  onCommercialChange: (next: PlanCommercialConfig) => void;
   studyResult: PlanningStudyResult | null;
   inCorridorFaceIds: Set<string>;
   modelControls: PlanningModelControls;
@@ -77,9 +97,11 @@ export function PlanCart({
 }) {
   const router = useRouter();
   const [handoffOpen, setHandoffOpen] = useState(false);
-  const [campaignName, setCampaignName] = useState('');
-  const [clientOrgId, setClientOrgId] = useState('');
-  const [holdHours, setHoldHours] = useState<48 | 72>(48);
+  const [campaignName, setCampaignName] = useState(commercial.campaignName ?? '');
+  const [clientOrgId, setClientOrgId] = useState(commercial.clientOrgId ?? '');
+  const [holdHours, setHoldHours] = useState<48 | 72>(
+    commercial.holdWindowHours === 72 ? 72 : 48,
+  );
   const [clients, setClients] = useState<BrandClientOption[]>([]);
   const [faceSchedules, setFaceSchedules] = useState<
     Record<string, { startDate: string; endDate: string }>
@@ -87,10 +109,36 @@ export function PlanCart({
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
 
+  const updateCommercial = (patch: Partial<PlanCommercialConfig>) => {
+    onCommercialChange({
+      ...DEFAULT_COMMERCIAL_CONFIG,
+      ...commercial,
+      ...patch,
+      version: 1,
+    });
+  };
+
+  function getLineOverride(faceId: string): PlanCommercialLineOverride {
+    return (
+      commercial.lineOverrides?.find((o) => o.faceId === faceId) ?? {
+        faceId,
+      }
+    );
+  }
+
+  function patchLineOverride(faceId: string, patch: Partial<PlanCommercialLineOverride>) {
+    const existing = commercial.lineOverrides ?? [];
+    const current = existing.find((o) => o.faceId === faceId) ?? { faceId };
+    const nextRow: PlanCommercialLineOverride = { ...current, ...patch, faceId };
+    const others = existing.filter((o) => o.faceId !== faceId);
+    updateCommercial({ lineOverrides: [...others, nextRow] });
+  }
+
   useEffect(() => {
     if (!handoffOpen) return;
     setLaunchError(null);
     setCampaignName((prev) => {
+      if (commercial.campaignName?.trim()) return commercial.campaignName.trim();
       if (prev.trim()) return prev;
       const loc =
         draft.targetLocations?.[0]?.name ||
@@ -98,15 +146,27 @@ export function PlanCart({
         'Lagos';
       return `${loc} OOH Campaign (${draft.window.startDate})`;
     });
+    if (commercial.clientOrgId) {
+      setClientOrgId(commercial.clientOrgId);
+    }
     void listBrandClients()
       .then((list) => {
         setClients(list);
-        if (list.length === 1) setClientOrgId((cur) => cur || list[0].id);
+        if (!commercial.clientOrgId && list.length === 1) {
+          setClientOrgId((cur) => cur || list[0].id);
+        }
       })
       .catch(() => {
         setClients([]);
       });
-  }, [handoffOpen, draft.targetLocations, draft.window.startDate, shortlist]);
+  }, [
+    handoffOpen,
+    commercial.campaignName,
+    commercial.clientOrgId,
+    draft.targetLocations,
+    draft.window.startDate,
+    shortlist,
+  ]);
   const budgetAmount = parseAmount(draft.budget);
   const sameCurrencyTotal = budgetSummary.totals[draft.currency] ?? 0;
   const rackTotalsByCurrency = shortlist.reduce<Record<string, number>>((acc, item) => {
@@ -122,11 +182,13 @@ export function PlanCart({
     sameCurrencyRack > 0 && agencySavingsAmount > 0
       ? Math.round((agencySavingsAmount / sameCurrencyRack) * 1000) / 10
       : 0;
-  const knownBudget = budgetAmount !== null && budgetAmount > 0;
-  const fitKnown = budgetSummary.fit !== 'unknown' && knownBudget;
+  const knownBudget = commercialSummary.budgetAmount !== null && commercialSummary.budgetAmount > 0;
+  const fitKnown = knownBudget && shortlist.length > 0 && budgetSummary.unpricedCount === 0;
   const utilizationPct =
-    fitKnown && budgetAmount ? Math.min(100, (sameCurrencyTotal / budgetAmount) * 100) : 0;
-  const remaining = fitKnown && budgetAmount ? budgetAmount - sameCurrencyTotal : null;
+    fitKnown && commercialSummary.againstBudgetPct !== null
+      ? Math.min(100, commercialSummary.againstBudgetPct)
+      : 0;
+  const remaining = fitKnown ? commercialSummary.remainingBudget : null;
 
   const baseAudience =
     studyResult?.audience.status !== 'unavailable'
@@ -210,28 +272,30 @@ export function PlanCart({
 
   return (
     <div className="plan-cart">
-      <section className="plan-budget-card" aria-label={t('Budget summary', 'Résumé budgétaire')}>
+      <section
+        className="plan-budget-card"
+        aria-label={t('Budget summary', 'Résumé budgétaire')}
+        data-testid="stage3-budget-card"
+      >
         <div className="plan-budget-top">
           <div>
-            <span className="plan-budget-label">{t('Estimated flight cost', 'Coût estimé')}</span>
+            <span className="plan-budget-label">
+              {t('Against Budget', 'Sur le budget')} ({budgetBasisLabel(commercialSummary.budgetBasis)})
+            </span>
             <strong className="plan-budget-total">
-              {Object.keys(budgetSummary.totals).length
-                ? Object.entries(budgetSummary.totals)
-                    .map(([cur, val]) => formatMoney(val, cur, locale))
-                    .join(' + ')
-                : formatMoney(0, draft.currency, locale)}
+              {formatMoney(commercialSummary.againstBudgetAmount, commercialSummary.currency, locale)}
             </strong>
           </div>
           {knownBudget && (
             <div className="plan-budget-cap">
-              <span>{t('Media budget', 'Budget média')}</span>
-              <strong>{formatMoney(budgetAmount!, draft.currency, locale)}</strong>
+              <span>{t('Campaign budget', 'Budget campagne')}</span>
+              <strong>{formatMoney(commercialSummary.budgetAmount!, commercialSummary.currency, locale)}</strong>
             </div>
           )}
         </div>
 
         <div
-          className={`plan-budget-bar${!fitKnown ? ' is-indeterminate' : budgetSummary.fit === 'over' ? ' is-over' : ' is-within'}`}
+          className={`plan-budget-bar${!fitKnown ? ' is-indeterminate' : commercialSummary.overBudget ? ' is-over' : ' is-within'}`}
           role="progressbar"
           aria-valuenow={fitKnown ? Math.round(utilizationPct) : undefined}
           aria-valuemin={0}
@@ -242,22 +306,35 @@ export function PlanCart({
 
         <p className="plan-budget-note">
           {shortlist.length === 0
-            ? t('Add faces from Inventory or apply an ACS recommendation.', 'Ajoutez des faces depuis l’inventaire ou appliquez une recommandation ACS.')
+            ? t('Add faces from Inventory or apply a recommendation in Mix.', 'Ajoutez des faces depuis l’inventaire ou appliquez une recommandation dans Mix.')
             : fitKnown
-              ? budgetSummary.fit === 'over'
+              ? commercialSummary.overBudget
                 ? t(
-                    `Over budget by ${formatMoney(Math.abs(remaining!), draft.currency, locale)}.`,
-                    `Dépassement de ${formatMoney(Math.abs(remaining!), draft.currency, locale)}.`,
+                    `${commercialSummary.againstBudgetPct}% used — over budget by ${formatMoney(Math.abs(remaining!), commercialSummary.currency, locale)}.`,
+                    `${commercialSummary.againstBudgetPct} % — dépassement de ${formatMoney(Math.abs(remaining!), commercialSummary.currency, locale)}.`,
                   )
                 : t(
-                    `${formatMoney(remaining!, draft.currency, locale)} remaining within budget.`,
-                    `${formatMoney(remaining!, draft.currency, locale)} restant sur le budget.`,
+                    `${commercialSummary.againstBudgetPct}% used · ${formatMoney(remaining!, commercialSummary.currency, locale)} remaining.`,
+                    `${commercialSummary.againstBudgetPct} % utilisés · ${formatMoney(remaining!, commercialSummary.currency, locale)} restant.`,
                   )
               : t(
-                  'Estimate incomplete — demo, research, unpriced, or unchecked faces cannot confirm budget fit.',
+                  'Estimate incomplete — demo, research, or unpriced faces cannot confirm full budget fit.',
                   'Estimation incomplète — certaines faces ne permettent pas de confirmer le budget.',
                 )}
         </p>
+        {commercialSummary.billedOnTopAmount > 0 && shortlist.length > 0 && (
+          <p className="mt-1 text-[11px] text-muted">
+            +{formatMoney(commercialSummary.billedOnTopAmount, commercialSummary.currency, locale)}{' '}
+            {t('billed on top', 'facturé en sus')}
+            {commercialSummary.billedOnTopLabels.length > 0
+              ? ` (${commercialSummary.billedOnTopLabels.join(' + ')})`
+              : ''}{' '}
+            · {t('Grand total', 'Total TTC')}:{' '}
+            <strong className="text-foreground">
+              {formatMoney(commercialSummary.grandTotalPayable, commercialSummary.currency, locale)}
+            </strong>
+          </p>
+        )}
 
         {agencySavingsAmount > 0 && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-xs">
@@ -312,10 +389,255 @@ export function PlanCart({
                     : '—'}
                 </strong>
               </div>
+              {commercialSummary.mediaCpm != null && (
+                <div>
+                  <span>{t('Media CPM', 'CPM Média')}</span>
+                  <strong>{formatMoney(commercialSummary.mediaCpm, commercialSummary.currency, locale)}</strong>
+                </div>
+              )}
             </div>
           </div>
         )}
       </section>
+
+      {shortlist.length > 0 && (
+        <section
+          className="rounded-xl border border-border bg-surface-2 p-3 space-y-2.5"
+          aria-label={t('Partner holds before client sign-off', 'Options partenaires avant validation client')}
+          data-testid="stage3-holds-panel"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <Clock size={13} className="text-warning" aria-hidden="true" />
+              {t('1. Partner Holds (Before Sending)', '1. Options partenaires (avant envoi)')}
+            </span>
+            <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-muted">
+              {bookableItems.length}/{shortlist.length} {t('bookable', 'réservables')}
+            </span>
+          </div>
+          <p className="text-[11px] text-muted">
+            {t(
+              'Place partner inventory holds before sending the schedule to your client so dates stay locked while they approve.',
+              'Posez les options partenaires avant d’envoyer le plan au client pour sécuriser les dates.',
+            )}
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1" role="radiogroup" aria-label={t('Hold window', 'Durée d’option')}>
+              {PLAN_HOLD_WINDOWS_HOURS.map((hrs) => {
+                const active = (commercial.holdWindowHours ?? 72) === hrs;
+                const label = hrs >= 120 ? `${hrs / 24}d` : `${hrs}h`;
+                return (
+                  <button
+                    key={hrs}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => updateCommercial({ holdWindowHours: hrs })}
+                    className={`rounded-md border px-2 py-1 text-[11px] font-semibold ${
+                      active
+                        ? 'border-primary bg-primary/15 text-foreground'
+                        : 'border-border bg-surface text-muted hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              disabled={bookableItems.length === 0}
+              onClick={() => setHandoffOpen(true)}
+            >
+              {t('Place Partner Holds', 'Poser les options')}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {shortlist.length > 0 && (
+        <section
+          className="rounded-xl border border-border bg-surface-2 p-3 space-y-2.5"
+          aria-label={t('Commercial cost build-up', 'Décomposition commerciale')}
+          data-testid="stage3-commercial-buildup"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <ShieldCheck size={13} className="text-primary" aria-hidden="true" />
+              {t('2. Commercial Cost Build-up', '2. Décomposition commerciale')}
+            </span>
+          </div>
+
+          <div
+            className="grid grid-cols-2 gap-1.5"
+            role="radiogroup"
+            aria-label={t('Commercial model', 'Modèle commercial')}
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={commercial.commercialModel === 'transparent_fee'}
+              data-testid="commercial-model-transparent"
+              onClick={() => updateCommercial({ commercialModel: 'transparent_fee' })}
+              className={`rounded-lg border px-2 py-1.5 text-left text-[11px] ${
+                commercial.commercialModel === 'transparent_fee'
+                  ? 'border-primary bg-primary/15 text-foreground font-semibold'
+                  : 'border-border bg-surface text-muted hover:text-foreground'
+              }`}
+            >
+              <div>{t('Transparent Fee', 'Honoraires transparents')}</div>
+              <small className="block text-[10px] font-normal text-muted">
+                {t('Net media + fee % · 0% markup', 'Média net + honoraires %')}
+              </small>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={commercial.commercialModel === 'principal_margin'}
+              data-testid="commercial-model-principal"
+              onClick={() => updateCommercial({ commercialModel: 'principal_margin' })}
+              className={`rounded-lg border px-2 py-1.5 text-left text-[11px] ${
+                commercial.commercialModel === 'principal_margin'
+                  ? 'border-primary bg-primary/15 text-foreground font-semibold'
+                  : 'border-border bg-surface text-muted hover:text-foreground'
+              }`}
+            >
+              <div>{t('Principal Margin', 'Marge mandataire')}</div>
+              <small className="block text-[10px] font-normal text-muted">
+                {t('Client rate · 0% agency fee', 'Tarif client · 0 % honoraires')}
+              </small>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            {commercial.commercialModel === 'transparent_fee' && (
+              <label className="block space-y-0.5">
+                <span className="text-[10px] font-semibold uppercase text-muted">
+                  {t('Agency Fee %', 'Honoraires %')}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  value={commercial.agencyFeePct}
+                  onChange={(e) =>
+                    updateCommercial({ agencyFeePct: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground"
+                />
+              </label>
+            )}
+            <label className="block space-y-0.5">
+              <span className="text-[10px] font-semibold uppercase text-muted">
+                {t('VAT %', 'TVA %')}
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={0.5}
+                value={commercial.vatPct}
+                onChange={(e) =>
+                  updateCommercial({ vatPct: Math.max(0, Number(e.target.value) || 0) })
+                }
+                className="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground"
+              />
+            </label>
+            <label className="block space-y-0.5">
+              <span className="text-[10px] font-semibold uppercase text-muted">
+                {t('ARCON Vetting', 'Visa ARCON')}
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={50000}
+                value={commercial.arconVettingFee}
+                onChange={(e) =>
+                  updateCommercial({ arconVettingFee: Math.max(0, Number(e.target.value) || 0) })
+                }
+                className="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground"
+              />
+            </label>
+          </div>
+
+          <dl className="space-y-1 border-t border-border pt-2 text-xs">
+            <div className="flex justify-between text-muted">
+              <dt>{t('Media Subtotal', 'Sous-total Média')}</dt>
+              <dd className="font-medium text-foreground">
+                {formatMoney(commercialSummary.mediaSubtotal, commercialSummary.currency, locale)}
+              </dd>
+            </div>
+            <div className="flex justify-between text-muted">
+              <dt>{t('Production & Installation', 'Production & Pose')}</dt>
+              <dd className="font-medium text-foreground">
+                {formatMoney(commercialSummary.productionSubtotal, commercialSummary.currency, locale)}
+              </dd>
+            </div>
+            {commercialSummary.arconVettingFee > 0 && (
+              <div className="flex justify-between text-muted">
+                <dt>{t('Creative Vetting (ARCON · campaign)', 'Validation créative (ARCON)')}</dt>
+                <dd className="font-medium text-foreground">
+                  {formatMoney(commercialSummary.arconVettingFee, commercialSummary.currency, locale)}
+                </dd>
+              </div>
+            )}
+            {commercialSummary.permitPassThroughSubtotal > 0 && (
+              <div className="flex justify-between text-muted">
+                <dt>{t('Signage Permits (LASAA pass-through)', 'Permis LASAA (refacturés)')}</dt>
+                <dd className="font-medium text-foreground">
+                  {formatMoney(commercialSummary.permitPassThroughSubtotal, commercialSummary.currency, locale)}
+                </dd>
+              </div>
+            )}
+            {commercialSummary.commercialModel === 'transparent_fee' && (
+              <div className="flex justify-between text-muted">
+                <dt>
+                  {t('Agency Fee', 'Honoraires agence')} ({commercialSummary.effectiveAgencyFeePct}%)
+                </dt>
+                <dd className="font-medium text-foreground">
+                  {formatMoney(commercialSummary.agencyFee, commercialSummary.currency, locale)}
+                </dd>
+              </div>
+            )}
+            <div className="flex justify-between text-muted">
+              <dt>
+                {t('VAT', 'TVA')} ({commercialSummary.vatPct}%)
+              </dt>
+              <dd className="font-medium text-foreground">
+                {formatMoney(commercialSummary.vatAmount, commercialSummary.currency, locale)}
+              </dd>
+            </div>
+            <div className="flex justify-between border-t border-border pt-1.5 text-sm font-bold text-foreground">
+              <dt>{t('Grand Total Payable', 'Total TTC Client')}</dt>
+              <dd>{formatMoney(commercialSummary.grandTotalPayable, commercialSummary.currency, locale)}</dd>
+            </div>
+          </dl>
+
+          {commercialSummary.commercialModel === 'principal_margin' && (
+            <div className="rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-2 text-[11px]">
+              <div className="flex items-center gap-1 font-semibold text-warning">
+                <Lock size={11} aria-hidden="true" />
+                {t('Agency Internal Only (Never Sent to Client)', 'Interne agence uniquement (jamais envoyé au client)')}
+              </div>
+              <div className="mt-1 flex justify-between text-muted">
+                <span>{t('Agency Buy Subtotal', 'Coût d’achat agence')}</span>
+                <strong className="text-foreground">
+                  {formatMoney(commercialSummary.agencyBuySubtotal, commercialSummary.currency, locale)}
+                </strong>
+              </div>
+              <div className="flex justify-between text-muted">
+                <span>{t('Principal Margin', 'Marge brute')}</span>
+                <strong className="text-success">
+                  {formatMoney(commercialSummary.agencyMarginSubtotal, commercialSummary.currency, locale)}{' '}
+                  ({commercialSummary.agencyMarginPct}%)
+                </strong>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {shortlist.length === 0 ? (
         <div className="plan-empty">
@@ -504,6 +826,90 @@ export function PlanCart({
                     </div>
                   );
                 })()}
+
+                <details className="mt-2 border-t border-border/60 pt-1.5 text-[11px]">
+                  <summary className="cursor-pointer select-none font-medium text-muted hover:text-foreground">
+                    {t('Line costs (Production, LASAA permit)', 'Coûts ligne (Production, LASAA)')}
+                  </summary>
+                  {(() => {
+                    const ov = getLineOverride(item.ref.faceId);
+                    const permitMode: PlanPermitMode =
+                      ov.permitMode ?? commercial.permitDefaultMode;
+                    return (
+                      <div className="mt-2 grid grid-cols-2 gap-2">
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-muted">{t('Production & Install', 'Production & Pose')}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={25000}
+                            value={ov.productionCost ?? 0}
+                            onChange={(e) =>
+                              patchLineOverride(item.ref.faceId, {
+                                productionCost: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full rounded border border-border bg-surface-2 px-2 py-1 text-xs text-foreground"
+                          />
+                        </label>
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-muted">{t('LASAA Permit', 'Permis LASAA')}</span>
+                          <select
+                            value={permitMode}
+                            onChange={(e) =>
+                              patchLineOverride(item.ref.faceId, {
+                                permitMode: e.target.value as PlanPermitMode,
+                              })
+                            }
+                            className="w-full rounded border border-border bg-surface-2 px-2 py-1 text-xs text-foreground"
+                          >
+                            <option value="included">{t('Included in vendor rate', 'Inclus tarif partenaire')}</option>
+                            <option value="pass_through">{t('Pass-through fee', 'Refacturé')}</option>
+                          </select>
+                        </label>
+                        {permitMode === 'pass_through' && (
+                          <label className="block space-y-0.5">
+                            <span className="text-[10px] text-muted">{t('LASAA Fee', 'Montant LASAA')}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={10000}
+                              value={ov.permitCost ?? 0}
+                              onChange={(e) =>
+                                patchLineOverride(item.ref.faceId, {
+                                  permitCost: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="w-full rounded border border-border bg-surface-2 px-2 py-1 text-xs text-foreground"
+                            />
+                          </label>
+                        )}
+                        {commercial.commercialModel === 'principal_margin' && (
+                          <label className="block space-y-0.5">
+                            <span className="text-[10px] text-muted">{t('Client Selling Rate', 'Tarif vente client')}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={50000}
+                              value={
+                                ov.clientMediaTotal ??
+                                (item.estimate?.status === 'ready'
+                                  ? (item.estimate.rackAmount ?? item.estimate.amount)
+                                  : 0)
+                              }
+                              onChange={(e) =>
+                                patchLineOverride(item.ref.faceId, {
+                                  clientMediaTotal: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="w-full rounded border border-border bg-surface-2 px-2 py-1 text-xs text-foreground"
+                            />
+                          </label>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </details>
               </li>
             );
           })}
