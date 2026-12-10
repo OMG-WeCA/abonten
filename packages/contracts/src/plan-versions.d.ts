@@ -1,8 +1,19 @@
 import type {
+  AudiencePlanPreferences,
   PlanBudgetBasis,
   PlanCommercialConfig,
   PlanCommercialModel,
+  PlanningFitPreferences,
+  PlanningModelControls,
 } from './planning-draft';
+import type { PlanningLocationRef } from './planning-study';
+
+export interface PlanVersionDraftContext {
+  audiencePlan?: AudiencePlanPreferences | null;
+  modelControls?: PlanningModelControls | null;
+  fitPreferences?: PlanningFitPreferences | null;
+  targetLocations?: PlanningLocationRef[] | null;
+}
 
 export type PlanVersionStatus = 'locked' | 'sent' | 'approved' | 'superseded' | 'confirmed';
 
@@ -157,6 +168,8 @@ export interface CampaignPlanStatusResponse {
   latestCommercialConfig?: PlanCommercialConfig | null;
   /** Latest locked version's audience snapshot for consistent teammate KPI display (#1106). */
   latestAudience?: PlanVersionAudienceSnapshot | null;
+  /** Latest locked version's planning context (modelControls target/daypart/LED spots, fitPreferences, targetLocations) so Stage 2 matches vN (#1115). */
+  latestDraftContext?: PlanVersionDraftContext | null;
 }
 
 export interface OrgPlanSummaryItem {

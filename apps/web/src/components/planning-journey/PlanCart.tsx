@@ -963,6 +963,12 @@ export function PlanCart({
                       countryCode: draft.country || 'NG',
                       commercial,
                       audience: audiencePayload,
+                      draftContext: {
+                        audiencePlan: draft.audiencePlan ?? null,
+                        modelControls: modelControls ?? null,
+                        fitPreferences: draft.fitPreferences ?? null,
+                        targetLocations: draft.targetLocations ?? null,
+                      },
                     });
                     setVersionNotice(
                       t(`Locked immutable snapshot v${locked.versionNumber}.`, `Version v${locked.versionNumber} verrouillée.`),

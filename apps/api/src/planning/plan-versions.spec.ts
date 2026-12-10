@@ -273,13 +273,32 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
             },
           ],
         },
+        draftContext: {
+          modelControls: {
+            version: 1,
+            radiusKm: 8,
+            daypart: 'weekday_evening',
+            sampling: { mode: 'recommended' },
+            target: {
+              sex: 'female',
+              ageBands: ['25_29', '30_34', '35_39', '40_44'],
+              sec: { groups: ['A', 'B', 'C1'] },
+            },
+            digitalAllocations: [{ faceId: FACE_ID, advertiserSpotsPerLoop: 2 }],
+          },
+          audiencePlan: {
+            objective: 'reach',
+            targetAudience: 'ABC1 Adults 25–44',
+            minimumOpportunities: '3',
+          },
+        },
       },
     );
     assert.equal(v2.versionNumber, 2);
     assert.equal(versions.find((v) => v.id === v1.id)?.status, 'superseded');
 
-    // #1106 & #1108: getCampaignPlanStatus returns latestCommercialConfig from v2
-    // so teammates hydrate exact campaign terms rather than their own unrelated draft
+    // #1106, #1108, #1115: getCampaignPlanStatus returns latestCommercialConfig & latestDraftContext
+    // from v2 so teammates hydrate exact campaign terms, target demographics, corridor & LED spots
     const hydratedStatus = await service.getCampaignPlanStatus(
       { userId: EMEKA_ID, organizationId: AGENCY_ORG },
       CAMPAIGN_ID,
@@ -288,6 +307,16 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
     assert.equal(hydratedStatus.latestCommercialConfig?.arconVettingFee, 300_000);
     assert.equal(hydratedStatus.latestCommercialConfig?.lineOverrides?.[0]?.clientMediaTotal, 3_100_000);
     assert.equal(hydratedStatus.latestCommercialConfig?.lineOverrides?.[0]?.productionCost, 200_000);
+    assert.deepEqual(hydratedStatus.latestDraftContext?.modelControls?.target?.ageBands, [
+      '25_29',
+      '30_34',
+      '35_39',
+      '40_44',
+    ]);
+    assert.equal(
+      hydratedStatus.latestDraftContext?.modelControls?.digitalAllocations?.[0]?.advertiserSpotsPerLoop,
+      2,
+    );
 
     // 3. Emeka sends v2 to Unilever -> notifies tunde with hold deadline
     const sentV2 = await service.sendVersionToClient(

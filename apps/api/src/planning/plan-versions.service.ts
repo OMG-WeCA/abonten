@@ -14,6 +14,7 @@ import type {
   OrgPlanSummaryListResponse,
   PartnerHoldExtensionItem,
   PlanVersionAudienceSnapshot,
+  PlanVersionDraftContext,
   PlanVersionStatus,
   PlanVersionSummaryRecord,
 } from '@abonten/contracts/plan-versions';
@@ -55,6 +56,7 @@ export interface LockPlanVersionInput {
   countryCode?: string | null;
   commercial: PlanCommercialConfig;
   audience?: PlanVersionAudienceSnapshot | null;
+  draftContext?: PlanVersionDraftContext | null;
   fxRef?: string | null;
 }
 
@@ -62,6 +64,7 @@ interface StoredPlanSnapshot {
   agencyCommercial: PlanCommercialSummary;
   commercialConfig?: PlanCommercialConfig | null;
   audience: PlanVersionAudienceSnapshot | null;
+  draftContext?: PlanVersionDraftContext | null;
   faceIds: string[];
   bookingIds: string[];
   flightStart: string | null;
@@ -552,6 +555,7 @@ export class PlanVersionsService {
         versions: versions.map((v) => this.toVersionSummary(v, agencyName, clientName)),
         latestCommercialConfig: reconstructCommercialConfigFromSnapshot(latestSnap),
         latestAudience: latestSnap?.audience ?? null,
+        latestDraftContext: latestSnap?.draftContext ?? null,
       };
     });
   }
@@ -1009,6 +1013,7 @@ export class PlanVersionsService {
         agencyCommercial,
         commercialConfig: commercial,
         audience: input.audience ?? null,
+        draftContext: input.draftContext ?? null,
         faceIds: lines.map((l) => l.faceId),
         bookingIds: lines.map((l) => l.bookingId),
         flightStart: campaign.flightStart

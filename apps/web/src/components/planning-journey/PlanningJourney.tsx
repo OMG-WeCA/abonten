@@ -428,10 +428,11 @@ function Workspace({
               ...(res.clientName ? { clientName: res.clientName } : {}),
               activeStage: 'hold_send',
             };
-        // #1106, #1108, #1110: Build a 100% clean AgencyDraft strictly from the
-        // campaign & its latest locked version snapshot — NEVER spread `...current`
-        // (avoids leaking opener's prior client commercialModel, audiencePlan,
-        // modelControls, fitPreferences, or targetLocations).
+        // #1106, #1108, #1110, #1115: Build a 100% clean AgencyDraft strictly from the
+        // campaign & its latest locked version snapshot (restoring modelControls target,
+        // center/radius, daypart, LED spots, fitPreferences, targetLocations, audiencePlan)
+        // — NEVER spread `...current` from the opener's prior unrelated draft.
+        const ctx = res.latestDraftContext;
         setDraft((current) => ({
           version: 1,
           country: res.countryCode || org.country || 'NG',
@@ -447,13 +448,18 @@ function Workspace({
             siteId: l.siteId,
             faceId: l.faceId,
           })),
-          audiencePlan: res.latestAudience
-            ? {
-                objective: 'reach',
-                targetAudience: res.latestAudience.targetDescription || '',
-                minimumOpportunities: String(res.latestAudience.targetThreshold || 4),
-              }
-            : { ...DEFAULT_AUDIENCE },
+          audiencePlan: ctx?.audiencePlan
+            ? ctx.audiencePlan
+            : res.latestAudience
+              ? {
+                  objective: 'reach',
+                  targetAudience: res.latestAudience.targetDescription || '',
+                  minimumOpportunities: String(res.latestAudience.targetThreshold || 4),
+                }
+              : { ...DEFAULT_AUDIENCE },
+          ...(ctx?.modelControls ? { modelControls: ctx.modelControls } : {}),
+          ...(ctx?.fitPreferences ? { fitPreferences: ctx.fitPreferences } : {}),
+          ...(ctx?.targetLocations ? { targetLocations: ctx.targetLocations } : {}),
           commercial: hydratedCommercial,
         }));
       })

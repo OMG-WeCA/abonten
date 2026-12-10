@@ -5,6 +5,7 @@ import type {
   OrgPlanSummaryListResponse,
   PartnerHoldExtensionItem,
   PlanVersionAudienceSnapshot,
+  PlanVersionDraftContext,
   PlanVersionSummaryRecord,
 } from '@abonten/contracts/plan-versions';
 import type { PlanCommercialConfig } from '@abonten/contracts/planning-draft';
@@ -77,6 +78,7 @@ export function lockPlanVersion(
     countryCode?: string | null;
     commercial: PlanCommercialConfig;
     audience?: PlanVersionAudienceSnapshot | null;
+    draftContext?: PlanVersionDraftContext | null;
     fxRef?: string | null;
   },
 ): Promise<PlanVersionSummaryRecord> {
