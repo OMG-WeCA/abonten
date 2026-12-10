@@ -35,6 +35,7 @@ import { planningDays, planningLastDay } from '../../lib/agency-planning';
 import { createCampaignFromPlan, listBrandClients } from '../../lib/booking-api';
 import {
   confirmApprovedPlanVersion,
+  downloadPlanScheduleXlsx,
   extendCampaignHolds,
   lockPlanVersion,
   sendPlanVersionToClient,
@@ -799,22 +800,56 @@ export function PlanCart({
           )}
 
           {campaignPlanStatus.versions.length > 0 && (
-            <ul className="space-y-1 text-[11px]">
+            <ul className="space-y-1.5 text-[11px]">
               {campaignPlanStatus.versions.slice(0, 4).map((ver) => (
                 <li
                   key={ver.id}
-                  className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-2 py-1"
+                  className="space-y-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5"
                 >
-                  <div>
-                    <strong className="text-foreground">v{ver.versionNumber}</strong>{' '}
-                    <span className="text-muted">
-                      · {formatMoney(ver.grandTotalPayable, ver.currency, locale)} · {ver.lineCount}{' '}
-                      {t('lines', 'lignes')}
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <strong className="text-foreground">v{ver.versionNumber}</strong>{' '}
+                      <span className="text-muted">
+                        · {formatMoney(ver.grandTotalPayable, ver.currency, locale)} · {ver.lineCount}{' '}
+                        {t('lines', 'lignes')}
+                      </span>
+                    </div>
+                    <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold uppercase text-foreground">
+                      {ver.status}
                     </span>
                   </div>
-                  <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold uppercase text-foreground">
-                    {ver.status}
-                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      data-testid={`export-xlsx-client-v${ver.versionNumber}`}
+                      onClick={() => {
+                        void downloadPlanScheduleXlsx(ver.id, 'client', orgId).catch((err) =>
+                          setVersionError(
+                            err instanceof Error ? err.message : t('Export failed.', 'Échec export.'),
+                          ),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-foreground hover:border-primary"
+                    >
+                      <Download size={10} aria-hidden="true" />
+                      {t('Client Schedule (.xlsx)', 'Plan Client (.xlsx)')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`export-xlsx-agency-v${ver.versionNumber}`}
+                      onClick={() => {
+                        void downloadPlanScheduleXlsx(ver.id, 'agency', orgId).catch((err) =>
+                          setVersionError(
+                            err instanceof Error ? err.message : t('Export failed.', 'Échec export.'),
+                          ),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] font-semibold text-warning hover:border-warning"
+                    >
+                      <Lock size={10} aria-hidden="true" />
+                      {t('Agency Internal (.xlsx)', 'Interne Agence (.xlsx)')}
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>

@@ -6,16 +6,19 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { AuthenticatedUser } from '../auth/authenticated-user';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CapabilitiesGuard } from '../capabilities/capabilities.guard';
 import { Capability } from '../capabilities/capability.enum';
 import { RequireCapabilities } from '../capabilities/require-capabilities.decorator';
+import { buildMediaScheduleXlsx } from './media-schedule-xlsx.builder';
 import {
   PlanVersionsService,
   type LockPlanVersionInput,
@@ -113,6 +116,57 @@ export class PlanVersionsController {
     @Param('versionId', ParseUUIDPipe) versionId: string,
   ) {
     return this.service.confirmApprovedVersion(this.actor(req), versionId);
+  }
+
+  @Get('plans/versions/:versionId/schedule.xlsx')
+  @ApiOperation({
+    summary:
+      'Download .xlsx Media Schedule (view=client omits all private agency buy rates, margins & internal notes; view=agency restricted to owning agency)',
+  })
+  async downloadScheduleXlsx(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Res() res: Response,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+    @Query('view') viewRaw?: string,
+  ) {
+    const view: 'client' | 'agency' = viewRaw === 'agency' ? 'agency' : 'client';
+    const { entity, snapshot } = await this.service.loadAuthorizedVersionSnapshot(
+      this.actor(req),
+      versionId,
+      view,
+    );
+
+    const buffer = buildMediaScheduleXlsx({
+      view,
+      versionNumber: entity.versionNumber,
+      versionStatus: entity.status,
+      lockedAtIso: new Date(entity.createdAt).toISOString(),
+      campaignName: entity.campaignName,
+      agencyName: snapshot.agencyName || 'Agency',
+      clientName: snapshot.clientName || 'Client',
+      flightStart: snapshot.flightStart ?? null,
+      flightEnd: snapshot.flightEnd ?? null,
+      earliestHoldExpiresAt: entity.earliestHoldExpiresAt
+        ? new Date(entity.earliestHoldExpiresAt).toISOString()
+        : null,
+      agencyCommercial: snapshot.agencyCommercial,
+      audience: snapshot.audience ?? null,
+    });
+
+    const slug = entity.campaignName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'media-schedule';
+    const filename = `${slug}-v${entity.versionNumber}-${view}-schedule.xlsx`;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
   }
 
   @Get('client-approvals')

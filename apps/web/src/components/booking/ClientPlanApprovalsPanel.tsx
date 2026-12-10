@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { CheckCircle2, Clock, FileCheck2, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, Clock, Download, FileCheck2, ShieldAlert } from 'lucide-react';
 import type { ClientApprovalRecord } from '@abonten/contracts/plan-versions';
 import {
   approveClientPlanVersion,
+  downloadPlanScheduleXlsx,
   listClientApprovals,
 } from '../../lib/plan-versions-api';
 import { budgetBasisLabel } from '../../lib/plan-commercial';
@@ -317,34 +318,54 @@ export function ClientPlanApprovalsPanel() {
                     </span>
                   </div>
 
-                  {item.status === 'sent' && !item.hasLapsedHold && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        maxLength={200}
-                        value={noteById[item.id] ?? ''}
-                        onChange={(e) =>
-                          setNoteById((prev) => ({ ...prev, [item.id]: e.target.value }))
-                        }
-                        placeholder={t('Optional approval note / PO ref…', 'Note ou référence BC…')}
-                        className="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-foreground"
-                      />
-                      <button
-                        type="button"
-                        disabled={busyId === item.id}
-                        data-testid={`approve-plan-v${item.versionNumber}-btn`}
-                        onClick={() => void handleApprove(item.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
-                      >
-                        <CheckCircle2 size={14} aria-hidden="true" />
-                        <span>
-                          {busyId === item.id
-                            ? t('Approving…', 'Validation…')
-                            : t(`Approve Plan v${item.versionNumber}`, `Approuver le plan v${item.versionNumber}`)}
-                        </span>
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid={`client-download-xlsx-v${item.versionNumber}`}
+                      onClick={() => {
+                        void downloadPlanScheduleXlsx(item.id, 'client', orgId).catch((err) =>
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : t('Could not download schedule.', 'Échec du téléchargement.'),
+                          ),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground hover:border-primary"
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>{t('Download Schedule (.xlsx)', 'Télécharger (.xlsx)')}</span>
+                    </button>
+
+                    {item.status === 'sent' && !item.hasLapsedHold && (
+                      <>
+                        <input
+                          type="text"
+                          maxLength={200}
+                          value={noteById[item.id] ?? ''}
+                          onChange={(e) =>
+                            setNoteById((prev) => ({ ...prev, [item.id]: e.target.value }))
+                          }
+                          placeholder={t('Optional approval note / PO ref…', 'Note ou référence BC…')}
+                          className="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-foreground"
+                        />
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          data-testid={`approve-plan-v${item.versionNumber}-btn`}
+                          onClick={() => void handleApprove(item.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                        >
+                          <CheckCircle2 size={14} aria-hidden="true" />
+                          <span>
+                            {busyId === item.id
+                              ? t('Approving…', 'Validation…')
+                              : t(`Approve Plan v${item.versionNumber}`, `Approuver le plan v${item.versionNumber}`)}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </article>
             );

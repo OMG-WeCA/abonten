@@ -1,4 +1,4 @@
-import { apiJson } from './api';
+import { apiFetch, apiJson } from './api';
 import type {
   CampaignPlanStatusResponse,
   ClientApprovalRecord,
@@ -104,4 +104,33 @@ export function approveClientPlanVersion(
     headers: headers(orgId),
     body: JSON.stringify({ ...(note ? { note } : {}) }),
   });
+}
+
+export async function downloadPlanScheduleXlsx(
+  versionId: string,
+  view: 'client' | 'agency',
+  orgId?: string,
+  fallbackFilename?: string,
+): Promise<void> {
+  const res = await apiFetch(
+    `/api/planning/v1/plans/versions/${encodeURIComponent(versionId)}/schedule.xlsx?view=${view}`,
+    {
+      headers: {
+        ...(orgId ? { 'X-Org-Id': orgId } : {}),
+      },
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Could not download ${view} media schedule (HTTP ${res.status}).`);
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') ?? '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match?.[1] ?? fallbackFilename ?? `media-schedule-${view}.xlsx`;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }
