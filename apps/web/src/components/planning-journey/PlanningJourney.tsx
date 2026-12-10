@@ -403,10 +403,36 @@ function Workspace({
         setCampaignPlanStatus(res);
         setPlanStageState('hold_send');
         setRailTab('plan');
+        // #1106 & #1108: NEVER merge opener's unrelated personal draft commercial terms
+        // (avoids cross-client principal-margin / fee / exclusion contamination).
+        // Hydrate strictly from the campaign's latest locked version snapshot, or clean
+        // market-native defaults if no version has been locked yet.
+        const freshBase = defaultCommercialConfigForCountry(res.countryCode || org.country);
+        const hydratedCommercial: PlanCommercialConfig = res.latestCommercialConfig
+          ? {
+              ...freshBase,
+              ...res.latestCommercialConfig,
+              version: 1,
+              linkedCampaignId: res.campaignId,
+              campaignName: res.campaignName,
+              ...(res.clientOrgId ? { clientOrgId: res.clientOrgId } : {}),
+              ...(res.clientName ? { clientName: res.clientName } : {}),
+              activeStage: 'hold_send',
+            }
+          : {
+              ...freshBase,
+              version: 1,
+              linkedCampaignId: res.campaignId,
+              campaignName: res.campaignName,
+              ...(res.clientOrgId ? { clientOrgId: res.clientOrgId } : {}),
+              ...(res.clientName ? { clientName: res.clientName } : {}),
+              activeStage: 'hold_send',
+            };
         setDraft((current) => ({
           ...current,
+          country: res.countryCode || current.country,
           currency: res.currency || current.currency,
-          budget: res.totalBudget != null ? String(res.totalBudget) : current.budget,
+          budget: res.totalBudget != null ? String(res.totalBudget) : '',
           window: {
             startDate: res.flightStart || current.window.startDate,
             endDate: res.flightEnd || current.window.endDate,
@@ -415,21 +441,12 @@ function Workspace({
             siteId: l.siteId,
             faceId: l.faceId,
           })),
-          commercial: {
-            ...DEFAULT_COMMERCIAL_CONFIG,
-            ...(current.commercial ?? {}),
-            version: 1,
-            linkedCampaignId: res.campaignId,
-            campaignName: res.campaignName,
-            ...(res.clientOrgId ? { clientOrgId: res.clientOrgId } : {}),
-            ...(res.clientName ? { clientName: res.clientName } : {}),
-            activeStage: 'hold_send',
-          },
+          commercial: hydratedCommercial,
         }));
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [orgId, intent.campaignId]);
+  }, [orgId, org.country, intent.campaignId]);
 
   useEffect(() => {
     if (!commercial.linkedCampaignId) {

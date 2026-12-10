@@ -1,5 +1,6 @@
 import type {
   PlanBudgetBasis,
+  PlanCommercialConfig,
   PlanCommercialModel,
 } from './planning-draft';
 
@@ -135,6 +136,7 @@ export interface CampaignPlanStatusResponse {
   campaignStatus: string;
   clientOrgId: string | null;
   clientName: string | null;
+  countryCode: string;
   currency: string;
   totalBudget: number | null;
   flightStart: string | null;
@@ -151,6 +153,10 @@ export interface CampaignPlanStatusResponse {
     earliestHoldExpiresAt: string | null;
   };
   versions: PlanVersionSummaryRecord[];
+  /** Latest locked version's commercial config so teammates hydrate exact campaign terms, never their own prior draft (#1106, #1108). */
+  latestCommercialConfig?: PlanCommercialConfig | null;
+  /** Latest locked version's audience snapshot for consistent teammate KPI display (#1106). */
+  latestAudience?: PlanVersionAudienceSnapshot | null;
 }
 
 export interface OrgPlanSummaryItem {

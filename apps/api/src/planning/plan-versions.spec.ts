@@ -278,6 +278,17 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
     assert.equal(v2.versionNumber, 2);
     assert.equal(versions.find((v) => v.id === v1.id)?.status, 'superseded');
 
+    // #1106 & #1108: getCampaignPlanStatus returns latestCommercialConfig from v2
+    // so teammates hydrate exact campaign terms rather than their own unrelated draft
+    const hydratedStatus = await service.getCampaignPlanStatus(
+      { userId: EMEKA_ID, organizationId: AGENCY_ORG },
+      CAMPAIGN_ID,
+    );
+    assert.equal(hydratedStatus.latestCommercialConfig?.commercialModel, 'principal_margin');
+    assert.equal(hydratedStatus.latestCommercialConfig?.arconVettingFee, 300_000);
+    assert.equal(hydratedStatus.latestCommercialConfig?.lineOverrides?.[0]?.clientMediaTotal, 3_100_000);
+    assert.equal(hydratedStatus.latestCommercialConfig?.lineOverrides?.[0]?.productionCost, 200_000);
+
     // 3. Emeka sends v2 to Unilever -> notifies tunde with hold deadline
     const sentV2 = await service.sendVersionToClient(
       { userId: EMEKA_ID, organizationId: AGENCY_ORG },

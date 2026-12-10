@@ -60,6 +60,7 @@ export interface LockPlanVersionInput {
 
 interface StoredPlanSnapshot {
   agencyCommercial: PlanCommercialSummary;
+  commercialConfig?: PlanCommercialConfig | null;
   audience: PlanVersionAudienceSnapshot | null;
   faceIds: string[];
   bookingIds: string[];
@@ -67,6 +68,34 @@ interface StoredPlanSnapshot {
   flightEnd: string | null;
   agencyName: string;
   clientName: string | null;
+}
+
+function reconstructCommercialConfigFromSnapshot(
+  snap: StoredPlanSnapshot | undefined,
+): PlanCommercialConfig | null {
+  if (!snap) return null;
+  if (snap.commercialConfig) return snap.commercialConfig;
+  const ac = snap.agencyCommercial;
+  if (!ac) return null;
+  return {
+    version: 1,
+    budgetBasis: ac.budgetBasis,
+    commercialModel: ac.commercialModel,
+    agencyFeePct: ac.effectiveAgencyFeePct,
+    vatPct: ac.vatPct,
+    arconVettingFee: ac.arconVettingFee,
+    permitDefaultMode: 'included',
+    mustHaveSiteIds: [...new Set(ac.lines.filter((l) => l.isMustHave).map((l) => l.siteId))],
+    lineOverrides: ac.lines.map((l) => ({
+      faceId: l.faceId,
+      ...(ac.commercialModel === 'principal_margin' ? { clientMediaTotal: l.clientMediaTotal } : {}),
+      productionCost: l.productionCost,
+      permitMode: l.permitMode,
+      permitCost: l.permitCost,
+      ...(l.internalNote ? { internalNote: l.internalNote } : {}),
+      ...(l.clientNote ? { clientNote: l.clientNote } : {}),
+    })),
+  };
 }
 
 interface RawCampaignBookingRow {
@@ -491,6 +520,17 @@ export class PlanVersionsService {
       const holds = this.summarizeHolds(lines);
       const agencyName = agencyOrg?.name ?? 'Agency';
       const clientName = clientOrg?.name ?? null;
+      const latestVer = versions[0] ?? null;
+      const latestSnap = latestVer?.snapshotJson as unknown as StoredPlanSnapshot | undefined;
+      const countryCode =
+        latestVer?.countryCode ??
+        (campaign.currency === 'GHS'
+          ? 'GH'
+          : campaign.currency === 'XAF'
+            ? 'CM'
+            : campaign.currency === 'XOF'
+              ? 'CI'
+              : 'NG');
 
       return {
         campaignId: campaign.id,
@@ -498,6 +538,7 @@ export class PlanVersionsService {
         campaignStatus: campaign.status,
         clientOrgId: campaign.clientOrgId ?? null,
         clientName,
+        countryCode,
         currency: campaign.currency ?? 'NGN',
         totalBudget: campaign.totalBudget ?? null,
         flightStart: campaign.flightStart
@@ -509,6 +550,8 @@ export class PlanVersionsService {
         lines,
         holds,
         versions: versions.map((v) => this.toVersionSummary(v, agencyName, clientName)),
+        latestCommercialConfig: reconstructCommercialConfigFromSnapshot(latestSnap),
+        latestAudience: latestSnap?.audience ?? null,
       };
     });
   }
@@ -845,7 +888,14 @@ export class PlanVersionsService {
     campaignId: string,
     input: LockPlanVersionInput,
   ): Promise<PlanVersionSummaryRecord> {
-    const commercial = normalizeCommercialConfig(input.commercial ?? DEFAULT_COMMERCIAL_CONFIG);
+    let commercial: PlanCommercialConfig;
+    try {
+      commercial = normalizeCommercialConfig(input.commercial ?? DEFAULT_COMMERCIAL_CONFIG);
+    } catch (err) {
+      throw new BadRequestException(
+        err instanceof Error ? err.message : 'Invalid commercial configuration.',
+      );
+    }
 
     return this.db.transaction(async (manager) => {
       await this.bookingService.expireStaleHolds(manager);
@@ -957,6 +1007,7 @@ export class PlanVersionsService {
       const clientName = clientOrg?.name ?? commercial.clientName ?? null;
       const snapshot: StoredPlanSnapshot = {
         agencyCommercial,
+        commercialConfig: commercial,
         audience: input.audience ?? null,
         faceIds: lines.map((l) => l.faceId),
         bookingIds: lines.map((l) => l.bookingId),
