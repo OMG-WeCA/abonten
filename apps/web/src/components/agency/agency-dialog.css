@@ -144,6 +144,12 @@ dialog.agency-save-dialog .agency-field > :is(input, select, textarea) {
   font-size: 13px;
 }
 
+@media (pointer: coarse) {
+  dialog.agency-save-dialog .agency-field > :is(input, select, textarea) {
+    font-size: max(16px, 1rem);
+  }
+}
+
 dialog.agency-save-dialog :is(input, button):focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;

@@ -31,8 +31,7 @@ body {
   input,
   textarea,
   select,
-  [contenteditable='true'],
-  dialog.agency-save-dialog .agency-field > :is(input, select, textarea) {
+  [contenteditable='true'] {
     font-size: max(16px, 1rem);
   }
 }
