@@ -35,6 +35,7 @@ import { planningDays, planningLastDay } from '../../lib/agency-planning';
 import { createCampaignFromPlan, listBrandClients } from '../../lib/booking-api';
 import {
   confirmApprovedPlanVersion,
+  downloadPlanCostReachChartSvg,
   downloadPlanPitchDeckPptx,
   downloadPlanScheduleXlsx,
   extendCampaignHolds,
@@ -863,6 +864,21 @@ export function PlanCart({
                     </button>
                     <button
                       type="button"
+                      data-testid={`export-chart-svg-v${ver.versionNumber}`}
+                      onClick={() => {
+                        void downloadPlanCostReachChartSvg(ver.id, orgId).catch((err) =>
+                          setVersionError(
+                            err instanceof Error ? err.message : t('Export failed.', 'Échec export.'),
+                          ),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-foreground hover:border-primary"
+                    >
+                      <Download size={10} aria-hidden="true" />
+                      {t('Cost vs. Reach (.svg)', 'Coût vs Portée (.svg)')}
+                    </button>
+                    <button
+                      type="button"
                       data-testid={`export-xlsx-agency-v${ver.versionNumber}`}
                       onClick={() => {
                         void downloadPlanScheduleXlsx(ver.id, 'agency', orgId).catch((err) =>
@@ -907,6 +923,39 @@ export function PlanCart({
                           corridorCeiling1PlusPct:
                             studyResult?.composite.corridorCeiling?.localReach1PlusPct ?? null,
                           distribution: baseAudience.distribution,
+                          mixComparison: studyResult?.composite
+                            ? {
+                                frontier: (studyResult.composite.frontier ?? []).map((pt) => ({
+                                  cost: pt.cost,
+                                  faceCount: pt.faceIds.length,
+                                  reach1Plus: pt.reach1Plus,
+                                  reachNPlus: pt.reachNPlus ?? null,
+                                })),
+                                efficientMix: studyResult.composite.frontierKnee
+                                  ? {
+                                      cost: studyResult.composite.frontierKnee.cost,
+                                      faceCount: studyResult.composite.frontierKnee.faceCount,
+                                      reach1Plus: studyResult.composite.frontierKnee.reach1Plus,
+                                      reachNPlus:
+                                        studyResult.composite.frontierKnee.reachNPlus ?? null,
+                                      spendSavedPct:
+                                        studyResult.composite.frontierKnee.spendSavedPct,
+                                      reachCapturePct:
+                                        studyResult.composite.frontierKnee.objectiveCapturePct,
+                                    }
+                                  : null,
+                                maxReachMix:
+                                  studyResult.composite.totalCost > 0 &&
+                                  (studyResult.composite.totalReach1Plus ?? 0) > 0
+                                    ? {
+                                        cost: studyResult.composite.totalCost,
+                                        faceCount: studyResult.composite.selectedFaceIds.length,
+                                        reach1Plus: studyResult.composite.totalReach1Plus ?? 0,
+                                        reachNPlus: studyResult.composite.totalReachNPlus ?? null,
+                                      }
+                                    : null,
+                              }
+                            : null,
                         }
                       : null;
                     const locked = await lockPlanVersion(orgId, campaignPlanStatus.campaignId, {

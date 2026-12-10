@@ -5,6 +5,34 @@ import type {
 
 export type PlanVersionStatus = 'locked' | 'sent' | 'approved' | 'superseded' | 'confirmed';
 
+export interface CostReachFrontierPoint {
+  cost: number;
+  faceCount: number;
+  reach1Plus: number;
+  reachNPlus?: number | null;
+}
+
+export interface PlanMixComparisonSnapshot {
+  /** Monotone Cost-vs-Reach Pareto frontier curve (always projected to Client Investment on client endpoints/exports). */
+  frontier: CostReachFrontierPoint[];
+  /** Recommended Efficient Mix ("sweet-spot") point when identified by ACS. */
+  efficientMix?: {
+    cost: number;
+    faceCount: number;
+    reach1Plus: number;
+    reachNPlus: number | null;
+    spendSavedPct: number;
+    reachCapturePct: number;
+  } | null;
+  /** Full-budget Max-Reach benchmark option for side-by-side rationale comparison. */
+  maxReachMix?: {
+    cost: number;
+    faceCount: number;
+    reach1Plus: number;
+    reachNPlus: number | null;
+  } | null;
+}
+
 export interface PlanVersionAudienceSnapshot {
   targetDescription: string;
   secondaryDescription?: string | null;
@@ -18,6 +46,7 @@ export interface PlanVersionAudienceSnapshot {
   feederReach1Plus?: number | null;
   corridorCeiling1PlusPct?: number | null;
   distribution?: { opportunities: number; people: number }[];
+  mixComparison?: PlanMixComparisonSnapshot | null;
   provenanceNote?: string | null;
 }
 

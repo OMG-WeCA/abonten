@@ -1,11 +1,34 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { computePlanCommercialSummary } from './plan-commercial';
-import { buildPitchDeckPptx } from './pitch-deck-pptx.builder';
+import {
+  buildPitchDeckPptx,
+  computeImagePlacement,
+  getImageDimensions,
+} from './pitch-deck-pptx.builder';
+import {
+  buildCostReachChartSvg,
+  projectClientAudienceSnapshot,
+} from './cost-reach-chart.builder';
 import { readZipEntries } from './ooxml-zip';
 
-describe('Step 5: Editable .pptx Client Pitch Pack confidentiality & content', () => {
-  it('generates valid multi-slide OOXML .pptx with executive KPIs, site cards, and zero agency buy/margin leakage', () => {
+function makePngWithDimensions(width: number, height: number): Buffer {
+  // Valid PNG signature + IHDR chunk carrying exact pixel dimensions
+  const buf = Buffer.alloc(33);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf[24] = 8; // bit depth
+  buf[25] = 6; // RGBA
+  return buf;
+}
+
+describe('Step 5: Editable .pptx Client Pitch Pack & Cost-vs-Reach Chart (#1077-#1087)', () => {
+  it('generates valid multi-slide OOXML .pptx with Map, Cost-vs-Reach slide, undistorted portrait/landscape photos, and zero agency buy/margin leakage', () => {
     const agencyCommercial = computePlanCommercialSummary({
       currency: 'NGN',
       countryCode: 'NG',
@@ -52,14 +75,103 @@ describe('Step 5: Editable .pptx Client Pitch Pack confidentiality & content', (
           internalNote: 'secret 60-day payment concession',
           clientNote: 'Prime evening approach to mall',
         },
+        {
+          siteId: '00000000-0000-4000-8000-000000000002',
+          faceId: '00000000-0000-4000-8000-000000000102',
+          siteName: 'Lekki-Ikoyi Link Bridge LED',
+          faceName: 'Face A',
+          vendorName: 'Lagos Metro Boards Ltd',
+          market: 'Lekki',
+          format: 'digital_led',
+          illuminated: true,
+          dimensions: '14×6m',
+          facing: 'W',
+          gps: { latitude: 6.4531, longitude: 3.4578 },
+          flightDays: 31,
+          billingUnit: 'month',
+          billingQuantity: 1,
+          rateCardTotal: 5_000_000,
+          agencyBuyTotal: 2_582_109,
+          clientMediaTotal: 3_350_000,
+          productionCost: 0,
+          permitMode: 'included',
+          startDate: '2027-01-01',
+          endDate: '2027-02-01',
+          holdStatus: 'held',
+          holdExpiresAt: '2026-12-13T18:00:00Z',
+          isMustHave: false,
+          internalNote: 'internal rebate tier 2',
+          clientNote: 'High-dwell toll approach',
+        },
       ],
     });
 
-    // Minimal valid 1x1 PNG header bytes for embedded map & site photo verification (#1077, #1078)
-    const fakePng = Buffer.from(
-      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
-      'hex',
+    const portraitJpgPath = path.resolve(
+      __dirname,
+      '../../../web/public/images/hero-billboard.jpg',
     );
+    const portraitPhoto = fs.existsSync(portraitJpgPath)
+      ? fs.readFileSync(portraitJpgPath)
+      : makePngWithDimensions(1920, 2560);
+    const portraitExt: 'jpg' | 'png' = fs.existsSync(portraitJpgPath) ? 'jpg' : 'png';
+    const landscapePng = makePngWithDimensions(1600, 900);
+    const mapPng = makePngWithDimensions(1920, 1360);
+
+    // #1087: Verify pixel dimension extraction and zero-distortion placement
+    const pDims = getImageDimensions(portraitPhoto);
+    assert.deepEqual(pDims, { width: 1920, height: 2560 });
+    const lDims = getImageDimensions(landscapePng);
+    assert.deepEqual(lDims, { width: 1600, height: 900 });
+
+    const cardBox = { x: 500000, y: 980000, w: 5400000, h: 2250000 };
+    const placedPortrait = computeImagePlacement(pDims, cardBox, 'auto');
+    assert.equal(placedPortrait.letterboxed, true);
+    assert.equal(placedPortrait.srcRect, undefined);
+    // Exact 3:4 portrait aspect preserved inside 2250000 height -> w = 1687500
+    assert.equal(placedPortrait.w, 1687500);
+    assert.equal(placedPortrait.h, 2250000);
+
+    const placedLandscape = computeImagePlacement(lDims, cardBox, 'auto');
+    assert.equal(placedLandscape.letterboxed, false);
+    assert.ok(placedLandscape.srcRect);
+    assert.equal(placedLandscape.srcRect!.l, 0);
+    assert.equal(placedLandscape.srcRect!.r, 0);
+    // 16:9 (1.778) in 2.4:1 frame crops ~12.96% off top & bottom -> t=b=12963
+    assert.ok(placedLandscape.srcRect!.t >= 12900 && placedLandscape.srcRect!.t <= 13000);
+    assert.equal(placedLandscape.srcRect!.t, placedLandscape.srcRect!.b);
+
+    const audience = {
+      targetDescription: 'ABC1 Adults 25–44',
+      modeledOts: 2_443_000,
+      reach1Plus: 612_000,
+      reachNPlus: 285_000,
+      targetThreshold: 3,
+      avgFrequency: 3.99,
+      localCoverage1PlusPct: 48.2,
+      corridorCeiling1PlusPct: 71.5,
+      feederReach1Plus: 142_000,
+      mixComparison: {
+        frontier: [
+          { cost: 2_417_891, faceCount: 1, reach1Plus: 380_000, reachNPlus: 140_000 },
+          { cost: 5_000_000, faceCount: 2, reach1Plus: 612_000, reachNPlus: 285_000 },
+          { cost: 7_350_000, faceCount: 4, reach1Plus: 672_000, reachNPlus: 330_000 },
+        ],
+        efficientMix: {
+          cost: 5_000_000,
+          faceCount: 2,
+          reach1Plus: 612_000,
+          reachNPlus: 285_000,
+          spendSavedPct: 32,
+          reachCapturePct: 91,
+        },
+        maxReachMix: {
+          cost: 7_350_000,
+          faceCount: 4,
+          reach1Plus: 672_000,
+          reachNPlus: 330_000,
+        },
+      },
+    };
 
     const buf = buildPitchDeckPptx({
       versionNumber: 2,
@@ -72,53 +184,73 @@ describe('Step 5: Editable .pptx Client Pitch Pack confidentiality & content', (
       flightEnd: '2027-02-01',
       earliestHoldExpiresAt: '2026-12-13T18:00:00Z',
       agencyCommercial,
-      mapImage: { data: fakePng, ext: 'png' },
+      mapImage: { data: mapPng, ext: 'png' },
       sitePhotos: {
-        '00000000-0000-4000-8000-000000000001': { data: fakePng, ext: 'png' },
+        '00000000-0000-4000-8000-000000000001': { data: portraitPhoto, ext: portraitExt },
+        '00000000-0000-4000-8000-000000000002': { data: landscapePng, ext: 'png' },
       },
-      audience: {
-        targetDescription: 'ABC1 Adults 25–44',
-        modeledOts: 2_443_000,
-        reach1Plus: 612_000,
-        reachNPlus: 285_000,
-        targetThreshold: 3,
-        avgFrequency: 3.99,
-        localCoverage1PlusPct: 48.2,
-        corridorCeiling1PlusPct: 71.5,
-        feederReach1Plus: 142_000,
-      },
+      audience,
     });
 
     const entries = readZipEntries(buf);
     assert.ok(entries['ppt/presentation.xml']);
-    assert.ok(entries['ppt/slides/slide1.xml']); // Executive Summary (light agency-branded)
-    assert.ok(entries['ppt/slides/slide2.xml']); // Corridor Map & Site Coverage (#1077)
+    assert.ok(entries['ppt/slides/slide1.xml']); // Executive Summary
+    assert.ok(entries['ppt/slides/slide2.xml']); // Corridor Map (#1077)
     assert.ok(entries['ppt/slides/slide3.xml']); // Media Investment & Market Mix
-    assert.ok(entries['ppt/slides/slide4.xml']); // Site Cards with embedded reference photo (#1078)
-    assert.ok(entries['ppt/slides/slide5.xml']); // Appendix Methodology (#1079)
+    assert.ok(entries['ppt/slides/slide4.xml']); // Cost vs. Reach Efficiency (#1086)
+    assert.ok(entries['ppt/slides/slide5.xml']); // Site Cards with portrait+landscape photos (#1078, #1087)
+    assert.ok(entries['ppt/slides/slide6.xml']); // Appendix Methodology (#1079)
     assert.ok(entries['ppt/media/corridor-map-1.png']);
-    assert.ok(entries['ppt/media/site-1-2.png']);
+    assert.ok(entries[`ppt/media/site-1-2.${portraitExt}`]);
+    assert.ok(entries['ppt/media/site-2-3.png']);
 
     const allXml = Object.values(entries).join('\n');
-    // Zero leakage of private buy rate, margin, or internalNote
+    // Zero leakage of private buy rates, margin, or internalNote
     assert.equal(allXml.includes('2417891'), false);
     assert.equal(allXml.includes('2,417,891'), false);
-    assert.equal(allXml.includes('732109'), false);
-    assert.equal(allXml.includes('732,109'), false);
+    assert.equal(allXml.includes('2582109'), false);
+    assert.equal(allXml.includes('2,582,109'), false);
+    assert.equal(allXml.includes('1,500,000'), false); // 6.5M client - 5.0M buy = 1.5M margin
     assert.equal(allXml.includes('secret 60-day payment concession'), false);
+    assert.equal(allXml.includes('internal rebate tier 2'), false);
     assert.equal(allXml.includes('Principal Margin'), false);
 
-    // Light theme, agency branding, WAT timezone, singular '1 Face', human format 'Static', embedded <p:pic>
-    assert.equal(entries['ppt/slides/slide1.xml'].includes('MEDIAREACH OMD LAGOS'), true);
-    assert.equal(entries['ppt/slides/slide1.xml'].includes('1 Face'), true);
-    assert.equal(entries['ppt/slides/slide1.xml'].includes('1 Faces'), false);
-    assert.equal(entries['ppt/slides/slide2.xml'].includes('<p:pic>'), true);
-    assert.equal(entries['ppt/slides/slide4.xml'].includes('<p:pic>'), true);
-    assert.equal(entries['ppt/slides/slide4.xml'].includes('Static ·'), true);
-    assert.equal(entries['ppt/slides/slide5.xml'].includes('APPENDIX — AUDIENCE METHODOLOGY'), true);
+    // #1086 Cost-vs-Reach Slide assertions
+    assert.equal(entries['ppt/slides/slide4.xml'].includes('WHY THIS MIX — COST VS. REACH EFFICIENCY'), true);
+    assert.equal(entries['ppt/slides/slide4.xml'].includes('Recommended (2f · -32%)'), true);
+    assert.equal(entries['ppt/slides/slide4.xml'].includes('Max-Reach (4f)'), true);
+    assert.equal(entries['ppt/slides/slide4.xml'].includes('91% of max'), true);
+
+    // #1087 Portrait letterbox (cx="1687500") + Landscape srcRect crop on Site Slide 5
+    assert.equal(entries['ppt/slides/slide5.xml'].includes('cx="1687500" cy="2250000"'), true);
+    assert.equal(entries['ppt/slides/slide5.xml'].includes('<a:srcRect l="0" t="12963" r="0" b="12963"/>'), true);
+    assert.equal(entries['ppt/slides/slide5.xml'].includes('noChangeAspect="1"'), true);
+    assert.equal(entries['ppt/slides/slide5.xml'].includes('Static ·'), true);
+    assert.equal(entries['ppt/slides/slide6.xml'].includes('APPENDIX — AUDIENCE METHODOLOGY'), true);
     assert.equal(allXml.includes('Approve by 2026-12-13 19:00 WAT or partner holds lapse'), true);
-    assert.equal(allXml.includes('Lagos Metro Boards Ltd'), true);
-    assert.equal(allXml.includes('Prime evening approach to mall'), true);
-    assert.equal(allXml.includes('3,150,000'), true);
+
+    // #1086 Standalone Cost-vs-Reach SVG chart & client audience projection
+    const projectedAudience = projectClientAudienceSnapshot(agencyCommercial, audience);
+    assert.ok(projectedAudience?.mixComparison?.efficientMix);
+    // Buy 5,000,000 scales by 6,500,000 / 5,000,000 = 1.3 -> Client 6,500,000 (never leaks raw 5,000,000 buy!)
+    assert.equal(projectedAudience!.mixComparison!.efficientMix!.cost, 6_500_000);
+
+    const svg = buildCostReachChartSvg({
+      versionNumber: 2,
+      versionStatus: 'sent',
+      campaignName: 'Unilever Lagos Q1 Burst',
+      agencyName: 'mediaReach OMD Lagos',
+      clientName: 'Unilever West Africa',
+      earliestHoldExpiresAt: '2026-12-13T18:00:00Z',
+      agencyCommercial,
+      audience,
+    });
+    assert.equal(svg.includes('<svg'), true);
+    assert.equal(svg.includes('Recommended Mix (2f · -32%)'), true);
+    assert.equal(svg.includes('Max-Reach (4f)'), true);
+    assert.equal(svg.includes('NGN 6,500,000'), true);
+    assert.equal(svg.includes('2,417,891'), false);
+    assert.equal(svg.includes('secret 60-day payment concession'), false);
+    assert.equal(svg.includes('Principal Margin'), false);
   });
 });

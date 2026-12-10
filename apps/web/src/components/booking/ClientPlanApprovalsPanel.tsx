@@ -6,6 +6,7 @@ import { CheckCircle2, Clock, Download, FileCheck2, ShieldAlert } from 'lucide-r
 import type { ClientApprovalRecord } from '@abonten/contracts/plan-versions';
 import {
   approveClientPlanVersion,
+  downloadPlanCostReachChartSvg,
   downloadPlanPitchDeckPptx,
   downloadPlanScheduleXlsx,
   listClientApprovals,
@@ -353,6 +354,23 @@ export function ClientPlanApprovalsPanel() {
                     >
                       <Download size={13} aria-hidden="true" />
                       <span>{t('Pitch Pack (.pptx)', 'Présentation (.pptx)')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`client-download-chart-v${item.versionNumber}`}
+                      onClick={() => {
+                        void downloadPlanCostReachChartSvg(item.id, orgId).catch((err) =>
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : t('Could not download chart.', 'Échec du téléchargement.'),
+                          ),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground hover:border-primary"
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>{t('Cost vs. Reach (.svg)', 'Coût vs Portée (.svg)')}</span>
                     </button>
 
                     {item.status === 'sent' && !item.hasLapsedHold && (

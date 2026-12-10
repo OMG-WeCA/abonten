@@ -21,6 +21,7 @@ import { RequireCapabilities } from '../capabilities/require-capabilities.decora
 import { ConfigService } from '@nestjs/config';
 import { StorageService } from '../common/storage.service';
 import { buildMediaScheduleXlsx } from './media-schedule-xlsx.builder';
+import { buildCostReachChartSvg } from './cost-reach-chart.builder';
 import {
   buildPitchDeckPptx,
   type EmbeddedSlideImage,
@@ -269,6 +270,49 @@ export class PlanVersionsController {
     res.send(buffer);
   }
 
+  @Get('plans/versions/:versionId/cost-reach-chart.svg')
+  @ApiOperation({
+    summary:
+      'Download standalone client-safe Cost-vs-Reach (Recommended Mix vs Max-Reach) vector chart (.svg) (#1086)',
+  })
+  async downloadCostReachChartSvg(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Res() res: Response,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+  ) {
+    const { entity, snapshot } = await this.service.loadAuthorizedVersionSnapshot(
+      this.actor(req),
+      versionId,
+      'client',
+    );
+
+    const svg = buildCostReachChartSvg({
+      versionNumber: entity.versionNumber,
+      versionStatus: entity.status,
+      campaignName: entity.campaignName,
+      agencyName: snapshot.agencyName || 'Agency',
+      clientName: snapshot.clientName || 'Client',
+      earliestHoldExpiresAt: entity.earliestHoldExpiresAt
+        ? new Date(entity.earliestHoldExpiresAt).toISOString()
+        : null,
+      agencyCommercial: snapshot.agencyCommercial,
+      audience: snapshot.audience ?? null,
+    });
+
+    const slug =
+      entity.campaignName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'cost-vs-reach';
+    const filename = `${slug}-v${entity.versionNumber}-cost-vs-reach.svg`;
+
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(svg);
+  }
+
   /** Fetch public-coordinate Mapbox Static map PNG (zero client PII sent; graceful fallback on failure). */
   private async fetchCorridorMapImage(
     lines: readonly { gps: { latitude: number; longitude: number } | null; isMustHave: boolean }[],
@@ -294,7 +338,7 @@ export class PlanVersionsController {
         return `pin-l-${label}+${color}(${p.gps.longitude.toFixed(5)},${p.gps.latitude.toFixed(5)})`;
       })
       .join(',');
-    const url = `https://api.mapbox.com/styles/v1/mapbox/light-v11/static/${overlays}/auto/960x540@2x?padding=60&access_token=${encodeURIComponent(token)}`;
+    const url = `https://api.mapbox.com/styles/v1/mapbox/light-v11/static/${overlays}/auto/960x680@2x?padding=60&access_token=${encodeURIComponent(token)}`;
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
       if (!res.ok) return null;

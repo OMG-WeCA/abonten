@@ -42,6 +42,7 @@ import {
   type PlanCommercialSummary,
   type PlanHoldStatus,
 } from './plan-commercial';
+import { projectClientAudienceSnapshot } from './cost-reach-chart.builder';
 
 export interface PlanVersionActor {
   userId: string;
@@ -184,16 +185,16 @@ export class PlanVersionsService {
           COALESCE(q.rack_subtotal, b.rate) AS "rackRate",
           COALESCE(b.currency, c.currency, 'NGN') AS currency
        FROM campaign_items ci
-       JOIN campaigns c ON c.id = ci.campaign_id::uuid
-       JOIN bookings b ON b.campaign_item_id::uuid = ci.id
-       JOIN site_faces f ON f.id = b.face_id::uuid
-       JOIN billboard_sites s ON s.id = f.site_id::uuid
-       LEFT JOIN organizations partner ON partner.id = s.organization_id::uuid
-       LEFT JOIN quotes q ON q.booking_id = b.id::text
+       JOIN campaigns c ON c.id::text = ci.campaign_id::text
+       JOIN bookings b ON b.campaign_item_id::text = ci.id::text
+       JOIN site_faces f ON f.id::text = b.face_id::text
+       JOIN billboard_sites s ON s.id::text = f.site_id::text
+       LEFT JOIN organizations partner ON partner.id::text = s.organization_id::text
+       LEFT JOIN quotes q ON q.booking_id::text = b.id::text
        LEFT JOIN LATERAL (
          SELECT a.file_ref
          FROM site_assets a
-         WHERE a.site_id = s.id::text
+         WHERE a.site_id::text = s.id::text
            AND a.asset_type IN ('photo_front', 'photo_close', 'photo_wide', 'photo_context')
          ORDER BY CASE a.asset_type
            WHEN 'photo_front' THEN 0
@@ -203,7 +204,7 @@ export class PlanVersionsService {
            a.created_at DESC
          LIMIT 1
        ) front_asset ON true
-       WHERE ci.campaign_id = $1
+       WHERE ci.campaign_id::text = $1::text
          AND b.status <> 'cancelled'
        ORDER BY b.created_at ASC`,
       [campaignId],
@@ -560,9 +561,9 @@ export class PlanVersionsService {
                 s.name AS "siteName",
                 m.user_id::text AS "userId"
          FROM bookings b
-         JOIN site_faces f ON f.id = b.face_id::uuid
-         JOIN billboard_sites s ON s.id = f.site_id::uuid
-         JOIN memberships m ON m.organization_id = s.organization_id::uuid
+         JOIN site_faces f ON f.id::text = b.face_id::text
+         JOIN billboard_sites s ON s.id::text = f.site_id::text
+         JOIN memberships m ON m.organization_id::text = s.organization_id::text
          WHERE b.id = ANY($1::uuid[])
            AND m.status = 'active'
            AND m.role IN ('org_owner', 'org_admin', 'inventory_manager')`,
@@ -653,12 +654,12 @@ export class PlanVersionsService {
                 b.pending_extension_hours AS "requestedExtensionHours",
                 b.pending_extension_requested_at AS "requestedAt"
          FROM bookings b
-         JOIN site_faces f ON f.id = b.face_id::uuid
-         JOIN billboard_sites s ON s.id = f.site_id::uuid
-         JOIN campaign_items ci ON ci.id = b.campaign_item_id::uuid
-         JOIN campaigns c ON c.id = ci.campaign_id::uuid
-         LEFT JOIN organizations agency ON agency.id = c.organization_id::uuid
-         WHERE s.organization_id = $1::uuid
+         JOIN site_faces f ON f.id::text = b.face_id::text
+         JOIN billboard_sites s ON s.id::text = f.site_id::text
+         JOIN campaign_items ci ON ci.id::text = b.campaign_item_id::text
+         JOIN campaigns c ON c.id::text = ci.campaign_id::text
+         LEFT JOIN organizations agency ON agency.id::text = c.organization_id::text
+         WHERE s.organization_id::text = $1::text
            AND b.status IN ('requested', 'held')
            AND b.pending_extension_hours IS NOT NULL
          ORDER BY b.pending_extension_requested_at DESC`,
@@ -715,10 +716,10 @@ export class PlanVersionsService {
                 c.id::text AS "campaignId",
                 s.name AS "siteName"
          FROM site_faces f
-         JOIN billboard_sites s ON s.id = f.site_id::uuid
-         JOIN campaign_items ci ON ci.id = $2::uuid
-         JOIN campaigns c ON c.id = ci.campaign_id::uuid
-         WHERE f.id = $1::uuid`,
+         JOIN billboard_sites s ON s.id::text = f.site_id::text
+         JOIN campaign_items ci ON ci.id::text = $2::text
+         JOIN campaigns c ON c.id::text = ci.campaign_id::text
+         WHERE f.id::text = $1::text`,
         [booking.faceId, booking.campaignItemId],
       );
       if (!meta) throw new NotFoundException('Booking context not found.');
@@ -755,7 +756,7 @@ export class PlanVersionsService {
         const conflicts = await manager.query<{ id: string }[]>(
           `SELECT id::text AS id
            FROM bookings
-           WHERE face_id = $1
+           WHERE face_id::text = $1::text
              AND id <> $2::uuid
              AND status IN ('held', 'confirmed', 'live')
              AND start_date < $4::date
@@ -786,7 +787,7 @@ export class PlanVersionsService {
       const agencyUsers = await manager.query<{ userId: string }[]>(
         `SELECT DISTINCT user_id::text AS "userId"
          FROM memberships
-         WHERE organization_id = $1::uuid AND status = 'active'`,
+         WHERE organization_id::text = $1::text AND status = 'active'`,
         [meta.agencyOrgId],
       );
       const notifRepo = manager.getRepository(NotificationEntity);
@@ -1058,7 +1059,7 @@ export class PlanVersionsService {
       const clientRecipients = await manager.query<{ userId: string }[]>(
         `SELECT DISTINCT user_id::text AS "userId"
          FROM memberships
-         WHERE organization_id = $1::uuid
+         WHERE organization_id::text = $1::text
            AND status = 'active'
            AND role IN ('org_owner', 'org_admin', 'client_admin')`,
         [version.clientOrgId],
@@ -1206,7 +1207,7 @@ export class PlanVersionsService {
           clientNote: l.clientNote,
         })),
       },
-      audience: snap.audience ?? null,
+      audience: projectClientAudienceSnapshot(snap.agencyCommercial, snap.audience ?? null),
     };
   }
 
@@ -1278,7 +1279,7 @@ export class PlanVersionsService {
       // Check that the user holds org_owner, org_admin, or client_admin in this brand org
       const [membership] = await manager.query<{ role: string }[]>(
         `SELECT role FROM memberships
-         WHERE organization_id = $1::uuid AND user_id = $2::uuid AND status = 'active'
+         WHERE organization_id::text = $1::text AND user_id::text = $2::text AND status = 'active'
          LIMIT 1`,
         [actor.organizationId, actor.userId],
       );
@@ -1304,7 +1305,7 @@ export class PlanVersionsService {
       const agencyRecipients = await manager.query<{ userId: string }[]>(
         `SELECT DISTINCT user_id::text AS "userId"
          FROM memberships
-         WHERE organization_id = $1::uuid
+         WHERE organization_id::text = $1::text
            AND status = 'active'`,
         [version.agencyOrgId],
       );

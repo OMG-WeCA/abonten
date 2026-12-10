@@ -185,3 +185,31 @@ export async function downloadPlanPitchDeckPptx(
   link.click();
   URL.revokeObjectURL(url);
 }
+
+export async function downloadPlanCostReachChartSvg(
+  versionId: string,
+  orgId?: string,
+  fallbackFilename?: string,
+): Promise<void> {
+  const res = await apiFetch(
+    `/api/planning/v1/plans/versions/${encodeURIComponent(versionId)}/cost-reach-chart.svg`,
+    {
+      headers: {
+        ...(orgId ? { 'X-Org-Id': orgId } : {}),
+      },
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Could not download Cost vs. Reach chart (HTTP ${res.status}).`);
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') ?? '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match?.[1] ?? fallbackFilename ?? 'cost-vs-reach-chart.svg';
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}

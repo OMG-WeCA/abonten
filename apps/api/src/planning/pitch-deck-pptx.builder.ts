@@ -6,8 +6,130 @@ import {
   type ClientPlanCommercialSummary,
   type PlanCommercialSummary,
 } from './plan-commercial';
+import { resolveClientCostReachSeries } from './cost-reach-chart.builder';
 import { formatMarketTimestamp } from './media-schedule-xlsx.builder';
 import { buildZipBuffer, xmlEscape, type ZipEntryInput } from './ooxml-zip';
+
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
+
+export interface ImageCropRect {
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+}
+
+export interface ComputedImagePlacement {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  srcRect?: ImageCropRect;
+  letterboxed: boolean;
+}
+
+/**
+ * Read pixel width & height from PNG (IHDR) or JPEG (SOF0..SOF15) buffers
+ * with zero external dependencies (#1087).
+ */
+export function getImageDimensions(data: Buffer): ImageDimensions | null {
+  if (!data || data.length < 24) return null;
+
+  // PNG: 8-byte signature + IHDR chunk (width at 16, height at 20)
+  if (
+    data[0] === 0x89 &&
+    data[1] === 0x50 &&
+    data[2] === 0x4e &&
+    data[3] === 0x47 &&
+    data[4] === 0x0d &&
+    data[5] === 0x0a &&
+    data[6] === 0x1a &&
+    data[7] === 0x0a
+  ) {
+    const width = data.readUInt32BE(16);
+    const height = data.readUInt32BE(20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  // JPEG: SOI (FF D8) then walk markers to SOF
+  if (data[0] === 0xff && data[1] === 0xd8) {
+    let i = 2;
+    while (i + 3 < data.length) {
+      while (i < data.length && data[i] === 0xff) i += 1;
+      if (i >= data.length) break;
+      const marker = data[i++];
+      if (marker === 0xd9 || marker === 0xda) break; // EOI or SOS
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue; // standalone
+      if (i + 1 >= data.length) break;
+      const segLen = data.readUInt16BE(i);
+      if (segLen < 2 || i + segLen > data.length) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && i + 6 < data.length) {
+        const height = data.readUInt16BE(i + 3);
+        const width = data.readUInt16BE(i + 5);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      i += segLen;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Compute undistorted OOXML picture placement (#1087):
+ * - Portrait photos in 'auto' mode fit cleanly ('contain') inside the frame so the full
+ *   billboard structure & street context stay intact without vertical cropping or squash.
+ * - Landscape/square photos (and 'cover' mode for maps) use exact OOXML <a:srcRect>
+ *   centre-crop (in 1/1000th % units) to fill the box with zero aspect-ratio distortion.
+ */
+export function computeImagePlacement(
+  imgDims: ImageDimensions | null,
+  box: { x: number; y: number; w: number; h: number },
+  mode: 'auto' | 'cover' | 'contain' = 'auto',
+): ComputedImagePlacement {
+  if (!imgDims || imgDims.width <= 0 || imgDims.height <= 0 || box.w <= 0 || box.h <= 0) {
+    return { ...box, letterboxed: false };
+  }
+
+  const srcRatio = imgDims.width / imgDims.height;
+  const boxRatio = box.w / box.h;
+  const effectiveMode =
+    mode === 'auto' ? (imgDims.width < imgDims.height ? 'contain' : 'cover') : mode;
+
+  if (effectiveMode === 'contain') {
+    if (srcRatio < boxRatio) {
+      const h = box.h;
+      const w = Math.max(1, Math.round(h * srcRatio));
+      const x = box.x + Math.round((box.w - w) / 2);
+      return { x, y: box.y, w, h, letterboxed: Math.abs(box.w - w) > 20000 };
+    }
+    const w = box.w;
+    const h = Math.max(1, Math.round(w / srcRatio));
+    const y = box.y + Math.round((box.h - h) / 2);
+    return { x: box.x, y, w, h, letterboxed: Math.abs(box.h - h) > 20000 };
+  }
+
+  // 'cover': exact centre-crop via <a:srcRect> (100000 = 100%)
+  if (Math.abs(srcRatio - boxRatio) / boxRatio < 0.01) {
+    return { ...box, letterboxed: false };
+  }
+  if (srcRatio > boxRatio) {
+    const keepW = boxRatio / srcRatio;
+    const crop = Math.max(0, Math.min(45000, Math.round(((1 - keepW) / 2) * 100000)));
+    return { ...box, srcRect: { l: crop, t: 0, r: crop, b: 0 }, letterboxed: false };
+  }
+  const keepH = srcRatio / boxRatio;
+  const crop = Math.max(0, Math.min(45000, Math.round(((1 - keepH) / 2) * 100000)));
+  return { ...box, srcRect: { l: 0, t: crop, r: 0, b: crop }, letterboxed: false };
+}
 
 export interface EmbeddedSlideImage {
   data: Buffer;
@@ -91,6 +213,8 @@ interface PictureSpec {
   y: number;
   w: number;
   h: number;
+  srcRect?: ImageCropRect;
+  noChangeAspect?: boolean;
 }
 
 function renderShapeXml(box: TextBoxSpec): string {
@@ -132,14 +256,18 @@ function renderShapeXml(box: TextBoxSpec): string {
 }
 
 function renderPictureXml(pic: PictureSpec): string {
+  const srcRectXml = pic.srcRect
+    ? `\n      <a:srcRect l="${pic.srcRect.l}" t="${pic.srcRect.t}" r="${pic.srcRect.r}" b="${pic.srcRect.b}"/>`
+    : '';
+  const lockAspect = pic.noChangeAspect ? '1' : '0';
   return `<p:pic>
     <p:nvPicPr>
       <p:cNvPr id="${pic.id}" name="${xmlEscape(pic.name)}"/>
-      <p:cNvPicPr><a:picLocks noChangeAspect="0"/></p:cNvPicPr>
+      <p:cNvPicPr><a:picLocks noChangeAspect="${lockAspect}"/></p:cNvPicPr>
       <p:nvPr/>
     </p:nvPicPr>
     <p:blipFill>
-      <a:blip r:embed="${pic.rId}"/>
+      <a:blip r:embed="${pic.rId}"/>${srcRectXml}
       <a:stretch><a:fillRect/></a:stretch>
     </p:blipFill>
     <p:spPr>
@@ -408,15 +536,19 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
 
   if (input.mapImage) {
     const reg = registerImage(input.mapImage, 'corridor-map');
+    const mapBox = { x: 500000, y: 1050000, w: 7100000, h: 5050000 };
+    const placed = computeImagePlacement(getImageDimensions(input.mapImage.data), mapBox, 'cover');
     mapRels.push({ rId: 'rId2', target: reg.relTarget });
     mapPictures.push({
       id: 20,
       rId: 'rId2',
       name: 'Corridor Map',
-      x: 500000,
-      y: 1050000,
-      w: 7100000,
-      h: 5050000,
+      x: placed.x,
+      y: placed.y,
+      w: placed.w,
+      h: placed.h,
+      srcRect: placed.srcRect,
+      noChangeAspect: true,
     });
   } else {
     // Crisp deterministic geo-plotted schematic map box whenever static PNG isn't fetched
@@ -613,7 +745,349 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
     ]),
   );
 
-  // --- SLIDES 4..N-1: SITE SHOWCASE CARDS WITH REFERENCE PHOTOS (2 SITES PER SLIDE, #1078) ---
+  // --- SLIDE 4: WHY THIS MIX — COST VS. REACH EFFICIENCY (#1086) ---
+  const costReach = resolveClientCostReachSeries(input.agencyCommercial, aud);
+  const chartSlideBoxes: TextBoxSpec[] = [
+    { id: 2, x: 0, y: 0, w: SLIDE_W, h: 90000, shape: 'rect', fillHex: '0A0E27', paragraphs: [{ text: '' }] },
+    {
+      id: 3,
+      x: 500000,
+      y: 220000,
+      w: 11100000,
+      h: 680000,
+      paragraphs: [
+        { text: 'WHY THIS MIX — COST VS. REACH EFFICIENCY', sizePt: 22, bold: true, colorHex: '0A0E27' },
+        { text: costReach.headline, sizePt: 11, colorHex: '475569' },
+      ],
+    },
+    // Chart background frame
+    {
+      id: 4,
+      x: 500000,
+      y: 1060000,
+      w: 6900000,
+      h: 5020000,
+      fillHex: 'F8FAFC',
+      borderHex: 'CBD5E1',
+      paragraphs: [{ text: '' }],
+    },
+    {
+      id: 5,
+      x: 680000,
+      y: 1140000,
+      w: 6500000,
+      h: 320000,
+      paragraphs: [
+        {
+          text: `CLIENT MEDIA INVESTMENT (${costReach.currency}) VS. MODELED 1+ REACH`,
+          sizePt: 10,
+          bold: true,
+          colorHex: '334155',
+        },
+      ],
+    },
+  ];
+
+  const plotX = 1380000;
+  const plotY = 1580000;
+  const plotW = 5680000;
+  const plotH = 3680000;
+  const allChartCosts = [
+    ...costReach.curve.map((p) => p.cost),
+    costReach.selectedPlan.cost,
+    ...(costReach.efficientMix ? [costReach.efficientMix.cost] : []),
+    ...(costReach.maxReachMix ? [costReach.maxReachMix.cost] : []),
+  ];
+  const allChartReaches = [
+    ...costReach.curve.map((p) => p.reach1Plus),
+    costReach.selectedPlan.reach1Plus,
+    ...(costReach.efficientMix ? [costReach.efficientMix.reach1Plus] : []),
+    ...(costReach.maxReachMix ? [costReach.maxReachMix.reach1Plus] : []),
+  ];
+  const chartMaxCost = Math.max(1, ...allChartCosts) * 1.1;
+  const chartMaxReach = Math.max(1, ...allChartReaches) * 1.12;
+  const mapChartX = (cost: number) => Math.round(plotX + (Math.max(0, cost) / chartMaxCost) * plotW);
+  const mapChartY = (reach: number) =>
+    Math.round(plotY + plotH - (Math.max(0, reach) / chartMaxReach) * plotH);
+  const fmtAxisMoney = (v: number) =>
+    v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1_000 ? `${Math.round(v / 1_000)}K` : String(Math.round(v));
+  const fmtAxisPeople = (v: number) =>
+    v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1_000 ? `${Math.round(v / 1_000)}K` : String(Math.round(v));
+
+  let chartShapeId = 10;
+  // Horizontal gridlines & Y labels
+  for (const frac of [0.25, 0.5, 0.75, 1.0]) {
+    const val = chartMaxReach * frac;
+    const gy = mapChartY(val);
+    chartSlideBoxes.push(
+      {
+        id: chartShapeId++,
+        x: plotX,
+        y: gy,
+        w: plotW,
+        h: 12700,
+        shape: 'rect',
+        fillHex: 'E2E8F0',
+        paragraphs: [{ text: '' }],
+      },
+      {
+        id: chartShapeId++,
+        x: 560000,
+        y: gy - 140000,
+        w: 780000,
+        h: 280000,
+        paragraphs: [{ text: fmtAxisPeople(val), sizePt: 9, colorHex: '64748B', align: 'r' }],
+      },
+    );
+  }
+  // Axes
+  chartSlideBoxes.push(
+    {
+      id: chartShapeId++,
+      x: plotX,
+      y: plotY,
+      w: 19050,
+      h: plotH,
+      shape: 'rect',
+      fillHex: '94A3B8',
+      paragraphs: [{ text: '' }],
+    },
+    {
+      id: chartShapeId++,
+      x: plotX,
+      y: plotY + plotH,
+      w: plotW,
+      h: 19050,
+      shape: 'rect',
+      fillHex: '94A3B8',
+      paragraphs: [{ text: '' }],
+    },
+  );
+  // X labels
+  for (const frac of [0.25, 0.5, 0.75, 1.0]) {
+    const val = chartMaxCost * frac;
+    const gx = mapChartX(val);
+    chartSlideBoxes.push({
+      id: chartShapeId++,
+      x: gx - 480000,
+      y: plotY + plotH + 60000,
+      w: 960000,
+      h: 280000,
+      paragraphs: [{ text: fmtAxisMoney(val), sizePt: 9, colorHex: '64748B', align: 'ctr' }],
+    });
+  }
+  // X axis caption
+  chartSlideBoxes.push({
+    id: chartShapeId++,
+    x: plotX,
+    y: plotY + plotH + 340000,
+    w: plotW,
+    h: 280000,
+    paragraphs: [
+      {
+        text: `Client Media Spend (${costReach.currency}) · Blue = Efficiency Frontier · Green = Recommended · Navy = Max-Reach · Red = This Plan`,
+        sizePt: 8.5,
+        colorHex: '475569',
+        align: 'ctr',
+      },
+    ],
+  });
+
+  // Frontier curve step columns + plotted dots (max 16 dots for clean rendering)
+  const sampledCurve =
+    costReach.curve.length <= 16
+      ? costReach.curve
+      : costReach.curve.filter(
+          (_, idx) => idx === 0 || idx === costReach.curve.length - 1 || idx % Math.ceil(costReach.curve.length / 14) === 0,
+        );
+  for (const pt of sampledCurve) {
+    const px = mapChartX(pt.cost);
+    const py = mapChartY(pt.reach1Plus);
+    const barH = Math.max(19050, plotY + plotH - py);
+    chartSlideBoxes.push(
+      {
+        id: chartShapeId++,
+        x: px - 28000,
+        y: py,
+        w: 56000,
+        h: barH,
+        shape: 'rect',
+        fillHex: 'DBEAFE',
+        paragraphs: [{ text: '' }],
+      },
+      {
+        id: chartShapeId++,
+        x: px - 75000,
+        y: py - 75000,
+        w: 150000,
+        h: 150000,
+        shape: 'ellipse',
+        fillHex: '2563EB',
+        borderHex: 'FFFFFF',
+        paragraphs: [{ text: '' }],
+      },
+    );
+  }
+
+  // Max-Reach benchmark marker
+  if (costReach.maxReachMix) {
+    const mx = mapChartX(costReach.maxReachMix.cost);
+    const my = mapChartY(costReach.maxReachMix.reach1Plus);
+    chartSlideBoxes.push(
+      {
+        id: chartShapeId++,
+        x: mx - 115000,
+        y: my - 115000,
+        w: 230000,
+        h: 230000,
+        shape: 'ellipse',
+        fillHex: '0A0E27',
+        borderHex: 'FFFFFF',
+        paragraphs: [{ text: '' }],
+      },
+      {
+        id: chartShapeId++,
+        x: Math.min(mx - 650000, plotX + plotW - 1480000),
+        y: Math.max(plotY + 20000, my - 460000),
+        w: 1460000,
+        h: 310000,
+        fillHex: '0A0E27',
+        paragraphs: [
+          {
+            text: `Max-Reach (${costReach.maxReachMix.faceCount}f)`,
+            sizePt: 9,
+            bold: true,
+            colorHex: 'FFFFFF',
+            align: 'ctr',
+          },
+        ],
+      },
+    );
+  }
+
+  // Recommended Efficient Mix marker
+  if (costReach.efficientMix) {
+    const ex = mapChartX(costReach.efficientMix.cost);
+    const ey = mapChartY(costReach.efficientMix.reach1Plus);
+    chartSlideBoxes.push(
+      {
+        id: chartShapeId++,
+        x: ex - 135000,
+        y: ey - 135000,
+        w: 270000,
+        h: 270000,
+        shape: 'ellipse',
+        fillHex: '059669',
+        borderHex: 'FFFFFF',
+        paragraphs: [{ text: '' }],
+      },
+      {
+        id: chartShapeId++,
+        x: Math.max(plotX + 40000, ex - 880000),
+        y: Math.max(plotY + 20000, ey - 490000),
+        w: 1860000,
+        h: 320000,
+        fillHex: '059669',
+        paragraphs: [
+          {
+            text: `Recommended (${costReach.efficientMix.faceCount}f · -${costReach.efficientMix.spendSavedPct}%)`,
+            sizePt: 9,
+            bold: true,
+            colorHex: 'FFFFFF',
+            align: 'ctr',
+          },
+        ],
+      },
+    );
+  }
+
+  // Selected plan marker
+  if (costReach.selectedPlan.cost > 0 && costReach.selectedPlan.reach1Plus > 0) {
+    const sx = mapChartX(costReach.selectedPlan.cost);
+    const sy = mapChartY(costReach.selectedPlan.reach1Plus);
+    chartSlideBoxes.push({
+      id: chartShapeId++,
+      x: sx - 105000,
+      y: sy - 105000,
+      w: 210000,
+      h: 210000,
+      shape: 'ellipse',
+      fillHex: 'E4002B',
+      borderHex: 'FFFFFF',
+      paragraphs: [{ text: '' }],
+    });
+  }
+
+  // Right-side Mix Comparison & Rationale panel
+  const rationaleParagraphs: TextBoxSpec['paragraphs'] = [
+    { text: 'RECOMMENDED VS. MAX-REACH', sizePt: 11, bold: true, colorHex: 'E4002B' },
+  ];
+  if (costReach.efficientMix) {
+    rationaleParagraphs.push(
+      {
+        text: `Recommended Mix (${costReach.efficientMix.faceCount} faces · Saves ${costReach.efficientMix.spendSavedPct}%)`,
+        sizePt: 11,
+        bold: true,
+        colorHex: '059669',
+      },
+      {
+        text: `${fmtMoneyPlain(costReach.efficientMix.cost, costReach.currency)} · ${fmtNumPlain(costReach.efficientMix.reach1Plus)} 1+ reach (${costReach.efficientMix.reachCapturePct}% of max)`,
+        sizePt: 10,
+        colorHex: '0F172A',
+      },
+    );
+  }
+  if (costReach.maxReachMix) {
+    rationaleParagraphs.push(
+      {
+        text: `Max-Reach Option (${costReach.maxReachMix.faceCount} faces)`,
+        sizePt: 11,
+        bold: true,
+        colorHex: '0A0E27',
+      },
+      {
+        text: `${fmtMoneyPlain(costReach.maxReachMix.cost, costReach.currency)} · ${fmtNumPlain(costReach.maxReachMix.reach1Plus)} 1+ reach`,
+        sizePt: 10,
+        colorHex: '334155',
+      },
+    );
+  }
+  rationaleParagraphs.push(
+    {
+      text: `This Proposal — Plan v${input.versionNumber} (${costReach.selectedPlan.faceCount} faces)`,
+      sizePt: 11,
+      bold: true,
+      colorHex: 'E4002B',
+    },
+    {
+      text: `${fmtMoneyPlain(costReach.selectedPlan.cost, costReach.currency)} Media · ${fmtNumPlain(costReach.selectedPlan.reach1Plus)} 1+ reach${costReach.selectedPlan.costPer1kReach1Plus != null ? ` (${fmtMoneyPlain(costReach.selectedPlan.costPer1kReach1Plus, costReach.currency)}/1k)` : ''}`,
+      sizePt: 10,
+      colorHex: '0F172A',
+    },
+    { text: 'KEY RATIONALE', sizePt: 10, bold: true, colorHex: '475569' },
+    ...costReach.rationaleBullets.slice(0, 3).map((b) => ({
+      text: `• ${b}`,
+      sizePt: 9.5,
+      colorHex: '334155',
+    })),
+  );
+
+  chartSlideBoxes.push(
+    {
+      id: chartShapeId++,
+      x: 7600000,
+      y: 1060000,
+      w: 4050000,
+      h: 5020000,
+      fillHex: 'F8FAFC',
+      borderHex: 'CBD5E1',
+      paragraphs: rationaleParagraphs,
+    },
+    ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 4),
+  );
+  slides.push(buildSlide('FFFFFF', chartSlideBoxes));
+
+  // --- SLIDES 5..N-1: SITE SHOWCASE CARDS WITH REFERENCE PHOTOS (2 SITES PER SLIDE, #1078, #1087) ---
   for (let i = 0; i < c.lines.length; i += 2) {
     const pair = c.lines.slice(i, i + 2);
     const pageNum = slides.length + 1;
@@ -649,15 +1123,37 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
       if (sitePhoto) {
         const rId = `rId${2 + idx}`;
         const reg = registerImage(sitePhoto, `site-${i + idx + 1}`);
+        const photoBox = { x: cardX, y: photoY, w: cardW, h: photoH };
+        const placed = computeImagePlacement(
+          getImageDimensions(sitePhoto.data),
+          photoBox,
+          'auto',
+        );
+        if (placed.letterboxed) {
+          // Subtle light backdrop frame so portrait phone shots sit cleanly without distortion (#1087)
+          boxes.push({
+            id: 40 + idx,
+            x: cardX,
+            y: photoY,
+            w: cardW,
+            h: photoH,
+            shape: 'rect',
+            fillHex: 'F1F5F9',
+            borderHex: 'CBD5E1',
+            paragraphs: [{ text: '' }],
+          });
+        }
         rels.push({ rId, target: reg.relTarget });
         pics.push({
           id: 30 + idx,
           rId,
           name: `${line.siteName} Reference Photo`,
-          x: cardX,
-          y: photoY,
-          w: cardW,
-          h: photoH,
+          x: placed.x,
+          y: placed.y,
+          w: placed.w,
+          h: placed.h,
+          srcRect: placed.srcRect,
+          noChangeAspect: true,
         });
       } else {
         boxes.push({
