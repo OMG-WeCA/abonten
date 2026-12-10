@@ -428,11 +428,17 @@ function Workspace({
               ...(res.clientName ? { clientName: res.clientName } : {}),
               activeStage: 'hold_send',
             };
+        // #1106, #1108, #1110: Build a 100% clean AgencyDraft strictly from the
+        // campaign & its latest locked version snapshot — NEVER spread `...current`
+        // (avoids leaking opener's prior client commercialModel, audiencePlan,
+        // modelControls, fitPreferences, or targetLocations).
         setDraft((current) => ({
-          ...current,
-          country: res.countryCode || current.country,
-          currency: res.currency || current.currency,
+          version: 1,
+          country: res.countryCode || org.country || 'NG',
+          currency: res.currency || org.defaultCurrency || 'NGN',
           budget: res.totalBudget != null ? String(res.totalBudget) : '',
+          query: '',
+          format: '',
           window: {
             startDate: res.flightStart || current.window.startDate,
             endDate: res.flightEnd || current.window.endDate,
@@ -441,6 +447,13 @@ function Workspace({
             siteId: l.siteId,
             faceId: l.faceId,
           })),
+          audiencePlan: res.latestAudience
+            ? {
+                objective: 'reach',
+                targetAudience: res.latestAudience.targetDescription || '',
+                minimumOpportunities: String(res.latestAudience.targetThreshold || 4),
+              }
+            : { ...DEFAULT_AUDIENCE },
           commercial: hydratedCommercial,
         }));
       })
