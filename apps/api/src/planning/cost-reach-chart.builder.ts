@@ -414,8 +414,14 @@ export function buildCostReachChartSvg(input: CostReachChartSvgInput): string {
       `${series.maxReachMix.reach1Plus.toLocaleString('en-US')} 1+ reach${series.maxReachMix.costPer1kReach1Plus != null ? ` · ${fmtFullMoney(series.maxReachMix.costPer1kReach1Plus, series.currency)} / 1k people` : ''}`,
     );
   }
+  const isDraft =
+    input.versionStatus.toLowerCase() === 'indicative_draft' || input.versionNumber <= 0;
+  const planBadge = isDraft ? 'INDICATIVE DRAFT' : `PLAN v${input.versionNumber}`;
+  const planBadgeTitle = isDraft
+    ? 'Buying Intention (Indicative Draft)'
+    : `Plan v${input.versionNumber} (${input.versionStatus.toUpperCase()})`;
   addCardRow(
-    `THIS PROPOSAL (PLAN v${input.versionNumber})`,
+    `THIS PROPOSAL (${planBadge})`,
     `${series.selectedPlan.faceCount} faces`,
     '#E4002B',
     `${fmtFullMoney(series.selectedPlan.cost, series.currency)} Media`,
@@ -427,7 +433,7 @@ export function buildCostReachChartSvg(input: CostReachChartSvgInput): string {
   <rect width="${W}" height="${H}" fill="#FFFFFF"/>
   <rect x="0" y="0" width="${W}" height="8" fill="#E4002B"/>
 
-  <text x="48" y="42" font-size="12" font-weight="700" fill="#E4002B" letter-spacing="0.8">${xmlEscape(input.agencyName.toUpperCase())}  |  COST VS. REACH RATIONALE · PLAN v${input.versionNumber}</text>
+  <text x="48" y="42" font-size="12" font-weight="700" fill="#E4002B" letter-spacing="0.8">${xmlEscape(input.agencyName.toUpperCase())}  |  COST VS. REACH RATIONALE · ${xmlEscape(planBadge)}</text>
   <text x="48" y="74" font-size="24" font-weight="800" fill="#0A0E27">${xmlEscape(input.campaignName)} — Why This Mix</text>
   <text x="48" y="100" font-size="13" fill="#475569">${xmlEscape(series.headline)}</text>
 
@@ -467,7 +473,7 @@ export function buildCostReachChartSvg(input: CostReachChartSvgInput): string {
 
   ${cardRows.join('\n  ')}
 
-  <text x="48" y="646" font-size="11" fill="#64748B">${xmlEscape(input.agencyName)} · ${xmlEscape(input.campaignName)} · Plan v${input.versionNumber} (${xmlEscape(input.versionStatus.toUpperCase())})</text>
+  <text x="48" y="646" font-size="11" fill="#64748B">${xmlEscape(input.agencyName)} · ${xmlEscape(input.campaignName)} · ${xmlEscape(planBadgeTitle)}</text>
   <text x="1152" y="646" text-anchor="end" font-size="11" fill="#94A3B8">Powered by abonten · Uncalibrated planning forecast</text>
 </svg>`;
 }

@@ -155,6 +155,10 @@ export interface PitchDeckPptxInput {
   facePhotos?: Record<string, EmbeddedSlideImage>;
   /** Optional site-level fallback reference photos keyed by siteId (#1078). */
   sitePhotos?: Record<string, EmbeddedSlideImage>;
+  /** Optional agency buying intention & strategy narrative shown on Slide 1. */
+  strategySummary?: string | null;
+  /** True when exported directly from a working planning draft before holds/version lock. */
+  isIndicativeDraft?: boolean;
 }
 
 const SLIDE_W = 12192000; // 13.333 in (16:9 widescreen, EMU)
@@ -307,7 +311,16 @@ function buildSlide(
   return { xml, imageRels };
 }
 
-function footerBoxes(agencyName: string, campaignName: string, versionNumber: number, pageNum: number): TextBoxSpec[] {
+function footerBoxes(
+  agencyName: string,
+  campaignName: string,
+  versionNumber: number,
+  pageNum: number,
+  isIndicativeDraft = false,
+): TextBoxSpec[] {
+  const versionTag = isIndicativeDraft
+    ? 'Buying Intention · Indicative Draft'
+    : `Plan v${versionNumber}`;
   return [
     {
       id: 98,
@@ -317,7 +330,7 @@ function footerBoxes(agencyName: string, campaignName: string, versionNumber: nu
       h: 320000,
       paragraphs: [
         {
-          text: `${agencyName} · ${campaignName} · Plan v${versionNumber}`,
+          text: `${agencyName} · ${campaignName} · ${versionTag}`,
           sizePt: 9,
           colorHex: '64748B',
         },
@@ -360,8 +373,10 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
   const deadlineIso = input.earliestHoldExpiresAt ?? c.holds.earliestHoldExpiresAt;
   const formattedDeadline = formatMarketTimestamp(deadlineIso, c.countryCode);
   const statusLower = input.versionStatus.toLowerCase();
-  const deadlineText =
-    statusLower === 'confirmed'
+  const isIndicativeDraft = Boolean(input.isIndicativeDraft || statusLower === 'indicative_draft');
+  const deadlineText = isIndicativeDraft
+    ? 'INDICATIVE BUYING INTENTION · DRAFT STRATEGY — No partner holds placed yet; subject to availability & rate confirmation'
+    : statusLower === 'confirmed'
       ? `Bookings confirmed for Plan v${input.versionNumber} · Inventory locked`
       : statusLower === 'approved'
         ? `Approved${input.approvedAtIso ? ` ${formatMarketTimestamp(input.approvedAtIso, c.countryCode)}` : ''} · Confirm bookings by ${formattedDeadline}`
@@ -373,6 +388,13 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
       ? `${input.flightStart} to ${inclusiveEnd(input.flightEnd)} (inclusive)`
       : 'See schedule dates';
   const faceCountLabel = `${c.lines.length} ${c.lines.length === 1 ? 'Face' : 'Faces'}`;
+  const marketsList = [...new Set(c.lines.map((l) => l.market).filter(Boolean))];
+  const formatsList = [...new Set(c.lines.map((l) => humanFormat(l.format)))];
+  const resolvedStrategySummary =
+    (input.strategySummary ?? '').trim() ||
+    (isIndicativeDraft
+      ? `Proposed ${faceCountLabel.toLowerCase()} buying mix (${formatsList.join(' + ') || 'OOH'}) across ${marketsList.join(', ') || 'target corridor'} targeting ${aud?.targetDescription || 'planned audience'}${aud?.reach1Plus ? `, delivering an estimated ${fmtNumPlain(aud.reach1Plus)} 1+ reach` : ''}.`
+      : '');
 
   const slides: BuiltSlide[] = [];
   const mediaFiles: ZipEntryInput[] = [];
@@ -394,11 +416,13 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
         id: 3,
         x: 500000,
         y: 350000,
-        w: 6500000,
+        w: 8800000,
         h: 380000,
         paragraphs: [
           {
-            text: `${input.agencyName.toUpperCase()}  |  OUTDOOR MEDIA PROPOSAL · v${input.versionNumber}`,
+            text: isIndicativeDraft
+              ? `${input.agencyName.toUpperCase()}  |  BUYING INTENTION & OOH STRATEGY · INDICATIVE DRAFT`
+              : `${input.agencyName.toUpperCase()}  |  OUTDOOR MEDIA PROPOSAL · v${input.versionNumber}`,
             sizePt: 11,
             bold: true,
             colorHex: 'E4002B',
@@ -507,13 +531,41 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
           { text: 'RECOMMENDED MIX', sizePt: 10, bold: true, colorHex: '64748B' },
           { text: faceCountLabel, sizePt: 24, bold: true, colorHex: '0A0E27' },
           {
-            text: `${c.holds.heldCount + c.holds.confirmedCount}/${c.holds.totalLines} Held or Confirmed`,
+            text: isIndicativeDraft
+              ? 'Indicative · Holds not placed yet'
+              : `${c.holds.heldCount + c.holds.confirmedCount}/${c.holds.totalLines} Held or Confirmed`,
             sizePt: 11,
-            colorHex: '059669',
+            colorHex: isIndicativeDraft ? 'B45309' : '059669',
           },
         ],
       },
-      ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 1),
+      ...(resolvedStrategySummary
+        ? [
+            {
+              id: 10,
+              x: 500000,
+              y: 5340000,
+              w: 11100000,
+              h: 880000,
+              fillHex: 'F8FAFC',
+              borderHex: '0A0E27',
+              paragraphs: [
+                {
+                  text: 'BUYING INTENTION & OOH STRATEGY',
+                  sizePt: 9.5,
+                  bold: true,
+                  colorHex: 'E4002B',
+                },
+                {
+                  text: resolvedStrategySummary.slice(0, 320),
+                  sizePt: 11,
+                  colorHex: '1E293B',
+                },
+              ],
+            } as TextBoxSpec,
+          ]
+        : []),
+      ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 1, isIndicativeDraft),
     ]),
   );
 
@@ -641,7 +693,7 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
         : []),
     ],
   });
-  mapSlideBoxes.push(...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 2));
+  mapSlideBoxes.push(...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 2, isIndicativeDraft));
   slides.push(buildSlide('FFFFFF', mapSlideBoxes, mapPictures, mapRels));
 
   // --- SLIDE 3: INVESTMENT BUILD-UP & MARKET MIX ---
@@ -746,7 +798,7 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
           ...marketLines,
         ],
       },
-      ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 3),
+      ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 3, isIndicativeDraft),
     ]),
   );
 
@@ -1059,7 +1111,9 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
   }
   rationaleParagraphs.push(
     {
-      text: `This Proposal — Plan v${input.versionNumber} (${costReach.selectedPlan.faceCount} faces)`,
+      text: isIndicativeDraft
+        ? `This Proposal — Buying Intention (${costReach.selectedPlan.faceCount} faces)`
+        : `This Proposal — Plan v${input.versionNumber} (${costReach.selectedPlan.faceCount} faces)`,
       sizePt: 11,
       bold: true,
       colorHex: 'E4002B',
@@ -1088,7 +1142,7 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
       borderHex: 'CBD5E1',
       paragraphs: rationaleParagraphs,
     },
-    ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 4),
+    ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, 4, isIndicativeDraft),
   );
   slides.push(buildSlide('FFFFFF', chartSlideBoxes));
 
@@ -1111,7 +1165,13 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
             bold: true,
             colorHex: '0A0E27',
           },
-          { text: `${input.campaignName} · Plan v${input.versionNumber}`, sizePt: 11, colorHex: '64748B' },
+          {
+            text: isIndicativeDraft
+              ? `${input.campaignName} · Buying Intention (Indicative Draft)`
+              : `${input.campaignName} · Plan v${input.versionNumber}`,
+            sizePt: 11,
+            colorHex: '64748B',
+          },
         ],
       },
     ];
@@ -1243,7 +1303,7 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
       });
     });
 
-    boxes.push(...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, pageNum));
+    boxes.push(...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, pageNum, isIndicativeDraft));
     slides.push(buildSlide('FFFFFF', boxes, pics, rels));
   }
 
@@ -1305,7 +1365,7 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
           },
         ],
       },
-      ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, appendixPage),
+      ...footerBoxes(input.agencyName, input.campaignName, input.versionNumber, appendixPage, isIndicativeDraft),
     ]),
   );
 

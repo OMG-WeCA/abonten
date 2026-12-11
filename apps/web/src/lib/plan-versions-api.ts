@@ -215,3 +215,95 @@ export async function downloadPlanCostReachChartSvg(
   link.click();
   URL.revokeObjectURL(url);
 }
+
+export interface WorkingDraftExportPayload {
+  campaignName?: string | null;
+  clientName?: string | null;
+  clientOrgId?: string | null;
+  strategySummary?: string | null;
+  countryCode?: string | null;
+  currency?: string | null;
+  flightStart?: string | null;
+  flightEnd?: string | null;
+  budget?: number | null;
+  commercial?: PlanCommercialConfig | null;
+  audience?: PlanVersionAudienceSnapshot | null;
+  faces: Array<{
+    siteId: string;
+    faceId: string;
+    startDate?: string | null;
+    endDate?: string | null;
+    indicativeMediaCost?: number | null;
+  }>;
+}
+
+async function triggerPostBlobDownload(
+  path: string,
+  payload: WorkingDraftExportPayload,
+  fallbackFilename: string,
+  orgId?: string,
+): Promise<void> {
+  const res = await apiFetch(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(orgId ? { 'X-Org-Id': orgId } : {}),
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      errText
+        ? `Export failed (HTTP ${res.status}): ${errText.slice(0, 160)}`
+        : `Could not generate export (HTTP ${res.status}).`,
+    );
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') ?? '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match?.[1] ?? fallbackFilename;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export function downloadDraftScheduleXlsx(
+  payload: WorkingDraftExportPayload,
+  view: 'client' | 'agency',
+  orgId?: string,
+): Promise<void> {
+  return triggerPostBlobDownload(
+    `/api/planning/v1/plans/draft-export/schedule.xlsx?view=${view}`,
+    payload,
+    `buying-intention-${view}-schedule.xlsx`,
+    orgId,
+  );
+}
+
+export function downloadDraftPitchDeckPptx(
+  payload: WorkingDraftExportPayload,
+  orgId?: string,
+): Promise<void> {
+  return triggerPostBlobDownload(
+    '/api/planning/v1/plans/draft-export/pitch-deck.pptx',
+    payload,
+    'buying-intention-strategy-pack.pptx',
+    orgId,
+  );
+}
+
+export function downloadDraftCostReachChartSvg(
+  payload: WorkingDraftExportPayload,
+  orgId?: string,
+): Promise<void> {
+  return triggerPostBlobDownload(
+    '/api/planning/v1/plans/draft-export/cost-reach-chart.svg',
+    payload,
+    'buying-intention-cost-vs-reach.svg',
+    orgId,
+  );
+}

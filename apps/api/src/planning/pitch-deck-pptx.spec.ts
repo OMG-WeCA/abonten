@@ -352,4 +352,72 @@ describe('Step 5: Editable .pptx Client Pitch Pack & Cost-vs-Reach Chart (#1077-
     assert.equal(slide5.includes('<a:srcRect l="0" t="12963" r="0" b="12963"/>'), true);
     assert.equal(slide5.includes('cx="1687500" cy="2250000"'), true);
   });
+
+  it('builds an Indicative Buying Intention & Strategy Pack directly from a working draft without holds or margin leakage', () => {
+    const agencyCommercial = computePlanCommercialSummary({
+      currency: 'NGN',
+      countryCode: 'NG',
+      budgetAmount: 20_000_000,
+      budgetBasis: 'media_and_production',
+      commercialModel: 'principal_margin',
+      agencyFeePct: 0,
+      vatPct: 7.5,
+      arconVettingFee: 300_000,
+      fxRef: 'NGN native',
+      lines: [
+        {
+          siteId: 's-vi-1',
+          faceId: 'f-vi-1',
+          siteName: 'Ozumba Mbadiwe Avenue Digital LED',
+          faceName: 'Face A',
+          vendorName: 'Accra Outdoor Media',
+          market: 'Lagos',
+          format: 'digital_led',
+          flightDays: 28,
+          billingUnit: 'week',
+          billingQuantity: 4,
+          rateCardTotal: 8_000_000,
+          agencyBuyTotal: 6_111_111,
+          clientMediaTotal: 7_800_000,
+          productionCost: 0,
+          permitMode: 'included',
+          startDate: '2026-12-11',
+          endDate: '2027-01-08',
+          holdStatus: 'not_held',
+          holdExpiresAt: null,
+          internalNote: 'SECRET_BUY_NOTE_NEVER_EXPORT',
+        },
+      ],
+    });
+
+    const buf = buildPitchDeckPptx({
+      versionNumber: 0,
+      versionStatus: 'indicative_draft',
+      isIndicativeDraft: true,
+      lockedAtIso: '2026-12-10T23:55:00Z',
+      campaignName: 'Victoria Island Beer Launch',
+      agencyName: 'mediaReach OMD Lagos',
+      clientName: 'Incoming Beer Brand',
+      strategySummary:
+        'Concentrate 18+ adult evening reach along Victoria Island and Lekki-Epe commuter corridors.',
+      flightStart: '2026-12-11',
+      flightEnd: '2027-01-08',
+      earliestHoldExpiresAt: null,
+      agencyCommercial,
+      audience: null,
+    });
+
+    const entries = readZipEntries(buf);
+    const allXml = Object.entries(entries)
+      .filter(([k]) => k.startsWith('ppt/slides/slide') && k.endsWith('.xml'))
+      .map(([, v]) => v)
+      .join('\n');
+
+    assert.equal(allXml.includes('BUYING INTENTION'), true);
+    assert.equal(allXml.includes('INDICATIVE BUYING INTENTION'), true);
+    assert.equal(allXml.includes('Concentrate 18+ adult evening reach'), true);
+    assert.equal(allXml.includes('Plan v0'), false);
+    assert.equal(allXml.includes('6,111,111'), false);
+    assert.equal(allXml.includes('SECRET_BUY_NOTE_NEVER_EXPORT'), false);
+  });
 });

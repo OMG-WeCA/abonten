@@ -572,11 +572,21 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
     type: 'function',
     name: 'export_media_schedule',
     description:
-      'Navigate the planner straight to Stage 3 (Hold & Send) deliverables to download the Client Schedule (.xlsx), Agency Internal Schedule (.xlsx), or editable Client Pitch Pack (.pptx) for a locked plan version.',
+      'Immediately download a client-shareable Buying Intention & Strategy Pack (.pptx), Client Media Schedule (.xlsx), Agency Internal Schedule (.xlsx), or Cost-vs-Reach Chart (.svg) — works directly from the current working draft (even before partner holds or version lock) as well as for locked plan versions. Pass strategySummary to include the buying intention and strategy rationale on Slide 1 and the schedule header.',
     parameters: {
       type: 'object',
       properties: {
-        format: { type: 'string', enum: ['xlsx_client', 'xlsx_agency', 'pptx_pitch'] },
+        format: {
+          type: 'string',
+          enum: ['pptx_pitch', 'xlsx_client', 'xlsx_agency', 'svg_chart'],
+          description:
+            'Use pptx_pitch for a visual Buying Intention & Strategy Pack deck to share with a client, xlsx_client for the client Excel media schedule, xlsx_agency for the agency-internal Excel, or svg_chart for the Cost-vs-Reach curve.',
+        },
+        strategySummary: {
+          type: 'string',
+          description:
+            'Concise 1-3 sentence buying intention and OOH strategy rationale summarizing why these corridors, formats, and faces were chosen for the client.',
+        },
       },
     },
   },
@@ -1622,12 +1632,14 @@ export class PlanningRealtimeService {
         }
 
         case 'find_listed_faces': {
+          const searchText = asString(args.search, 120);
+          const formatFilter = asString(args.format, 40);
           const searchResult = await this.marketplace.search(
             {
               country: asString(args.country, 80) ?? plan.country,
               city: asString(args.city, 80) ?? plan.city,
-              search: asString(args.search, 120),
-              format: asString(args.format, 40),
+              search: searchText,
+              format: formatFilter,
               catalog: 'partner',
               startDate: plan.startDate ?? defaults.startDate,
               endDate: plan.endDate ?? defaults.endDate,
@@ -1637,7 +1649,7 @@ export class PlanningRealtimeService {
             undefined,
             actor.orgId,
           );
-          const sites = (searchResult.items as Record<string, unknown>[])
+          let sites = (searchResult.items as Record<string, unknown>[])
             .filter((item) => !item.isDemo && !item.isResearchReference)
             .map((item) => ({
               id: item.id,
@@ -1648,14 +1660,90 @@ export class PlanningRealtimeService {
               format: item.format,
               faceCount: Array.isArray(item.faces) ? item.faces.length : undefined,
             }));
+          let total = searchResult.total;
+          let matchedByProximity: string | null = null;
+
+          // Spatial neighborhood fallback: many Lagos/Accra boards are named by road (e.g. Ozumba Mbadiwe,
+          // Ahmadu Bello) rather than neighborhood ("Victoria Island", "Ikoyi"). When text search finds 0,
+          // resolve known corridors spatially within 5 km so the planner gets real nearby boards immediately.
+          if (sites.length === 0 && searchText && this.db) {
+            const qLower = searchText.toLowerCase().trim();
+            const corridorEntry = Object.entries(KNOWN_CORRIDORS)
+              .sort((a, b) => b[0].length - a[0].length)
+              .find(([k]) => qLower === k || qLower.includes(k) || k.includes(qLower));
+            if (corridorEntry) {
+              const [, preset] = corridorEntry;
+              const spatialRows: Array<{
+                id: string;
+                code: string | null;
+                name: string;
+                city: string | null;
+                country: string;
+                format: string;
+                face_count: number;
+                distance_m: number;
+              }> = await this.db.transaction((manager) =>
+                manager.query(
+                  `SELECT
+                      s.id::text AS id,
+                      s.code AS code,
+                      s.name AS name,
+                      s.city AS city,
+                      s.country AS country,
+                      s.format AS format,
+                      COUNT(f.id)::int AS face_count,
+                      ROUND(ST_Distance(
+                        ST_SetSRID(ST_MakePoint(s.longitude, s.latitude), 4326)::geography,
+                        ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
+                      ))::int AS distance_m
+                     FROM billboard_sites s
+                     JOIN site_faces f ON f.site_id::text = s.id::text AND f.bookable = true
+                    WHERE s.status = 'listed'
+                      AND s.demo_agency_id IS NULL
+                      AND s.research_agency_id IS NULL
+                      AND ($3::text IS NULL OR lower(s.format) = lower($3::text))
+                      AND ST_DWithin(
+                        ST_SetSRID(ST_MakePoint(s.longitude, s.latitude), 4326)::geography,
+                        ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
+                        5000
+                      )
+                    GROUP BY s.id
+                    ORDER BY distance_m ASC
+                    LIMIT 8`,
+                  [preset.longitude, preset.latitude, formatFilter ?? null],
+                ),
+              );
+              if (spatialRows.length > 0) {
+                matchedByProximity = preset.label;
+                total = spatialRows.length;
+                sites = spatialRows.map((row) => ({
+                  id: row.id,
+                  code: row.code,
+                  name: row.name,
+                  city: row.city,
+                  country: row.country,
+                  format: row.format,
+                  faceCount: row.face_count,
+                  distanceMeters: row.distance_m,
+                }));
+              }
+            }
+          }
+
           response = {
             sessionId,
             callId,
             contextKey,
             toolName,
             status: 'succeeded',
-            label: `Found ${sites.length} commercial listed sites`,
-            output: { total: searchResult.total, sites },
+            label: matchedByProximity
+              ? `Found ${sites.length} listed sites near ${matchedByProximity}`
+              : `Found ${sites.length} commercial listed sites`,
+            output: {
+              total,
+              ...(matchedByProximity ? { matchedByProximity } : {}),
+              sites,
+            },
             uiActions: [],
           };
           break;
@@ -1804,12 +1892,13 @@ export class PlanningRealtimeService {
               ? plan.candidates.slice(0, 100)
               : [];
 
-          // If switching to a new corridor or browser had no local candidates yet, discover real listed partner faces near the study center
+          // Restrict ACS candidate boards strictly to the local corridor radiusKm (matching the UI
+          // in PlanningJourney.tsx) so ADTM pulls commuters from the wider feeder ring without
+          // letting ACS bleed picks across the city (e.g. Apapa/Yaba on a 6 km VI/Lekki brief).
           if (candidateFaces.length === 0 && this.db) {
-            const outerKm = radiusKm < 2 ? (radiusKm * 5) / 3 : Math.min(18, radiusKm * 2.5);
-            const rows: Array<{ site_id: string; face_id: string }> = await this.db.transaction(
-              (manager) =>
-                manager.query(
+            const queryWithinMeters = async (meters: number) =>
+              this.db!.transaction((manager) =>
+                manager.query<Array<{ site_id: string; face_id: string }>>(
                   `SELECT s.id::text AS site_id, f.id::text AS face_id
                      FROM site_faces f
                      JOIN billboard_sites s ON s.id::text = f.site_id::text
@@ -1828,9 +1917,14 @@ export class PlanningRealtimeService {
                       ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography
                     ) ASC
                     LIMIT 80`,
-                  [market.labels.en, center.longitude, center.latitude, Math.round(outerKm * 1000)],
+                  [market.labels.en, center.longitude, center.latitude, Math.round(meters)],
                 ),
-            );
+              );
+
+            let rows = await queryWithinMeters(radiusKm * 1000);
+            if (rows.length < 3) {
+              rows = await queryWithinMeters(Math.min(12, radiusKm * 1.5) * 1000);
+            }
             candidateFaces = rows.map((r) => ({ siteId: r.site_id, faceId: r.face_id }));
           }
           if (candidateFaces.length === 0 && Array.isArray(plan.candidates) && plan.candidates.length > 0) {
@@ -2337,20 +2431,56 @@ export class PlanningRealtimeService {
         }
 
         case 'export_media_schedule': {
-          const fmt = asString(args.format, 24) || 'xlsx_client';
+          const rawFmt = asString(args.format, 24) || 'pptx_pitch';
+          const fmt: 'xlsx_client' | 'xlsx_agency' | 'pptx_pitch' | 'svg_chart' =
+            rawFmt === 'xlsx_client' ||
+            rawFmt === 'xlsx_agency' ||
+            rawFmt === 'pptx_pitch' ||
+            rawFmt === 'svg_chart'
+              ? rawFmt
+              : 'pptx_pitch';
+          const strategySummary = asString(args.strategySummary, 400);
+          const formatLabel =
+            fmt === 'pptx_pitch'
+              ? 'Buying Intention & Strategy Pack (.pptx)'
+              : fmt === 'xlsx_agency'
+                ? 'Agency Internal Schedule (.xlsx)'
+                : fmt === 'svg_chart'
+                  ? 'Cost-vs-Reach Chart (.svg)'
+                  : 'Client Media Schedule (.xlsx)';
+          const faceCount = Array.isArray(plan.selectedFaceIds) ? plan.selectedFaceIds.length : 0;
           response = {
             sessionId,
             callId,
             contextKey,
             toolName,
             status: 'succeeded',
-            label: `Opened Hold & Send deliverables (${fmt})`,
+            label:
+              faceCount > 0
+                ? `Downloading ${formatLabel}`
+                : `Opened Hold & Send deliverables (${fmt})`,
             output: {
               format: fmt,
+              triggeredDownload: faceCount > 0,
+              selectedFaceCount: faceCount,
+              ...(strategySummary ? { strategySummary } : {}),
               guidance:
-                'Opened Stage 3 (Hold & Send). Lock a version snapshot (vN) after placing partner holds to download Client Schedule (.xlsx), Agency Internal (.xlsx), or Client Pitch Pack (.pptx).',
+                faceCount > 0
+                  ? `Started downloading your ${formatLabel} directly from the current ${faceCount}-face plan (marked Indicative Buying Intention if partner holds are not placed yet). Also opened Stage 3 (Hold & Send) so you can re-download any format or place partner holds next.`
+                  : 'Opened Stage 3 (Hold & Send). Add at least one billboard face to your plan first, then download the Strategy Pack (.pptx) or Media Schedule (.xlsx) right away.',
             },
-            uiActions: [{ type: 'open_tab', tab: 'plan', stage: 'hold_send' }],
+            uiActions: [
+              { type: 'open_tab', tab: 'plan', stage: 'hold_send' },
+              ...(faceCount > 0
+                ? [
+                    {
+                      type: 'download_plan_export' as const,
+                      format: fmt,
+                      ...(strategySummary ? { strategySummary } : {}),
+                    },
+                  ]
+                : []),
+            ],
           };
           break;
         }

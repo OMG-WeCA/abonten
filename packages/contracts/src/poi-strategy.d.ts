@@ -353,6 +353,11 @@ export type RealtimeUiAction =
       type: 'set_map_layers';
       layers: Partial<MapLayerVisibility>;
       focusSiteIds?: string[] | null;
+    }
+  | {
+      type: 'download_plan_export';
+      format: 'xlsx_client' | 'xlsx_agency' | 'pptx_pitch' | 'svg_chart';
+      strategySummary?: string;
     };
 
 export interface RealtimeToolCallRequest {

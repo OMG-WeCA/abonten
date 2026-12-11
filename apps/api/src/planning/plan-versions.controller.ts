@@ -30,6 +30,7 @@ import {
   PlanVersionsService,
   type LockPlanVersionInput,
   type PlanVersionActor,
+  type WorkingDraftExportInput,
 } from './plan-versions.service';
 
 @ApiTags('planning-versions')
@@ -306,6 +307,158 @@ export class PlanVersionsController {
         .replace(/^-+|-+$/g, '')
         .slice(0, 48) || 'cost-vs-reach';
     const filename = `${slug}-v${entity.versionNumber}-cost-vs-reach.svg`;
+
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(svg);
+  }
+
+  @Post('plans/draft-export/schedule.xlsx')
+  @RequireCapabilities(Capability.CAMPAIGN_CREATE)
+  @ApiOperation({
+    summary:
+      'Export an indicative Buying Intention & Media Schedule (.xlsx) directly from a working draft before holds/version lock',
+  })
+  async downloadWorkingDraftScheduleXlsx(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Res() res: Response,
+    @Body() body: WorkingDraftExportInput,
+    @Query('view') viewRaw?: string,
+  ) {
+    const view: 'client' | 'agency' = viewRaw === 'agency' ? 'agency' : 'client';
+    const snap = await this.service.buildWorkingDraftExportSnapshot(
+      this.actor(req),
+      body,
+      view === 'agency' ? 'xlsx_agency' : 'xlsx_client',
+    );
+
+    const buffer = buildMediaScheduleXlsx({
+      view,
+      versionNumber: 0,
+      versionStatus: 'indicative_draft',
+      isIndicativeDraft: true,
+      lockedAtIso: snap.generatedAtIso,
+      approvedAtIso: null,
+      campaignName: snap.campaignName,
+      agencyName: snap.agencyName,
+      clientName: snap.clientName,
+      strategySummary: snap.strategySummary,
+      flightStart: snap.flightStart,
+      flightEnd: snap.flightEnd,
+      earliestHoldExpiresAt: null,
+      agencyCommercial: snap.agencyCommercial,
+      audience: snap.audience,
+    });
+
+    const slug =
+      snap.campaignName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'buying-intention';
+    const filename = `${slug}-indicative-${view}-schedule.xlsx`;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  }
+
+  @Post('plans/draft-export/pitch-deck.pptx')
+  @RequireCapabilities(Capability.CAMPAIGN_CREATE)
+  @ApiOperation({
+    summary:
+      'Export an editable Client Buying Intention & Strategy Pack (.pptx) directly from a working draft before holds/version lock',
+  })
+  async downloadWorkingDraftPitchDeckPptx(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Res() res: Response,
+    @Body() body: WorkingDraftExportInput,
+  ) {
+    const snap = await this.service.buildWorkingDraftExportSnapshot(
+      this.actor(req),
+      body,
+      'pptx_client',
+    );
+
+    const mapImage = await this.fetchCorridorMapImage(snap.agencyCommercial.lines);
+    const facePhotos = await this.loadFacePhotos(snap.agencyCommercial.lines);
+
+    const buffer = buildPitchDeckPptx({
+      versionNumber: 0,
+      versionStatus: 'indicative_draft',
+      isIndicativeDraft: true,
+      lockedAtIso: snap.generatedAtIso,
+      approvedAtIso: null,
+      campaignName: snap.campaignName,
+      agencyName: snap.agencyName,
+      clientName: snap.clientName,
+      strategySummary: snap.strategySummary,
+      flightStart: snap.flightStart,
+      flightEnd: snap.flightEnd,
+      earliestHoldExpiresAt: null,
+      agencyCommercial: snap.agencyCommercial,
+      audience: snap.audience,
+      mapImage,
+      facePhotos,
+    });
+
+    const slug =
+      snap.campaignName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'buying-intention';
+    const filename = `${slug}-buying-intention-strategy-pack.pptx`;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  }
+
+  @Post('plans/draft-export/cost-reach-chart.svg')
+  @RequireCapabilities(Capability.CAMPAIGN_CREATE)
+  @ApiOperation({
+    summary:
+      'Export standalone client-safe Cost-vs-Reach vector chart (.svg) directly from a working draft',
+  })
+  async downloadWorkingDraftCostReachChartSvg(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Res() res: Response,
+    @Body() body: WorkingDraftExportInput,
+  ) {
+    const snap = await this.service.buildWorkingDraftExportSnapshot(
+      this.actor(req),
+      body,
+      'svg_chart',
+    );
+
+    const svg = buildCostReachChartSvg({
+      versionNumber: 0,
+      versionStatus: 'indicative_draft',
+      campaignName: snap.campaignName,
+      agencyName: snap.agencyName,
+      clientName: snap.clientName,
+      earliestHoldExpiresAt: null,
+      agencyCommercial: snap.agencyCommercial,
+      audience: snap.audience,
+    });
+
+    const slug =
+      snap.campaignName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'buying-intention';
+    const filename = `${slug}-indicative-cost-vs-reach.svg`;
 
     res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);

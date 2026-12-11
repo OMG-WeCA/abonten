@@ -24,6 +24,8 @@ export interface MediaScheduleXlsxInput {
   earliestHoldExpiresAt: string | null;
   agencyCommercial: PlanCommercialSummary;
   audience: PlanVersionAudienceSnapshot | null;
+  strategySummary?: string | null;
+  isIndicativeDraft?: boolean;
 }
 
 type CellSpec =
@@ -305,9 +307,11 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   const formattedDeadline = formatMarketTimestamp(deadlineIso, summary.countryCode);
 
   const statusLower = input.versionStatus.toLowerCase();
+  const isIndicativeDraft = Boolean(input.isIndicativeDraft || statusLower === 'indicative_draft');
   const isApprovedOrConfirmed = statusLower === 'approved' || statusLower === 'confirmed';
-  const deadlineCopy =
-    statusLower === 'confirmed'
+  const deadlineCopy = isIndicativeDraft
+    ? 'INDICATIVE BUYING INTENTION · DRAFT STRATEGY — Partner holds have not been placed yet; availability and rates remain subject to partner confirmation.'
+    : statusLower === 'confirmed'
       ? `Bookings confirmed for Plan v${input.versionNumber} · Inventory locked`
       : statusLower === 'approved'
         ? `Approved${input.approvedAtIso ? ` on ${formatMarketTimestamp(input.approvedAtIso, summary.countryCode)}` : ''} · Confirm exact v${input.versionNumber} bookings by ${formattedDeadline} or partner holds lapse`
@@ -334,7 +338,9 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     renderRowXml(
       r++,
       paddedBannerRow(
-        `ABONTEN OOH MEDIA SCHEDULE — ${input.campaignName} (v${input.versionNumber}${isAgency ? ' · AGENCY INTERNAL' : ' · CLIENT COPY'})`,
+        isIndicativeDraft
+          ? `ABONTEN BUYING INTENTION & MEDIA SCHEDULE — ${input.campaignName} (INDICATIVE DRAFT${isAgency ? ' · AGENCY INTERNAL' : ' · CLIENT COPY'})`
+          : `ABONTEN OOH MEDIA SCHEDULE — ${input.campaignName} (v${input.versionNumber}${isAgency ? ' · AGENCY INTERNAL' : ' · CLIENT COPY'})`,
         S_BANNER,
       ),
       26,
@@ -344,7 +350,9 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     renderRowXml(
       r++,
       paddedBannerRow(
-        `Client: ${input.clientName} | Agency: ${input.agencyName} | Status: ${input.versionStatus.toUpperCase()} | Locked: ${formatMarketTimestamp(input.lockedAtIso, summary.countryCode)}`,
+        isIndicativeDraft
+          ? `Client: ${input.clientName} | Agency: ${input.agencyName} | Status: INDICATIVE DRAFT (NO HOLDS) | Generated: ${formatMarketTimestamp(input.lockedAtIso, summary.countryCode)}${input.strategySummary ? ` | Strategy: ${input.strategySummary.slice(0, 140)}` : ''}`
+          : `Client: ${input.clientName} | Agency: ${input.agencyName} | Status: ${input.versionStatus.toUpperCase()} | Locked: ${formatMarketTimestamp(input.lockedAtIso, summary.countryCode)}`,
         S_SUBBANNER,
       ),
       20,

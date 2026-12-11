@@ -35,12 +35,16 @@ import { planningDays, planningLastDay } from '../../lib/agency-planning';
 import { createCampaignFromPlan, listBrandClients } from '../../lib/booking-api';
 import {
   confirmApprovedPlanVersion,
+  downloadDraftCostReachChartSvg,
+  downloadDraftPitchDeckPptx,
+  downloadDraftScheduleXlsx,
   downloadPlanCostReachChartSvg,
   downloadPlanPitchDeckPptx,
   downloadPlanScheduleXlsx,
   extendCampaignHolds,
   lockPlanVersion,
   sendPlanVersionToClient,
+  type WorkingDraftExportPayload,
 } from '../../lib/plan-versions-api';
 import { displayNumber } from '../../lib/locale-format';
 import { formatMoney, parseAmount } from '../../lib/number-format';
@@ -133,6 +137,19 @@ export function PlanCart({
   const [versionBusy, setVersionBusy] = useState<string | null>(null);
   const [versionError, setVersionError] = useState<string | null>(null);
   const [versionNotice, setVersionNotice] = useState<string | null>(null);
+  const [draftExportBusy, setDraftExportBusy] = useState<string | null>(null);
+  const [draftExportError, setDraftExportError] = useState<string | null>(null);
+  const [draftExportNotice, setDraftExportNotice] = useState<string | null>(null);
+  const [strategyNote, setStrategyNote] = useState<string>(
+    draft.planning?.strategy?.summary || draft.planning?.brief?.summary || '',
+  );
+
+  useEffect(() => {
+    const briefCtx = draft.planning?.strategy?.summary || draft.planning?.brief?.summary || '';
+    if (briefCtx && !strategyNote) {
+      setStrategyNote(briefCtx);
+    }
+  }, [draft.planning?.strategy?.summary, draft.planning?.brief?.summary, strategyNote]);
 
   useEffect(() => {
     if (commercial.holdWindowHours) {
@@ -781,6 +798,231 @@ export function PlanCart({
               </div>
             </div>
           )}
+        </section>
+      )}
+
+      {shortlist.length > 0 && (
+        <section
+          className="rounded-xl border border-primary/35 bg-surface-2 p-3 space-y-2.5"
+          aria-label={t('Shareable Buying Intention & Strategy Pack', 'Dossier de stratégie et d’intention d’achat')}
+          data-testid="stage3-draft-strategy-pack"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              {t('Shareable Strategy & Buying Intention Pack', 'Dossier stratégie & intention d’achat')}
+            </span>
+            <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] font-semibold text-warning">
+              {t('Indicative · Ready now', 'Indicatif · Prêt')}
+            </span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-muted">
+            {t(
+              'Extract a client-ready deck or schedule right now to share your buying intention, corridors, audience KPIs, and commercial build-up — even before partner holds are placed.',
+              'Exportez immédiatement une présentation ou un plan client montrant votre intention d’achat, corridors, KPI d’audience et budget — même avant les options partenaires.',
+            )}
+          </p>
+          <label className="block space-y-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+              {t('Buying intention & strategy rationale (included on Slide 1)', 'Intention d’achat & stratégie (inclus en Slide 1)')}
+            </span>
+            <textarea
+              rows={2}
+              value={strategyNote}
+              onChange={(e) => setStrategyNote(e.target.value)}
+              placeholder={t(
+                'e.g. High-impact Victoria Island & Lekki commuter burst targeting 18+ urban adults with 4+ weekly frequency.',
+                'ex. Dispositif Victoria Island & Lekki ciblant les adultes 18+ avec répétition 4+.',
+              )}
+              data-testid="draft-strategy-rationale-input"
+              className="w-full rounded-md border border-border bg-surface px-2.5 py-1.5 text-[11px] text-foreground placeholder:text-muted focus:border-primary focus:outline-none"
+            />
+          </label>
+          {draftExportError && (
+            <div role="alert" className="rounded-md border border-error/40 bg-error/10 px-2.5 py-1.5 text-[11px] text-error">
+              {draftExportError}
+            </div>
+          )}
+          {draftExportNotice && (
+            <div role="status" className="rounded-md border border-success/40 bg-success/10 px-2.5 py-1.5 text-[11px] text-success">
+              {draftExportNotice}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-1.5">
+            {(() => {
+              const buildPayload = (): WorkingDraftExportPayload => {
+                const selectedClient = clients.find((c) => c.id === (commercial.clientOrgId || clientOrgId));
+                const audiencePayload: PlanVersionAudienceSnapshot | null = baseAudience
+                  ? {
+                      targetDescription: draft.audiencePlan?.targetAudience || 'Target audience',
+                      modeledOts: baseAudience.modeledOtsImpressions,
+                      reach1Plus: baseAudience.reach1Plus,
+                      reachNPlus: baseAudience.reachNPlus,
+                      targetThreshold: Number(threshold) || 4,
+                      avgFrequency: baseAudience.averageOtsFrequency,
+                      localCoverage1PlusPct: studyResult?.composite.localCoverage1PlusPct ?? null,
+                      localCoverageNPlusPct: studyResult?.composite.localCoverageNPlusPct ?? null,
+                      feederReach1Plus: studyResult?.composite.feederReach1Plus ?? null,
+                      corridorCeiling1PlusPct:
+                        studyResult?.composite.corridorCeiling?.localReach1PlusPct ?? null,
+                      distribution: baseAudience.distribution,
+                      mixComparison: studyResult?.composite
+                        ? {
+                            frontier: (studyResult.composite.frontier ?? []).map((pt) => ({
+                              cost: pt.cost,
+                              faceCount: pt.faceIds.length,
+                              reach1Plus: pt.reach1Plus,
+                              reachNPlus: pt.reachNPlus ?? null,
+                            })),
+                            efficientMix: studyResult.composite.frontierKnee
+                              ? {
+                                  cost: studyResult.composite.frontierKnee.cost,
+                                  faceCount: studyResult.composite.frontierKnee.faceCount,
+                                  reach1Plus: studyResult.composite.frontierKnee.reach1Plus,
+                                  reachNPlus: studyResult.composite.frontierKnee.reachNPlus ?? null,
+                                  spendSavedPct: studyResult.composite.frontierKnee.spendSavedPct,
+                                  reachCapturePct: studyResult.composite.frontierKnee.objectiveCapturePct,
+                                }
+                              : null,
+                            maxReachMix:
+                              studyResult.composite.totalCost > 0 &&
+                              (studyResult.composite.totalReach1Plus ?? 0) > 0
+                                ? {
+                                    cost: studyResult.composite.totalCost,
+                                    faceCount: studyResult.composite.selectedFaceIds.length,
+                                    reach1Plus: studyResult.composite.totalReach1Plus ?? 0,
+                                    reachNPlus: studyResult.composite.totalReachNPlus ?? null,
+                                  }
+                                : null,
+                          }
+                        : null,
+                    }
+                  : null;
+                return {
+                  campaignName:
+                    commercial.campaignName?.trim() ||
+                    campaignName.trim() ||
+                    `${selectedClient?.name ?? 'Client'} OOH Buying Intention`,
+                  clientName: selectedClient?.name ?? null,
+                  clientOrgId: commercial.clientOrgId || clientOrgId || null,
+                  strategySummary:
+                    strategyNote.trim() ||
+                    draft.planning?.strategy?.summary ||
+                    draft.planning?.brief?.summary ||
+                    null,
+                  countryCode: draft.country || 'NG',
+                  currency: draft.currency || 'NGN',
+                  flightStart: draft.window.startDate || null,
+                  flightEnd: draft.window.endDate || null,
+                  budget: parseAmount(draft.budget),
+                  commercial,
+                  audience: audiencePayload,
+                  faces: shortlist.map((item) => ({
+                    siteId: item.ref.siteId,
+                    faceId: item.ref.faceId,
+                    startDate: draft.window.startDate || null,
+                    endDate: draft.window.endDate || null,
+                    indicativeMediaCost:
+                      item.estimate?.status === 'ready' ? item.estimate.amount : null,
+                  })),
+                };
+              };
+
+              const runExport = async (
+                key: 'pptx' | 'xlsx_client' | 'xlsx_agency' | 'svg',
+                label: string,
+                fn: (payload: WorkingDraftExportPayload) => Promise<void>,
+              ) => {
+                setDraftExportBusy(key);
+                setDraftExportError(null);
+                setDraftExportNotice(null);
+                try {
+                  await fn(buildPayload());
+                  setDraftExportNotice(t(`Downloaded ${label}.`, `${label} téléchargé.`));
+                } catch (err) {
+                  setDraftExportError(
+                    err instanceof Error ? err.message : t('Export failed.', 'Échec export.'),
+                  );
+                } finally {
+                  setDraftExportBusy(null);
+                }
+              };
+
+              return (
+                <>
+                  <button
+                    type="button"
+                    disabled={draftExportBusy !== null}
+                    data-testid="export-draft-pptx-btn"
+                    onClick={() =>
+                      void runExport(
+                        'pptx',
+                        'Buying Intention & Strategy Pack (.pptx)',
+                        (p) => downloadDraftPitchDeckPptx(p, orgId),
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                  >
+                    <Download size={11} aria-hidden="true" />
+                    {draftExportBusy === 'pptx'
+                      ? t('Building deck…', 'Génération…')
+                      : t('Strategy Deck (.pptx)', 'Présentation Stratégie (.pptx)')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={draftExportBusy !== null}
+                    data-testid="export-draft-xlsx-client-btn"
+                    onClick={() =>
+                      void runExport(
+                        'xlsx_client',
+                        'Client Media Schedule (.xlsx)',
+                        (p) => downloadDraftScheduleXlsx(p, 'client', orgId),
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-foreground hover:border-primary disabled:opacity-50"
+                  >
+                    <Download size={11} aria-hidden="true" />
+                    {draftExportBusy === 'xlsx_client'
+                      ? t('Building…', 'Génération…')
+                      : t('Client Schedule (.xlsx)', 'Plan Client (.xlsx)')}
+                  </button>
+                  {studyResult?.composite && (
+                    <button
+                      type="button"
+                      disabled={draftExportBusy !== null}
+                      data-testid="export-draft-svg-btn"
+                      onClick={() =>
+                        void runExport(
+                          'svg',
+                          'Cost vs. Reach Chart (.svg)',
+                          (p) => downloadDraftCostReachChartSvg(p, orgId),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-foreground hover:border-primary disabled:opacity-50"
+                    >
+                      <Download size={11} aria-hidden="true" />
+                      {t('Cost vs. Reach (.svg)', 'Coût / Couverture (.svg)')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={draftExportBusy !== null}
+                    data-testid="export-draft-xlsx-agency-btn"
+                    onClick={() =>
+                      void runExport(
+                        'xlsx_agency',
+                        'Agency Internal Schedule (.xlsx)',
+                        (p) => downloadDraftScheduleXlsx(p, 'agency', orgId),
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[10px] font-semibold text-warning hover:border-warning disabled:opacity-50"
+                  >
+                    <Lock size={10} aria-hidden="true" />
+                    {t('Agency Internal (.xlsx)', 'Interne Agence (.xlsx)')}
+                  </button>
+                </>
+              );
+            })()}
+          </div>
         </section>
       )}
 

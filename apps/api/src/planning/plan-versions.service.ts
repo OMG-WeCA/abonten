@@ -60,6 +60,30 @@ export interface LockPlanVersionInput {
   fxRef?: string | null;
 }
 
+export interface WorkingDraftExportFaceInput {
+  siteId: string;
+  faceId: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  /** Optional fallback media rate only used if site has no active rate card in currency (flagged clearly). */
+  indicativeMediaCost?: number | null;
+}
+
+export interface WorkingDraftExportInput {
+  campaignName?: string | null;
+  clientName?: string | null;
+  clientOrgId?: string | null;
+  strategySummary?: string | null;
+  countryCode?: string | null;
+  currency?: string | null;
+  flightStart?: string | null;
+  flightEnd?: string | null;
+  budget?: number | null;
+  commercial?: PlanCommercialConfig | null;
+  audience?: PlanVersionAudienceSnapshot | null;
+  faces: WorkingDraftExportFaceInput[];
+}
+
 interface StoredPlanSnapshot {
   agencyCommercial: PlanCommercialSummary;
   commercialConfig?: PlanCommercialConfig | null;
@@ -1570,5 +1594,393 @@ export class PlanVersionsService {
         snapshot: version.snapshotJson as unknown as StoredPlanSnapshot,
       };
     });
+  }
+
+  /**
+   * Build a server-verified Buying Intention & Strategy snapshot directly from an agency's
+   * working planning draft — BEFORE partner holds or formal campaign booking exist.
+   *
+   * - Reads authoritative billboard specs, partner names, GPS coordinates, per-face reference
+   *   photos, and active partner/negotiated rate cards from Postgres.
+   * - Explicitly marks every line `holdStatus: 'not_requested'` and status `indicative_draft`
+   *   so indicative strategy packs are never mistaken for reserved inventory.
+   * - Writes an append-only audit log entry (`planning.draft_export.downloaded`).
+   */
+  async buildWorkingDraftExportSnapshot(
+    actor: PlanVersionActor,
+    input: WorkingDraftExportInput,
+    format: 'xlsx_client' | 'xlsx_agency' | 'pptx_client' | 'svg_chart',
+  ): Promise<{
+    campaignName: string;
+    agencyName: string;
+    clientName: string;
+    strategySummary: string | null;
+    flightStart: string | null;
+    flightEnd: string | null;
+    generatedAtIso: string;
+    agencyCommercial: PlanCommercialSummary;
+    audience: PlanVersionAudienceSnapshot | null;
+  }> {
+    const rawFaces = Array.isArray(input?.faces) ? input.faces : [];
+    const dedupedFaces: WorkingDraftExportFaceInput[] = [];
+    const seenFaceIds = new Set<string>();
+    for (const f of rawFaces) {
+      const faceId = typeof f?.faceId === 'string' ? f.faceId.trim() : '';
+      const siteId = typeof f?.siteId === 'string' ? f.siteId.trim() : '';
+      if (!faceId || !siteId || seenFaceIds.has(faceId)) continue;
+      seenFaceIds.add(faceId);
+      dedupedFaces.push({
+        siteId,
+        faceId,
+        startDate: typeof f.startDate === 'string' ? f.startDate : null,
+        endDate: typeof f.endDate === 'string' ? f.endDate : null,
+        indicativeMediaCost:
+          typeof f.indicativeMediaCost === 'number' && Number.isFinite(f.indicativeMediaCost)
+            ? f.indicativeMediaCost
+            : null,
+      });
+      if (dedupedFaces.length >= 60) break;
+    }
+
+    if (dedupedFaces.length === 0) {
+      throw new BadRequestException(
+        'Select at least one billboard face before exporting a Buying Intention & Strategy Pack.',
+      );
+    }
+
+    const countryCode = (input.countryCode ?? 'NG').trim().toUpperCase().slice(0, 4) || 'NG';
+    const defaults = marketCommercialDefaults(countryCode);
+    const currency =
+      (input.currency ?? '').trim().toUpperCase().slice(0, 3) ||
+      (countryCode === 'GH'
+        ? 'GHS'
+        : countryCode === 'CM'
+          ? 'XAF'
+          : countryCode === 'BJ' || countryCode === 'CI'
+            ? 'XOF'
+            : 'NGN');
+
+    const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+    const flightStart =
+      input.flightStart && isoDateRe.test(input.flightStart) ? input.flightStart : null;
+    const flightEnd = input.flightEnd && isoDateRe.test(input.flightEnd) ? input.flightEnd : null;
+    const flightDays = (() => {
+      if (!flightStart || !flightEnd) return 28;
+      const ms = Date.parse(`${flightEnd}T00:00:00Z`) - Date.parse(`${flightStart}T00:00:00Z`);
+      return Number.isFinite(ms) && ms > 0 ? Math.max(1, Math.round(ms / 86_400_000)) : 28;
+    })();
+
+    const commercialConfig = normalizeCommercialConfig(input.commercial ?? DEFAULT_COMMERCIAL_CONFIG);
+    const mustHaveSet = new Set(commercialConfig.mustHaveSiteIds ?? []);
+
+    const faceIds = dedupedFaces.map((f) => f.faceId);
+    const inputByFaceId = new Map(dedupedFaces.map((f) => [f.faceId, f]));
+
+    const result = await this.db.transaction(async (manager) => {
+      const agencyOrg = await manager.getRepository(OrganizationEntity).findOne({
+        where: { id: actor.organizationId },
+      });
+      if (!agencyOrg) {
+        throw new ForbiddenException('Active agency organization is required.');
+      }
+
+      let resolvedClientName = (input.clientName ?? '').trim();
+      if (!resolvedClientName && input.clientOrgId) {
+        const clientOrg = await manager.getRepository(OrganizationEntity).findOne({
+          where: { id: input.clientOrgId },
+        });
+        if (clientOrg?.name) resolvedClientName = clientOrg.name;
+      }
+      if (!resolvedClientName) resolvedClientName = 'Prospective Client';
+
+      const faceRows = await manager.query<
+        Array<{
+          siteId: string;
+          faceId: string;
+          siteCode: string | null;
+          siteName: string;
+          faceLabel: string;
+          vendorName: string;
+          market: string;
+          country: string;
+          format: string;
+          orientationDeg: number | null;
+          illuminationType: string | null;
+          width: number | null;
+          height: number | null;
+          units: string | null;
+          latitude: number | null;
+          longitude: number | null;
+          photoRef: string | null;
+        }>
+      >(
+        `SELECT
+            s.id::text AS "siteId",
+            f.id::text AS "faceId",
+            s.code AS "siteCode",
+            s.name AS "siteName",
+            COALESCE(f.face_label, 'A') AS "faceLabel",
+            COALESCE(partner.name, 'Media Partner') AS "vendorName",
+            COALESCE(s.city, s.region, s.country, '') AS market,
+            COALESCE(s.country, 'NG') AS country,
+            COALESCE(s.format, 'static') AS format,
+            s.orientation_deg AS "orientationDeg",
+            s.illumination_type AS "illuminationType",
+            COALESCE(f.width, s.width) AS width,
+            COALESCE(f.height, s.height) AS height,
+            COALESCE(f.units, s.units, 'm') AS units,
+            s.latitude AS latitude,
+            s.longitude AS longitude,
+            front_asset.storage_ref AS "photoRef"
+         FROM site_faces f
+         JOIN billboard_sites s ON s.id::text = f.site_id::text
+         LEFT JOIN organizations partner ON partner.id::text = s.organization_id::text
+         LEFT JOIN LATERAL (
+           SELECT a.storage_ref
+           FROM site_assets a
+           WHERE a.site_id::text = s.id::text
+             AND a.media_type = 'image'
+             AND COALESCE(a.kind, '') <> 'diagram'
+             AND (a.face_id::text = f.id::text OR a.face_id IS NULL)
+           ORDER BY
+             CASE WHEN a.face_id::text = f.id::text THEN 0 ELSE 1 END,
+             CASE a.kind
+               WHEN 'front' THEN 0
+               WHEN 'context' THEN 1
+               WHEN 'night' THEN 2
+               ELSE 3 END,
+             a.created_at DESC
+           LIMIT 1
+         ) front_asset ON true
+         WHERE f.id::text = ANY($1::text[])
+           AND (
+             s.status = 'listed'
+             OR s.demo_agency_id::text = $2::text
+             OR s.research_agency_id::text = $2::text
+           )`,
+        [faceIds, actor.organizationId],
+      );
+
+      if (faceRows.length === 0) {
+        throw new BadRequestException(
+          'None of the selected billboard faces could be verified for export.',
+        );
+      }
+
+      const siteIds = Array.from(new Set(faceRows.map((r) => r.siteId)));
+      const rateRows = await manager.query<
+        Array<{
+          siteId: string;
+          faceId: string | null;
+          currency: string;
+          rates: { daily?: number; weekly?: number; monthly?: number } | null;
+          rateTier: string | null;
+          agencyOrgId: string | null;
+          targetOrgIds: string[] | null;
+          negotiationStatus: string | null;
+        }>
+      >(
+        `SELECT
+            site_id::text AS "siteId",
+            face_id::text AS "faceId",
+            currency,
+            rates,
+            rate_tier AS "rateTier",
+            agency_org_id::text AS "agencyOrgId",
+            target_org_ids AS "targetOrgIds",
+            negotiation_status AS "negotiationStatus"
+         FROM rate_cards
+         WHERE site_id::text = ANY($1::text[])
+           AND (effective_to IS NULL OR effective_to >= NOW())
+           AND (
+             rate_tier IS NULL
+             OR rate_tier = 'standard'
+             OR (
+               negotiation_status = 'accepted'
+               AND (
+                 agency_org_id::text = $2::text
+                 OR (target_org_ids IS NOT NULL AND target_org_ids ? $2::text)
+               )
+             )
+           )
+         ORDER BY
+           CASE WHEN rate_tier = 'negotiated' AND negotiation_status = 'accepted' THEN 0 ELSE 1 END,
+           CASE WHEN face_id IS NOT NULL THEN 0 ELSE 1 END,
+           effective_from DESC`,
+        [siteIds, actor.organizationId],
+      );
+
+      const computeProratedCost = (
+        rates: { daily?: number; weekly?: number; monthly?: number } | null,
+        days: number,
+      ): number | null => {
+        if (!rates) return null;
+        if (typeof rates.monthly === 'number' && rates.monthly > 0) {
+          return Math.round((rates.monthly / 30) * days);
+        }
+        if (typeof rates.weekly === 'number' && rates.weekly > 0) {
+          return Math.round((rates.weekly / 7) * days);
+        }
+        if (typeof rates.daily === 'number' && rates.daily > 0) {
+          return Math.round(rates.daily * days);
+        }
+        return null;
+      };
+
+      const rowByFaceId = new Map(faceRows.map((r) => [r.faceId, r]));
+      const lineInputs: PlanCommercialLineInput[] = [];
+
+      for (const reqFace of dedupedFaces) {
+        const row = rowByFaceId.get(reqFace.faceId);
+        if (!row) continue;
+
+        const matchingRates = rateRows.filter(
+          (rc) => rc.siteId === row.siteId && (rc.faceId === null || rc.faceId === row.faceId),
+        );
+        const preferredSameCurrency = matchingRates.find(
+          (rc) => rc.currency.toUpperCase() === currency,
+        );
+        const pickedCard = preferredSameCurrency ?? matchingRates[0] ?? null;
+        const standardCard =
+          matchingRates.find(
+            (rc) =>
+              (!rc.rateTier || rc.rateTier === 'standard') &&
+              rc.currency.toUpperCase() === (pickedCard?.currency ?? currency).toUpperCase(),
+          ) ?? pickedCard;
+
+        const lineStart =
+          reqFace.startDate && isoDateRe.test(reqFace.startDate) ? reqFace.startDate : flightStart;
+        const lineEnd =
+          reqFace.endDate && isoDateRe.test(reqFace.endDate) ? reqFace.endDate : flightEnd;
+        const lineDays = (() => {
+          if (!lineStart || !lineEnd) return flightDays;
+          const ms = Date.parse(`${lineEnd}T00:00:00Z`) - Date.parse(`${lineStart}T00:00:00Z`);
+          return Number.isFinite(ms) && ms > 0 ? Math.max(1, Math.round(ms / 86_400_000)) : flightDays;
+        })();
+
+        const netFromCard = pickedCard ? computeProratedCost(pickedCard.rates, lineDays) : null;
+        const rackFromCard = standardCard ? computeProratedCost(standardCard.rates, lineDays) : null;
+        const netMediaRate =
+          netFromCard ??
+          (reqFace.indicativeMediaCost && reqFace.indicativeMediaCost > 0
+            ? Math.round(reqFace.indicativeMediaCost)
+            : 0);
+        const rackRate = rackFromCard != null ? Math.max(rackFromCard, netMediaRate) : netMediaRate;
+
+        const dimensions =
+          row.width != null && row.height != null
+            ? `${row.width}×${row.height}${row.units ?? 'm'}`
+            : null;
+        const billing = resolveBillingDuration(
+          lineStart ?? '2026-12-01',
+          lineEnd ?? '2026-12-29',
+          row.format,
+        );
+        const ov = (commercialConfig.lineOverrides ?? []).find((o) => o.faceId === row.faceId);
+
+        lineInputs.push({
+          siteId: row.siteId,
+          faceId: row.faceId,
+          siteName: row.siteName,
+          faceName: `Face ${row.faceLabel}`,
+          vendorName: row.vendorName,
+          market: row.market,
+          format: row.format,
+          facing: formatCompassFacing(row.orientationDeg),
+          illuminated:
+            row.illuminationType != null
+              ? row.illuminationType !== 'none' && row.illuminationType !== 'unlit'
+              : null,
+          dimensions,
+          gps:
+            row.latitude != null && row.longitude != null
+              ? { latitude: Number(row.latitude), longitude: Number(row.longitude) }
+              : null,
+          photoUrl: row.photoRef ?? null,
+          startDate: lineStart ?? undefined,
+          endDate: lineEnd ?? undefined,
+          flightDays: billing.flightDays,
+          billingUnit: billing.billingUnit,
+          billingQuantity: billing.billingQuantity,
+          rateCardTotal: rackRate,
+          agencyBuyTotal: netMediaRate,
+          clientMediaTotal: ov?.clientMediaTotal,
+          productionCost: ov?.productionCost ?? 0,
+          permitMode: ov?.permitMode ?? commercialConfig.permitDefaultMode,
+          permitCost: ov?.permitCost ?? 0,
+          holdStatus: 'not_held',
+          holdExpiresAt: null,
+          isMustHave: mustHaveSet.has(row.siteId),
+          internalNote: ov?.internalNote ?? ov?.notes,
+          clientNote: ov?.clientNote,
+        });
+      }
+
+      const campaignName =
+        (input.campaignName ?? '').trim() ||
+        `${resolvedClientName} OOH Buying Intention`;
+      const budget =
+        typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
+          ? input.budget
+          : null;
+      const audience = input.audience ?? null;
+
+      const agencyCommercial = computePlanCommercialSummary({
+        currency,
+        countryCode,
+        budgetAmount: budget,
+        budgetBasis: commercialConfig.budgetBasis,
+        commercialModel: commercialConfig.commercialModel,
+        agencyFeePct: commercialConfig.agencyFeePct,
+        vatPct: commercialConfig.vatCustomized ? commercialConfig.vatPct : defaults.vatPct,
+        arconVettingFee: commercialConfig.arconVettingFee,
+        fxRef: `${currency} native`,
+        lines: lineInputs,
+        audience: audience
+          ? {
+              modeledOts: audience.modeledOts,
+              reach1Plus: audience.reach1Plus,
+              reachNPlus: audience.reachNPlus,
+              targetThreshold: audience.targetThreshold,
+              avgFrequency: audience.avgFrequency,
+            }
+          : null,
+      });
+
+      const strategySummary = (input.strategySummary ?? '').trim() || null;
+
+      await this.audit(
+        manager,
+        actor,
+        'planning.draft_export.downloaded',
+        'planning_draft_export',
+        `draft:${actor.organizationId}:${Date.now()}`,
+        null,
+        {
+          format,
+          campaignName,
+          clientName: resolvedClientName,
+          lineCount: lineInputs.length,
+          currency,
+          commercialModel: agencyCommercial.commercialModel,
+        },
+      );
+
+      return {
+        campaignName,
+        agencyName: agencyOrg.name || 'Agency',
+        clientName: resolvedClientName,
+        strategySummary,
+        flightStart,
+        flightEnd,
+        generatedAtIso: new Date().toISOString(),
+        agencyCommercial,
+        audience,
+      };
+    });
+
+    // Keep unused map warning out by returning clean snapshot
+    void inputByFaceId;
+    return result;
   }
 }

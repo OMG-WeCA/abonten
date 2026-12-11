@@ -57,7 +57,15 @@ import {
   resolveBillingDuration,
   type PlanCommercialLineInput,
 } from '../../lib/plan-commercial';
-import { getCampaignPlanStatus } from '../../lib/plan-versions-api';
+import {
+  downloadDraftCostReachChartSvg,
+  downloadDraftPitchDeckPptx,
+  downloadDraftScheduleXlsx,
+  downloadPlanCostReachChartSvg,
+  downloadPlanPitchDeckPptx,
+  downloadPlanScheduleXlsx,
+  getCampaignPlanStatus,
+} from '../../lib/plan-versions-api';
 import type { CampaignPlanStatusResponse } from '@abonten/contracts/plan-versions';
 import {
   applicableFaceCurrencies,
@@ -1728,6 +1736,127 @@ function Workspace({
         }
         return next;
       });
+    } else if (action.type === 'download_plan_export') {
+      const latestVer = campaignPlanStatus?.versions?.[0];
+      void (async () => {
+        try {
+          if (latestVer) {
+            if (action.format === 'pptx_pitch') {
+              await downloadPlanPitchDeckPptx(latestVer.id, orgId);
+            } else if (action.format === 'svg_chart') {
+              await downloadPlanCostReachChartSvg(latestVer.id, orgId);
+            } else {
+              await downloadPlanScheduleXlsx(
+                latestVer.id,
+                action.format === 'xlsx_agency' ? 'agency' : 'client',
+                orgId,
+              );
+            }
+          } else if (draft.faces.length > 0) {
+            const baseAud =
+              study.result?.audience.status !== 'unavailable'
+                ? study.result?.audience.scenarios.find((s) => s.id === 'base')
+                : undefined;
+            const payload = {
+              campaignName:
+                commercial.campaignName?.trim() || work.meta?.name || 'OOH Buying Intention',
+              clientOrgId: commercial.clientOrgId ?? null,
+              strategySummary:
+                action.strategySummary?.trim() ||
+                draft.planning?.strategy?.summary ||
+                draft.planning?.brief?.summary ||
+                null,
+              countryCode: draft.country || 'NG',
+              currency: draft.currency || 'NGN',
+              flightStart: draft.window.startDate || null,
+              flightEnd: draft.window.endDate || null,
+              budget: parseAmount(draft.budget),
+              commercial,
+              audience: baseAud
+                ? {
+                    targetDescription: draft.audiencePlan?.targetAudience || 'Target audience',
+                    modeledOts: baseAud.modeledOtsImpressions,
+                    reach1Plus: baseAud.reach1Plus,
+                    reachNPlus: baseAud.reachNPlus,
+                    targetThreshold: Number(threshold) || 4,
+                    avgFrequency: baseAud.averageOtsFrequency,
+                    localCoverage1PlusPct: study.result?.composite.localCoverage1PlusPct ?? null,
+                    localCoverageNPlusPct: study.result?.composite.localCoverageNPlusPct ?? null,
+                    feederReach1Plus: study.result?.composite.feederReach1Plus ?? null,
+                    corridorCeiling1PlusPct:
+                      study.result?.composite.corridorCeiling?.localReach1PlusPct ?? null,
+                    distribution: baseAud.distribution,
+                    mixComparison: study.result?.composite
+                      ? {
+                          frontier: (study.result.composite.frontier ?? []).map((pt) => ({
+                            cost: pt.cost,
+                            faceCount: pt.faceIds.length,
+                            reach1Plus: pt.reach1Plus,
+                            reachNPlus: pt.reachNPlus ?? null,
+                          })),
+                          efficientMix: study.result.composite.frontierKnee
+                            ? {
+                                cost: study.result.composite.frontierKnee.cost,
+                                faceCount: study.result.composite.frontierKnee.faceCount,
+                                reach1Plus: study.result.composite.frontierKnee.reach1Plus,
+                                reachNPlus: study.result.composite.frontierKnee.reachNPlus ?? null,
+                                spendSavedPct: study.result.composite.frontierKnee.spendSavedPct,
+                                reachCapturePct:
+                                  study.result.composite.frontierKnee.objectiveCapturePct,
+                              }
+                            : null,
+                          maxReachMix:
+                            study.result.composite.totalCost > 0 &&
+                            (study.result.composite.totalReach1Plus ?? 0) > 0
+                              ? {
+                                  cost: study.result.composite.totalCost,
+                                  faceCount: study.result.composite.selectedFaceIds.length,
+                                  reach1Plus: study.result.composite.totalReach1Plus ?? 0,
+                                  reachNPlus: study.result.composite.totalReachNPlus ?? null,
+                                }
+                              : null,
+                        }
+                      : null,
+                  }
+                : null,
+              faces: shortlist.map((item) => ({
+                siteId: item.ref.siteId,
+                faceId: item.ref.faceId,
+                startDate: draft.window.startDate || null,
+                endDate: draft.window.endDate || null,
+                indicativeMediaCost:
+                  item.estimate?.status === 'ready' ? item.estimate.amount : null,
+              })),
+            };
+            if (action.format === 'pptx_pitch') {
+              await downloadDraftPitchDeckPptx(payload, orgId);
+            } else if (action.format === 'svg_chart') {
+              await downloadDraftCostReachChartSvg(payload, orgId);
+            } else {
+              await downloadDraftScheduleXlsx(
+                payload,
+                action.format === 'xlsx_agency' ? 'agency' : 'client',
+                orgId,
+              );
+            }
+          }
+          setWorkspaceNotice({
+            tone: 'info',
+            message: t(
+              'Downloaded your shareable Buying Intention & Strategy deliverable.',
+              'Dossier de stratégie et d’intention d’achat téléchargé.',
+            ),
+          });
+        } catch (err) {
+          setWorkspaceNotice({
+            tone: 'warning',
+            message:
+              err instanceof Error
+                ? err.message
+                : t('Could not download export.', 'Impossible de télécharger le fichier.'),
+          });
+        }
+      })();
     } else if (action.type === 'update_plan_brief') {
       if (action.minimumOpportunities !== undefined) {
         setThresholdEdit(null);
