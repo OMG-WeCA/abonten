@@ -1753,10 +1753,6 @@ function Workspace({
               );
             }
           } else if (draft.faces.length > 0) {
-            const baseAud =
-              study.result?.audience.status !== 'unavailable'
-                ? study.result?.audience.scenarios.find((s) => s.id === 'base')
-                : undefined;
             const payload = {
               campaignName:
                 commercial.campaignName?.trim() || work.meta?.name || 'OOH Buying Intention',
@@ -1766,66 +1762,19 @@ function Workspace({
                 draft.planning?.strategy?.summary ||
                 draft.planning?.brief?.summary ||
                 null,
+              targetDescription: draft.audiencePlan?.targetAudience || null,
+              studyId: modelControls.studyId ?? null,
               countryCode: draft.country || 'NG',
               currency: draft.currency || 'NGN',
               flightStart: draft.window.startDate || null,
               flightEnd: draft.window.endDate || null,
               budget: parseAmount(draft.budget),
               commercial,
-              audience: baseAud
-                ? {
-                    targetDescription: draft.audiencePlan?.targetAudience || 'Target audience',
-                    modeledOts: baseAud.modeledOtsImpressions,
-                    reach1Plus: baseAud.reach1Plus,
-                    reachNPlus: baseAud.reachNPlus,
-                    targetThreshold: Number(threshold) || 4,
-                    avgFrequency: baseAud.averageOtsFrequency,
-                    localCoverage1PlusPct: study.result?.composite.localCoverage1PlusPct ?? null,
-                    localCoverageNPlusPct: study.result?.composite.localCoverageNPlusPct ?? null,
-                    feederReach1Plus: study.result?.composite.feederReach1Plus ?? null,
-                    corridorCeiling1PlusPct:
-                      study.result?.composite.corridorCeiling?.localReach1PlusPct ?? null,
-                    distribution: baseAud.distribution,
-                    mixComparison: study.result?.composite
-                      ? {
-                          frontier: (study.result.composite.frontier ?? []).map((pt) => ({
-                            cost: pt.cost,
-                            faceCount: pt.faceIds.length,
-                            reach1Plus: pt.reach1Plus,
-                            reachNPlus: pt.reachNPlus ?? null,
-                          })),
-                          efficientMix: study.result.composite.frontierKnee
-                            ? {
-                                cost: study.result.composite.frontierKnee.cost,
-                                faceCount: study.result.composite.frontierKnee.faceCount,
-                                reach1Plus: study.result.composite.frontierKnee.reach1Plus,
-                                reachNPlus: study.result.composite.frontierKnee.reachNPlus ?? null,
-                                spendSavedPct: study.result.composite.frontierKnee.spendSavedPct,
-                                reachCapturePct:
-                                  study.result.composite.frontierKnee.objectiveCapturePct,
-                              }
-                            : null,
-                          maxReachMix:
-                            study.result.composite.totalCost > 0 &&
-                            (study.result.composite.totalReach1Plus ?? 0) > 0
-                              ? {
-                                  cost: study.result.composite.totalCost,
-                                  faceCount: study.result.composite.selectedFaceIds.length,
-                                  reach1Plus: study.result.composite.totalReach1Plus ?? 0,
-                                  reachNPlus: study.result.composite.totalReachNPlus ?? null,
-                                }
-                              : null,
-                        }
-                      : null,
-                  }
-                : null,
               faces: shortlist.map((item) => ({
                 siteId: item.ref.siteId,
                 faceId: item.ref.faceId,
                 startDate: draft.window.startDate || null,
                 endDate: draft.window.endDate || null,
-                indicativeMediaCost:
-                  item.estimate?.status === 'ready' ? item.estimate.amount : null,
               })),
             };
             if (action.format === 'pptx_pitch') {

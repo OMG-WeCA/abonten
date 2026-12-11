@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { InventoryModule } from '../inventory/inventory.module';
 import { MarketplaceModule } from '../marketplace/marketplace.module';
 import { PlanningModule } from './planning.module';
@@ -17,7 +17,7 @@ import { PoiStrategyService } from './poi-strategy.service';
 import { PlanningRealtimeService } from './planning-realtime.service';
 
 @Module({
-  imports: [InventoryModule, MarketplaceModule, PlanningModule],
+  imports: [InventoryModule, MarketplaceModule, forwardRef(() => PlanningModule)],
   controllers: [
     PlanningStudyController,
     PlanningCampaignController,
@@ -36,5 +36,6 @@ import { PlanningRealtimeService } from './planning-realtime.service';
     PlanningAgentTools,
     PlanningAgentProvider,
   ],
+  exports: [PlanningStudyService],
 })
 export class TravelDemandModule {}

@@ -2,8 +2,11 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
+  forwardRef,
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import type {
@@ -44,6 +47,7 @@ import {
   type PlanHoldStatus,
 } from './plan-commercial';
 import { projectClientAudienceSnapshot } from './cost-reach-chart.builder';
+import { PlanningStudyService } from './planning-study.service';
 
 export interface PlanVersionActor {
   userId: string;
@@ -65,8 +69,6 @@ export interface WorkingDraftExportFaceInput {
   faceId: string;
   startDate?: string | null;
   endDate?: string | null;
-  /** Optional fallback media rate only used if site has no active rate card in currency (flagged clearly). */
-  indicativeMediaCost?: number | null;
 }
 
 export interface WorkingDraftExportInput {
@@ -74,13 +76,15 @@ export interface WorkingDraftExportInput {
   clientName?: string | null;
   clientOrgId?: string | null;
   strategySummary?: string | null;
+  targetDescription?: string | null;
+  /** Authoritative server-side study ID; audience metrics are loaded/evaluated strictly from this study (#1191). */
+  studyId?: string | null;
   countryCode?: string | null;
   currency?: string | null;
   flightStart?: string | null;
   flightEnd?: string | null;
   budget?: number | null;
   commercial?: PlanCommercialConfig | null;
-  audience?: PlanVersionAudienceSnapshot | null;
   faces: WorkingDraftExportFaceInput[];
 }
 
@@ -180,6 +184,9 @@ export class PlanVersionsService {
   constructor(
     private readonly db: DatabaseService,
     private readonly bookingService: BookingService,
+    @Optional()
+    @Inject(forwardRef(() => PlanningStudyService))
+    private readonly studies?: PlanningStudyService,
   ) {}
 
   private async audit(
@@ -1634,10 +1641,6 @@ export class PlanVersionsService {
         faceId,
         startDate: typeof f.startDate === 'string' ? f.startDate : null,
         endDate: typeof f.endDate === 'string' ? f.endDate : null,
-        indicativeMediaCost:
-          typeof f.indicativeMediaCost === 'number' && Number.isFinite(f.indicativeMediaCost)
-            ? f.indicativeMediaCost
-            : null,
       });
       if (dedupedFaces.length >= 60) break;
     }
@@ -1674,20 +1677,101 @@ export class PlanVersionsService {
     const mustHaveSet = new Set(commercialConfig.mustHaveSiteIds ?? []);
 
     const faceIds = dedupedFaces.map((f) => f.faceId);
-    const inputByFaceId = new Map(dedupedFaces.map((f) => [f.faceId, f]));
+
+    // Server-verified audience forecast from saved studyId (#1191): never trust client-posted reach/OTS.
+    let verifiedAudience: PlanVersionAudienceSnapshot | null = null;
+    const rawStudyId = typeof input.studyId === 'string' ? input.studyId.trim() : '';
+    if (rawStudyId && this.studies) {
+      try {
+        const studyActor = { userId: actor.userId, organizationId: actor.organizationId };
+        let job = await this.studies.get(studyActor, rawStudyId);
+        if (job?.status === 'ready' && job.result) {
+          const prevSelected = [...(job.request.selectedFaceIds ?? [])].sort().join(',');
+          const nextSelected = [...faceIds].sort().join(',');
+          let res:
+            | Pick<NonNullable<typeof job.result>, 'audience' | 'composite'>
+            | null = null;
+          if (prevSelected === nextSelected) {
+            res = job.result;
+          } else {
+            try {
+              res = await this.studies.compare(studyActor, rawStudyId, {
+                selectedFaceIds: faceIds,
+              });
+            } catch {
+              // Do not attach a stale forecast computed for a different face selection
+              res = null;
+            }
+          }
+          const baseScenario =
+            res && res.audience.status !== 'unavailable'
+              ? res.audience.scenarios.find((sc) => sc.id === 'base')
+              : undefined;
+          if (res && baseScenario) {
+            const targetDesc =
+              (typeof input.targetDescription === 'string' && input.targetDescription.trim()) ||
+              'Target audience';
+            verifiedAudience = {
+              targetDescription: targetDesc,
+              modeledOts: baseScenario.modeledOtsImpressions,
+              reach1Plus: baseScenario.reach1Plus,
+              reachNPlus: baseScenario.reachNPlus,
+              targetThreshold: job.request.minimumOpportunities ?? 4,
+              avgFrequency: baseScenario.averageOtsFrequency,
+              localCoverage1PlusPct: res.composite.localCoverage1PlusPct ?? null,
+              localCoverageNPlusPct: res.composite.localCoverageNPlusPct ?? null,
+              feederReach1Plus: res.composite.feederReach1Plus ?? null,
+              corridorCeiling1PlusPct: res.composite.corridorCeiling?.localReach1PlusPct ?? null,
+              distribution: baseScenario.distribution,
+              mixComparison: {
+                frontier: (res.composite.frontier ?? []).map((pt) => ({
+                  cost: pt.cost,
+                  faceCount: pt.faceIds.length,
+                  reach1Plus: pt.reach1Plus,
+                  reachNPlus: pt.reachNPlus ?? null,
+                })),
+                efficientMix: res.composite.frontierKnee
+                  ? {
+                      cost: res.composite.frontierKnee.cost,
+                      faceCount: res.composite.frontierKnee.faceCount,
+                      reach1Plus: res.composite.frontierKnee.reach1Plus,
+                      reachNPlus: res.composite.frontierKnee.reachNPlus ?? null,
+                      spendSavedPct: res.composite.frontierKnee.spendSavedPct,
+                      reachCapturePct: res.composite.frontierKnee.objectiveCapturePct,
+                    }
+                  : null,
+                maxReachMix:
+                  res.composite.totalCost > 0 && (res.composite.totalReach1Plus ?? 0) > 0
+                    ? {
+                        cost: res.composite.totalCost,
+                        faceCount: res.composite.selectedFaceIds.length,
+                        reach1Plus: res.composite.totalReach1Plus ?? 0,
+                        reachNPlus: res.composite.totalReachNPlus ?? null,
+                      }
+                    : null,
+              },
+            };
+          }
+        }
+      } catch {
+        // Unowned or expired studyId is safely ignored rather than failing export or leaking another tenant's study
+        verifiedAudience = null;
+      }
+    }
 
     const result = await this.db.transaction(async (manager) => {
       const agencyOrg = await manager.getRepository(OrganizationEntity).findOne({
         where: { id: actor.organizationId },
       });
-      if (!agencyOrg) {
+      if (!agencyOrg || agencyOrg.type !== 'agency') {
         throw new ForbiddenException('Active agency organization is required.');
       }
 
+      // Tenant-safe client lookup (#1191): only allow active brand orgs (matching listBrandClients scope)
       let resolvedClientName = (input.clientName ?? '').trim();
       if (!resolvedClientName && input.clientOrgId) {
         const clientOrg = await manager.getRepository(OrganizationEntity).findOne({
-          where: { id: input.clientOrgId },
+          where: { id: input.clientOrgId, type: 'brand', status: 'active' },
         });
         if (clientOrg?.name) resolvedClientName = clientOrg.name;
       }
@@ -1768,12 +1852,81 @@ export class PlanVersionsService {
       }
 
       const siteIds = Array.from(new Set(faceRows.map((r) => r.siteId)));
+
+      // Compute outer date envelope across campaign + any per-face custom flight dates (#1191)
+      const allStarts = [
+        flightStart,
+        ...dedupedFaces.map((f) =>
+          f.startDate && isoDateRe.test(f.startDate) ? f.startDate : null,
+        ),
+      ].filter((d): d is string => Boolean(d));
+      const allEnds = [
+        flightEnd,
+        ...dedupedFaces.map((f) => (f.endDate && isoDateRe.test(f.endDate) ? f.endDate : null)),
+      ].filter((d): d is string => Boolean(d));
+      const windowStart = allStarts.length > 0 ? [...allStarts].sort()[0] : null;
+      const windowEnd = allEnds.length > 0 ? [...allEnds].sort()[allEnds.length - 1] : null;
+
+      // Live date-overlap check against bookings & face_blackouts (#1191) so planners never pitch already-booked boards
+      const overlappingBookings =
+        windowStart && windowEnd
+          ? await manager.query<
+              Array<{
+                faceId: string;
+                status: string;
+                agencyOrgId: string | null;
+                holdExpiresAt: Date | string | null;
+                startDate: string;
+                endDate: string;
+              }>
+            >(
+              `SELECT
+                  b.face_id::text AS "faceId",
+                  b.status AS status,
+                  c.organization_id::text AS "agencyOrgId",
+                  b.hold_expires_at AS "holdExpiresAt",
+                  b.start_date::text AS "startDate",
+                  b.end_date::text AS "endDate"
+               FROM bookings b
+               LEFT JOIN campaign_items ci ON ci.id::text = b.campaign_item_id::text
+               LEFT JOIN campaigns c ON c.id::text = ci.campaign_id::text
+               WHERE b.face_id::text = ANY($1::text[])
+                 AND b.status IN ('held', 'confirmed', 'live')
+                 AND b.start_date < $3::date
+                 AND b.end_date > $2::date
+                 AND (b.status <> 'held' OR b.hold_expires_at IS NULL OR b.hold_expires_at > NOW())`,
+              [faceIds, windowStart, windowEnd],
+            )
+          : [];
+
+      const overlappingBlackouts =
+        windowStart && windowEnd
+          ? await manager.query<Array<{ faceId: string; startDate: string; endDate: string }>>(
+              `SELECT
+                  fb.face_id::text AS "faceId",
+                  fb.start_date::text AS "startDate",
+                  fb.end_date::text AS "endDate"
+               FROM face_blackouts fb
+               WHERE fb.face_id::text = ANY($1::text[])
+                 AND fb.start_date < $3::date
+                 AND fb.end_date > $2::date`,
+              [faceIds, windowStart, windowEnd],
+            )
+          : [];
+
       const rateRows = await manager.query<
         Array<{
           siteId: string;
           faceId: string | null;
           currency: string;
-          rates: { daily?: number; weekly?: number; monthly?: number } | null;
+          rates: {
+            perDay?: number;
+            perWeek?: number;
+            perMonth?: number;
+            daily?: number;
+            weekly?: number;
+            monthly?: number;
+          } | null;
           rateTier: string | null;
           agencyOrgId: string | null;
           targetOrgIds: string[] | null;
@@ -1791,10 +1944,10 @@ export class PlanVersionsService {
             negotiation_status AS "negotiationStatus"
          FROM rate_cards
          WHERE site_id::text = ANY($1::text[])
+           AND upper(currency) = upper($3::text)
            AND (effective_to IS NULL OR effective_to >= NOW())
            AND (
-             rate_tier IS NULL
-             OR rate_tier = 'standard'
+             (rate_tier = 'rack' AND agency_org_id IS NULL)
              OR (
                negotiation_status = 'accepted'
                AND (
@@ -1804,25 +1957,35 @@ export class PlanVersionsService {
              )
            )
          ORDER BY
-           CASE WHEN rate_tier = 'negotiated' AND negotiation_status = 'accepted' THEN 0 ELSE 1 END,
+           CASE WHEN rate_tier = 'agency_negotiated' AND negotiation_status = 'accepted' THEN 0 ELSE 1 END,
            CASE WHEN face_id IS NOT NULL THEN 0 ELSE 1 END,
            effective_from DESC`,
-        [siteIds, actor.organizationId],
+        [siteIds, actor.organizationId, currency],
       );
 
       const computeProratedCost = (
-        rates: { daily?: number; weekly?: number; monthly?: number } | null,
+        rates: {
+          perDay?: number;
+          perWeek?: number;
+          perMonth?: number;
+          daily?: number;
+          weekly?: number;
+          monthly?: number;
+        } | null,
         days: number,
       ): number | null => {
         if (!rates) return null;
-        if (typeof rates.monthly === 'number' && rates.monthly > 0) {
-          return Math.round((rates.monthly / 30) * days);
+        const perMonth = Number(rates.perMonth ?? rates.monthly);
+        if (Number.isFinite(perMonth) && perMonth > 0) {
+          return Math.round((perMonth / 30) * days);
         }
-        if (typeof rates.weekly === 'number' && rates.weekly > 0) {
-          return Math.round((rates.weekly / 7) * days);
+        const perWeek = Number(rates.perWeek ?? rates.weekly);
+        if (Number.isFinite(perWeek) && perWeek > 0) {
+          return Math.round((perWeek / 7) * days);
         }
-        if (typeof rates.daily === 'number' && rates.daily > 0) {
-          return Math.round(rates.daily * days);
+        const perDay = Number(rates.perDay ?? rates.daily);
+        if (Number.isFinite(perDay) && perDay > 0) {
+          return Math.round(perDay * days);
         }
         return null;
       };
@@ -1834,19 +1997,16 @@ export class PlanVersionsService {
         const row = rowByFaceId.get(reqFace.faceId);
         if (!row) continue;
 
+        // Strictly same-currency rate cards only (#1191) — never silently reinterpret GHS as NGN!
         const matchingRates = rateRows.filter(
-          (rc) => rc.siteId === row.siteId && (rc.faceId === null || rc.faceId === row.faceId),
+          (rc) =>
+            rc.siteId === row.siteId &&
+            rc.currency.toUpperCase() === currency &&
+            (rc.faceId === null || rc.faceId === row.faceId),
         );
-        const preferredSameCurrency = matchingRates.find(
-          (rc) => rc.currency.toUpperCase() === currency,
-        );
-        const pickedCard = preferredSameCurrency ?? matchingRates[0] ?? null;
+        const pickedCard = matchingRates[0] ?? null;
         const standardCard =
-          matchingRates.find(
-            (rc) =>
-              (!rc.rateTier || rc.rateTier === 'standard') &&
-              rc.currency.toUpperCase() === (pickedCard?.currency ?? currency).toUpperCase(),
-          ) ?? pickedCard;
+          matchingRates.find((rc) => rc.rateTier === 'rack' && !rc.agencyOrgId) ?? pickedCard;
 
         const lineStart =
           reqFace.startDate && isoDateRe.test(reqFace.startDate) ? reqFace.startDate : flightStart;
@@ -1860,12 +2020,59 @@ export class PlanVersionsService {
 
         const netFromCard = pickedCard ? computeProratedCost(pickedCard.rates, lineDays) : null;
         const rackFromCard = standardCard ? computeProratedCost(standardCard.rates, lineDays) : null;
-        const netMediaRate =
-          netFromCard ??
-          (reqFace.indicativeMediaCost && reqFace.indicativeMediaCost > 0
-            ? Math.round(reqFace.indicativeMediaCost)
-            : 0);
-        const rackRate = rackFromCard != null ? Math.max(rackFromCard, netMediaRate) : netMediaRate;
+        const rateOnRequest = netFromCard === null || netFromCard <= 0;
+        const netMediaRate = rateOnRequest ? 0 : netFromCard;
+        const rackRate = rateOnRequest
+          ? 0
+          : rackFromCard != null
+            ? Math.max(rackFromCard, netMediaRate)
+            : netMediaRate;
+
+        // Live availability check for this face & dates (#1191)
+        const faceBookings = overlappingBookings.filter((b) => {
+          if (b.faceId !== row.faceId) return false;
+          if (!lineStart || !lineEnd) return true;
+          return b.startDate < lineEnd && b.endDate > lineStart;
+        });
+        const faceBlackouts = overlappingBlackouts.filter((fb) => {
+          if (fb.faceId !== row.faceId) return false;
+          if (!lineStart || !lineEnd) return true;
+          return fb.startDate < lineEnd && fb.endDate > lineStart;
+        });
+
+        let holdStatus: PlanHoldStatus = 'not_held';
+        let holdExpiresAt: string | null = null;
+        let availabilityLabel = 'Available';
+
+        const otherBooked = faceBookings.find(
+          (b) => b.agencyOrgId !== actor.organizationId && (b.status === 'confirmed' || b.status === 'live'),
+        );
+        const otherHeld = faceBookings.find(
+          (b) => b.agencyOrgId !== actor.organizationId && b.status === 'held',
+        );
+        const ownBooked = faceBookings.find(
+          (b) => b.agencyOrgId === actor.organizationId && (b.status === 'confirmed' || b.status === 'live'),
+        );
+        const ownHeld = faceBookings.find(
+          (b) => b.agencyOrgId === actor.organizationId && b.status === 'held',
+        );
+
+        if (otherBooked || faceBlackouts.length > 0) {
+          holdStatus = 'unavailable';
+          availabilityLabel = 'Booked';
+        } else if (otherHeld) {
+          holdStatus = 'unavailable';
+          availabilityLabel = 'Held by another buyer';
+        } else if (ownBooked) {
+          holdStatus = 'confirmed';
+          availabilityLabel = 'Booked (this agency)';
+        } else if (ownHeld) {
+          holdStatus = 'held';
+          holdExpiresAt = ownHeld.holdExpiresAt
+            ? new Date(ownHeld.holdExpiresAt).toISOString()
+            : null;
+          availabilityLabel = 'Held (this agency)';
+        }
 
         const dimensions =
           row.width != null && row.height != null
@@ -1904,12 +2111,14 @@ export class PlanVersionsService {
           billingQuantity: billing.billingQuantity,
           rateCardTotal: rackRate,
           agencyBuyTotal: netMediaRate,
-          clientMediaTotal: ov?.clientMediaTotal,
-          productionCost: ov?.productionCost ?? 0,
+          clientMediaTotal: rateOnRequest ? 0 : ov?.clientMediaTotal,
+          productionCost: rateOnRequest ? 0 : ov?.productionCost ?? 0,
           permitMode: ov?.permitMode ?? commercialConfig.permitDefaultMode,
-          permitCost: ov?.permitCost ?? 0,
-          holdStatus: 'not_held',
-          holdExpiresAt: null,
+          permitCost: rateOnRequest ? 0 : ov?.permitCost ?? 0,
+          holdStatus,
+          holdExpiresAt,
+          availabilityLabel,
+          rateOnRequest,
           isMustHave: mustHaveSet.has(row.siteId),
           internalNote: ov?.internalNote ?? ov?.notes,
           clientNote: ov?.clientNote,
@@ -1923,7 +2132,7 @@ export class PlanVersionsService {
         typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
           ? input.budget
           : null;
-      const audience = input.audience ?? null;
+      const audience = verifiedAudience;
 
       const agencyCommercial = computePlanCommercialSummary({
         currency,
@@ -1961,6 +2170,9 @@ export class PlanVersionsService {
           campaignName,
           clientName: resolvedClientName,
           lineCount: lineInputs.length,
+          unpricedLineCount: agencyCommercial.unpricedLineCount ?? 0,
+          unavailableLineCount: lineInputs.filter((l) => l.holdStatus === 'unavailable').length,
+          studyId: rawStudyId || null,
           currency,
           commercialModel: agencyCommercial.commercialModel,
         },
@@ -1979,8 +2191,6 @@ export class PlanVersionsService {
       };
     });
 
-    // Keep unused map warning out by returning clean snapshot
-    void inputByFaceId;
     return result;
   }
 }

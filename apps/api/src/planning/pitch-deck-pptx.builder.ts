@@ -374,15 +374,26 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
   const formattedDeadline = formatMarketTimestamp(deadlineIso, c.countryCode);
   const statusLower = input.versionStatus.toLowerCase();
   const isIndicativeDraft = Boolean(input.isIndicativeDraft || statusLower === 'indicative_draft');
+  const unpricedCount = c.unpricedLineCount ?? c.lines.filter((l) => l.rateOnRequest).length;
+  const unavailableCount = c.lines.filter((l) => l.effectiveHoldStatus === 'unavailable').length;
+  const availableCount = c.lines.length - unavailableCount;
+  const unpricedBannerSuffix =
+    unpricedCount > 0
+      ? ` · ${unpricedCount} ${unpricedCount === 1 ? 'board' : 'boards'} rate on request (excluded from totals)`
+      : '';
+  const draftAvailabilitySummary =
+    unavailableCount > 0
+      ? `${availableCount}/${c.lines.length} Available · ${unavailableCount} Held by another buyer or Booked (swap unavailable boards)`
+      : `${availableCount}/${c.lines.length} Available for flight dates · Holds not placed yet`;
   const deadlineText = isIndicativeDraft
-    ? 'INDICATIVE BUYING INTENTION · DRAFT STRATEGY — No partner holds placed yet; subject to availability & rate confirmation'
+    ? `INDICATIVE BUYING INTENTION · ${draftAvailabilitySummary}${unpricedBannerSuffix}`
     : statusLower === 'confirmed'
-      ? `Bookings confirmed for Plan v${input.versionNumber} · Inventory locked`
+      ? `Bookings confirmed for Plan v${input.versionNumber} · Inventory locked${unpricedBannerSuffix}`
       : statusLower === 'approved'
-        ? `Approved${input.approvedAtIso ? ` ${formatMarketTimestamp(input.approvedAtIso, c.countryCode)}` : ''} · Confirm bookings by ${formattedDeadline}`
+        ? `Approved${input.approvedAtIso ? ` ${formatMarketTimestamp(input.approvedAtIso, c.countryCode)}` : ''} · Confirm bookings by ${formattedDeadline}${unpricedBannerSuffix}`
         : deadlineIso
-          ? `Approve by ${formattedDeadline} or partner holds lapse`
-          : 'Partner holds pending confirmation';
+          ? `Approve by ${formattedDeadline} or partner holds lapse${unpricedBannerSuffix}`
+          : `Partner holds pending confirmation${unpricedBannerSuffix}`;
   const flightText =
     input.flightStart && input.flightEnd
       ? `${input.flightStart} to ${inclusiveEnd(input.flightEnd)} (inclusive)`
@@ -474,9 +485,12 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
           { text: 'TOTAL PAYABLE', sizePt: 10, bold: true, colorHex: '64748B' },
           { text: fmtMoneyPlain(c.grandTotalPayable, c.currency), sizePt: 20, bold: true, colorHex: '0A0E27' },
           {
-            text: `Against Budget (${budgetBasisLabel(c.budgetBasis)}): ${fmtMoneyPlain(c.againstBudgetAmount, c.currency)}${c.againstBudgetPct != null ? ` (${c.againstBudgetPct}%)` : ''}`,
+            text:
+              unpricedCount > 0
+                ? `${unpricedCount} ${unpricedCount === 1 ? 'board' : 'boards'} rate on request · excluded from totals`
+                : `Against Budget (${budgetBasisLabel(c.budgetBasis)}): ${fmtMoneyPlain(c.againstBudgetAmount, c.currency)}${c.againstBudgetPct != null ? ` (${c.againstBudgetPct}%)` : ''}`,
             sizePt: 10,
-            colorHex: '059669',
+            colorHex: unpricedCount > 0 ? 'B45309' : '059669',
           },
         ],
       },
@@ -532,10 +546,12 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
           { text: faceCountLabel, sizePt: 24, bold: true, colorHex: '0A0E27' },
           {
             text: isIndicativeDraft
-              ? 'Indicative · Holds not placed yet'
+              ? unavailableCount > 0
+                ? `${availableCount}/${c.lines.length} Available · ${unavailableCount} Unavailable`
+                : `${availableCount}/${c.lines.length} Available · Unheld`
               : `${c.holds.heldCount + c.holds.confirmedCount}/${c.holds.totalLines} Held or Confirmed`,
             sizePt: 11,
-            colorHex: isIndicativeDraft ? 'B45309' : '059669',
+            colorHex: unavailableCount > 0 ? 'DC2626' : isIndicativeDraft ? 'B45309' : '059669',
           },
         ],
       },
@@ -1276,25 +1292,36 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
             colorHex: '334155',
           },
           {
-            text: `Client Media Rate: ${fmtMoneyPlain(line.clientMediaTotal, c.currency)}`,
+            text: line.rateOnRequest
+              ? 'Client Media Rate: Rate on request'
+              : `Client Media Rate: ${fmtMoneyPlain(line.clientMediaTotal, c.currency)}`,
             sizePt: 13,
             bold: true,
-            colorHex: '059669',
+            colorHex: line.rateOnRequest ? 'B45309' : '059669',
           },
           {
-            text: `Prod & Install: ${fmtMoneyPlain(line.productionCost, c.currency)} · ${c.permitLabel}: ${
-              line.permitMode === 'pass_through'
-                ? fmtMoneyPlain(line.permitCost, c.currency)
-                : 'Included'
-            }`,
+            text: line.rateOnRequest
+              ? 'Pricing excluded from totals pending partner quote'
+              : `Prod & Install: ${fmtMoneyPlain(line.productionCost, c.currency)} · ${c.permitLabel}: ${
+                  line.permitMode === 'pass_through'
+                    ? fmtMoneyPlain(line.permitCost, c.currency)
+                    : 'Included'
+                }`,
             sizePt: 10,
             colorHex: '475569',
           },
           {
-            text: `Hold: ${line.effectiveHoldStatus.toUpperCase()}${line.holdExpiresAt ? ` (exp ${formatMarketTimestamp(line.holdExpiresAt, c.countryCode)})` : ''}`,
+            text: line.availabilityLabel
+              ? `Availability: ${line.availabilityLabel}${line.holdExpiresAt ? ` (exp ${formatMarketTimestamp(line.holdExpiresAt, c.countryCode)})` : ''}`
+              : `Hold: ${line.effectiveHoldStatus.toUpperCase()}${line.holdExpiresAt ? ` (exp ${formatMarketTimestamp(line.holdExpiresAt, c.countryCode)})` : ''}`,
             sizePt: 10,
             bold: true,
-            colorHex: '92400E',
+            colorHex:
+              line.effectiveHoldStatus === 'unavailable'
+                ? 'DC2626'
+                : line.availabilityLabel === 'Available'
+                  ? '059669'
+                  : '92400E',
           },
           ...(line.clientNote
             ? [{ text: `Note: ${line.clientNote}`, sizePt: 10, colorHex: '0F172A' }]

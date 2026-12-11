@@ -851,52 +851,6 @@ export function PlanCart({
             {(() => {
               const buildPayload = (): WorkingDraftExportPayload => {
                 const selectedClient = clients.find((c) => c.id === (commercial.clientOrgId || clientOrgId));
-                const audiencePayload: PlanVersionAudienceSnapshot | null = baseAudience
-                  ? {
-                      targetDescription: draft.audiencePlan?.targetAudience || 'Target audience',
-                      modeledOts: baseAudience.modeledOtsImpressions,
-                      reach1Plus: baseAudience.reach1Plus,
-                      reachNPlus: baseAudience.reachNPlus,
-                      targetThreshold: Number(threshold) || 4,
-                      avgFrequency: baseAudience.averageOtsFrequency,
-                      localCoverage1PlusPct: studyResult?.composite.localCoverage1PlusPct ?? null,
-                      localCoverageNPlusPct: studyResult?.composite.localCoverageNPlusPct ?? null,
-                      feederReach1Plus: studyResult?.composite.feederReach1Plus ?? null,
-                      corridorCeiling1PlusPct:
-                        studyResult?.composite.corridorCeiling?.localReach1PlusPct ?? null,
-                      distribution: baseAudience.distribution,
-                      mixComparison: studyResult?.composite
-                        ? {
-                            frontier: (studyResult.composite.frontier ?? []).map((pt) => ({
-                              cost: pt.cost,
-                              faceCount: pt.faceIds.length,
-                              reach1Plus: pt.reach1Plus,
-                              reachNPlus: pt.reachNPlus ?? null,
-                            })),
-                            efficientMix: studyResult.composite.frontierKnee
-                              ? {
-                                  cost: studyResult.composite.frontierKnee.cost,
-                                  faceCount: studyResult.composite.frontierKnee.faceCount,
-                                  reach1Plus: studyResult.composite.frontierKnee.reach1Plus,
-                                  reachNPlus: studyResult.composite.frontierKnee.reachNPlus ?? null,
-                                  spendSavedPct: studyResult.composite.frontierKnee.spendSavedPct,
-                                  reachCapturePct: studyResult.composite.frontierKnee.objectiveCapturePct,
-                                }
-                              : null,
-                            maxReachMix:
-                              studyResult.composite.totalCost > 0 &&
-                              (studyResult.composite.totalReach1Plus ?? 0) > 0
-                                ? {
-                                    cost: studyResult.composite.totalCost,
-                                    faceCount: studyResult.composite.selectedFaceIds.length,
-                                    reach1Plus: studyResult.composite.totalReach1Plus ?? 0,
-                                    reachNPlus: studyResult.composite.totalReachNPlus ?? null,
-                                  }
-                                : null,
-                          }
-                        : null,
-                    }
-                  : null;
                 return {
                   campaignName:
                     commercial.campaignName?.trim() ||
@@ -909,20 +863,19 @@ export function PlanCart({
                     draft.planning?.strategy?.summary ||
                     draft.planning?.brief?.summary ||
                     null,
+                  targetDescription: draft.audiencePlan?.targetAudience || null,
+                  studyId: modelControls.studyId ?? null,
                   countryCode: draft.country || 'NG',
                   currency: draft.currency || 'NGN',
                   flightStart: draft.window.startDate || null,
                   flightEnd: draft.window.endDate || null,
                   budget: parseAmount(draft.budget),
                   commercial,
-                  audience: audiencePayload,
                   faces: shortlist.map((item) => ({
                     siteId: item.ref.siteId,
                     faceId: item.ref.faceId,
                     startDate: draft.window.startDate || null,
                     endDate: draft.window.endDate || null,
-                    indicativeMediaCost:
-                      item.estimate?.status === 'ready' ? item.estimate.amount : null,
                   })),
                 };
               };

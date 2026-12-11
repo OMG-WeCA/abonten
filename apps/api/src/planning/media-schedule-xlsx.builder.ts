@@ -309,15 +309,26 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   const statusLower = input.versionStatus.toLowerCase();
   const isIndicativeDraft = Boolean(input.isIndicativeDraft || statusLower === 'indicative_draft');
   const isApprovedOrConfirmed = statusLower === 'approved' || statusLower === 'confirmed';
+  const unpricedCount = summary.unpricedLineCount ?? summary.lines.filter((l) => l.rateOnRequest).length;
+  const unavailableCount = summary.lines.filter((l) => l.effectiveHoldStatus === 'unavailable').length;
+  const availableCount = summary.lines.length - unavailableCount;
+  const draftAvailNote =
+    unavailableCount > 0
+      ? `${availableCount}/${summary.lines.length} Available · ${unavailableCount} Held by another buyer or Booked (swap unavailable boards before sending)`
+      : `${availableCount}/${summary.lines.length} Available for these dates (no holds placed yet)`;
+  const unpricedNote =
+    unpricedCount > 0
+      ? ` · ${unpricedCount} ${unpricedCount === 1 ? 'board' : 'boards'} rate on request (excluded from totals)`
+      : '';
   const deadlineCopy = isIndicativeDraft
-    ? 'INDICATIVE BUYING INTENTION · DRAFT STRATEGY — Partner holds have not been placed yet; availability and rates remain subject to partner confirmation.'
+    ? `INDICATIVE BUYING INTENTION · ${draftAvailNote}${unpricedNote}`
     : statusLower === 'confirmed'
-      ? `Bookings confirmed for Plan v${input.versionNumber} · Inventory locked`
+      ? `Bookings confirmed for Plan v${input.versionNumber} · Inventory locked${unpricedNote}`
       : statusLower === 'approved'
-        ? `Approved${input.approvedAtIso ? ` on ${formatMarketTimestamp(input.approvedAtIso, summary.countryCode)}` : ''} · Confirm exact v${input.versionNumber} bookings by ${formattedDeadline} or partner holds lapse`
+        ? `Approved${input.approvedAtIso ? ` on ${formatMarketTimestamp(input.approvedAtIso, summary.countryCode)}` : ''} · Confirm exact v${input.versionNumber} bookings by ${formattedDeadline} or partner holds lapse${unpricedNote}`
         : deadlineIso
-          ? `Approve by ${formattedDeadline} or partner holds lapse`
-          : 'Partner holds pending — confirm option window before client sign-off';
+          ? `Approve by ${formattedDeadline} or partner holds lapse${unpricedNote}`
+          : `Partner holds pending — confirm option window before client sign-off${unpricedNote}`;
 
   // #1119 & #1121: Under principal_margin, omit vendor Rate Card column on client copies
   // (client sees only their agreed Client Media Rate — never a fabricated vendor reference rate).
@@ -454,12 +465,17 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     const rowIdx = r;
     const durationText = `${line.billingQuantity} ${line.billingUnit}${line.billingQuantity !== 1 ? 's' : ''} (${line.flightDays}d)`;
     const litText = line.illuminated === true ? 'Lit' : line.illuminated === false ? 'Unlit' : 'TBC';
-    const holdText = line.holdExpiresAt
-      ? `${line.effectiveHoldStatus.toUpperCase()} · exp ${formatMarketTimestamp(line.holdExpiresAt, summary.countryCode)}`
-      : line.effectiveHoldStatus.toUpperCase();
+    const holdText = line.availabilityLabel
+      ? line.holdExpiresAt
+        ? `${line.availabilityLabel} · exp ${formatMarketTimestamp(line.holdExpiresAt, summary.countryCode)}`
+        : line.availabilityLabel
+      : line.holdExpiresAt
+        ? `${line.effectiveHoldStatus.toUpperCase()} · exp ${formatMarketTimestamp(line.holdExpiresAt, summary.countryCode)}`
+        : line.effectiveHoldStatus.toUpperCase();
     const gpsText = line.gps
       ? `${line.gps.latitude.toFixed(4)}, ${line.gps.longitude.toFixed(4)}${line.photoUrl ? ` | ${line.photoUrl}` : ''}`
       : (line.photoUrl ?? '');
+    const isUnpriced = line.rateOnRequest === true;
 
     const rowCells: CellSpec[] = [
       { type: 'num', value: i + 1, style: S_TEXT },
@@ -477,22 +493,40 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
       { type: 'str', value: line.startDate ?? '', style: S_TEXT },
       { type: 'str', value: inclusiveEndDate(line.endDate), style: S_TEXT },
       { type: 'str', value: durationText, style: S_TEXT },
-      ...(showRateCardCol ? [{ type: 'num' as const, value: line.rateCardTotal, style: S_NUM }] : []),
-      { type: 'num', value: line.clientMediaTotal, style: S_NUM },
-      { type: 'num', value: line.productionCost, style: S_NUM },
+      ...(showRateCardCol
+        ? [
+            isUnpriced
+              ? ({ type: 'str' as const, value: 'Rate on request', style: S_WARN })
+              : ({ type: 'num' as const, value: line.rateCardTotal, style: S_NUM }),
+          ]
+        : []),
+      isUnpriced
+        ? { type: 'str', value: 'Rate on request', style: S_WARN }
+        : { type: 'num', value: line.clientMediaTotal, style: S_NUM },
+      isUnpriced
+        ? { type: 'str', value: '—', style: S_TEXT }
+        : { type: 'num', value: line.productionCost, style: S_NUM },
       {
         type: 'str',
         value: line.permitMode === 'pass_through' ? 'Pass-through' : 'Included in vendor rate',
         style: S_TEXT,
       },
-      { type: 'num', value: line.permitCost, style: S_NUM },
+      isUnpriced
+        ? { type: 'str', value: '—', style: S_TEXT }
+        : { type: 'num', value: line.permitCost, style: S_NUM },
+      isUnpriced
+        ? { type: 'str', value: 'Rate on request', style: S_WARN }
+        : {
+            type: 'formula',
+            formula: `${COL_CLIENT_MEDIA}${rowIdx}+${COL_PROD}${rowIdx}+${COL_PERMIT_COST}${rowIdx}`,
+            cached: line.lineClientSubtotal,
+            style: S_NUM,
+          },
       {
-        type: 'formula',
-        formula: `${COL_CLIENT_MEDIA}${rowIdx}+${COL_PROD}${rowIdx}+${COL_PERMIT_COST}${rowIdx}`,
-        cached: line.lineClientSubtotal,
-        style: S_NUM,
+        type: 'str',
+        value: holdText,
+        style: line.effectiveHoldStatus === 'unavailable' ? S_WARN : S_TEXT,
       },
-      { type: 'str', value: holdText, style: S_TEXT },
       { type: 'str', value: gpsText, style: S_TEXT },
       { type: 'str', value: line.clientNote, style: S_TEXT },
     ];
@@ -500,17 +534,23 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     if (isAgency) {
       const agencyLine = line as AgencyPlanCommercialLine;
       rowCells.push(
-        { type: 'num', value: agencyLine.agencyBuyTotal, style: S_NUM },
-        { type: 'num', value: agencyLine.agencyDiscountPct / 100, style: S_PCT },
-        {
-          type: 'formula',
-          formula:
-            summary.commercialModel === 'principal_margin'
-              ? `${COL_CLIENT_MEDIA}${rowIdx}-${colAgencyBuy}${rowIdx}`
-              : '0',
-          cached: agencyLine.agencyMargin,
-          style: S_NUM,
-        },
+        isUnpriced
+          ? { type: 'str', value: 'Rate on request', style: S_WARN }
+          : { type: 'num', value: agencyLine.agencyBuyTotal, style: S_NUM },
+        isUnpriced
+          ? { type: 'str', value: '—', style: S_TEXT }
+          : { type: 'num', value: agencyLine.agencyDiscountPct / 100, style: S_PCT },
+        isUnpriced
+          ? { type: 'str', value: 'Rate on request', style: S_WARN }
+          : {
+              type: 'formula',
+              formula:
+                summary.commercialModel === 'principal_margin'
+                  ? `${COL_CLIENT_MEDIA}${rowIdx}-${colAgencyBuy}${rowIdx}`
+                  : '0',
+              cached: agencyLine.agencyMargin,
+              style: S_NUM,
+            },
         { type: 'str', value: agencyLine.internalNote, style: S_TEXT },
       );
     }

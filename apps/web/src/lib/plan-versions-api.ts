@@ -221,19 +221,19 @@ export interface WorkingDraftExportPayload {
   clientName?: string | null;
   clientOrgId?: string | null;
   strategySummary?: string | null;
+  targetDescription?: string | null;
+  studyId?: string | null;
   countryCode?: string | null;
   currency?: string | null;
   flightStart?: string | null;
   flightEnd?: string | null;
   budget?: number | null;
   commercial?: PlanCommercialConfig | null;
-  audience?: PlanVersionAudienceSnapshot | null;
   faces: Array<{
     siteId: string;
     faceId: string;
     startDate?: string | null;
     endDate?: string | null;
-    indicativeMediaCost?: number | null;
   }>;
 }
 

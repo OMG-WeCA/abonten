@@ -420,4 +420,86 @@ describe('Step 5: Editable .pptx Client Pitch Pack & Cost-vs-Reach Chart (#1077-
     assert.equal(allXml.includes('6,111,111'), false);
     assert.equal(allXml.includes('SECRET_BUY_NOTE_NEVER_EXPORT'), false);
   });
+
+  it('flags unpriced boards as Rate on request (excluded from totals/CPM) and surfaces conflicting availability (#1191)', () => {
+    const agencyCommercial = computePlanCommercialSummary({
+      currency: 'NGN',
+      countryCode: 'NG',
+      budgetAmount: 20_000_000,
+      budgetBasis: 'media_and_production',
+      commercialModel: 'transparent_fee',
+      agencyFeePct: 15,
+      vatPct: 7.5,
+      arconVettingFee: 0,
+      fxRef: 'NGN native',
+      audience: { modeledOts: 2_000_000, reach1Plus: 500_000, reachNPlus: 200_000 },
+      lines: [
+        {
+          siteId: 's-1',
+          faceId: 'f-1',
+          siteName: 'Ozumba Mbadiwe LED',
+          faceName: 'Face A',
+          vendorName: 'Accra Outdoor Media',
+          market: 'Lagos',
+          format: 'digital_led',
+          flightDays: 28,
+          billingUnit: 'week',
+          billingQuantity: 4,
+          rateCardTotal: 5_000_000,
+          agencyBuyTotal: 5_000_000,
+          startDate: '2026-12-11',
+          endDate: '2027-01-08',
+          holdStatus: 'not_held',
+          availabilityLabel: 'Available',
+        },
+        {
+          siteId: 's-2',
+          faceId: 'f-2',
+          siteName: 'Accra GHS Board Without NGN Card',
+          faceName: 'Face A',
+          vendorName: 'Accra Outdoor Media',
+          market: 'Accra',
+          format: 'static',
+          flightDays: 28,
+          billingUnit: 'month',
+          billingQuantity: 1,
+          rateCardTotal: 99_999, // ignored because rateOnRequest=true
+          agencyBuyTotal: 99_999,
+          startDate: '2026-12-11',
+          endDate: '2027-01-08',
+          holdStatus: 'unavailable',
+          availabilityLabel: 'Held by another buyer',
+          rateOnRequest: true,
+        },
+      ],
+    });
+
+    assert.equal(agencyCommercial.unpricedLineCount, 1);
+    assert.equal(agencyCommercial.mediaSubtotal, 5_000_000);
+    assert.equal(agencyCommercial.mediaCpm, null); // withheld so unpriced board doesn't understate CPM
+
+    const pptxBuf = buildPitchDeckPptx({
+      versionNumber: 0,
+      versionStatus: 'indicative_draft',
+      isIndicativeDraft: true,
+      lockedAtIso: '2026-12-11T00:05:00Z',
+      campaignName: 'VI Conflict & Unpriced Check',
+      agencyName: 'mediaReach OMD Lagos',
+      clientName: 'Unilever West Africa',
+      flightStart: '2026-12-11',
+      flightEnd: '2027-01-08',
+      earliestHoldExpiresAt: null,
+      agencyCommercial,
+      audience: null,
+    });
+    const pptxXml = Object.entries(readZipEntries(pptxBuf))
+      .filter(([k]) => k.startsWith('ppt/slides/slide') && k.endsWith('.xml'))
+      .map(([, v]) => v)
+      .join('\n');
+    assert.equal(pptxXml.includes('Rate on request'), true);
+    assert.equal(pptxXml.includes('1 board rate on request'), true);
+    assert.equal(pptxXml.includes('Held by another buyer'), true);
+    assert.equal(pptxXml.includes('1/2 Available'), true);
+    assert.equal(pptxXml.includes('99,999'), false);
+  });
 });

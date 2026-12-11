@@ -163,6 +163,10 @@ export interface PlanCommercialLineInput {
   endDate?: string;
   holdStatus?: PlanHoldStatus;
   holdExpiresAt?: string | null;
+  /** Optional explicit availability status label (e.g. 'Available', 'Held by another buyer', 'Booked'). */
+  availabilityLabel?: string | null;
+  /** True when no verified same-currency rate card exists; line is excluded from monetary totals & CPM (#1191). */
+  rateOnRequest?: boolean;
   isMustHave?: boolean;
   /** Agency-internal commercial note (buying terms, concessions). NEVER exposed to clients. */
   internalNote?: string;
@@ -235,6 +239,8 @@ export interface AgencyPlanCommercialLine {
   holdStatus: PlanHoldStatus;
   effectiveHoldStatus: PlanHoldStatus;
   holdExpiresAt: string | null;
+  availabilityLabel?: string | null;
+  rateOnRequest?: boolean;
   isMustHave: boolean;
   /** INTERNAL ONLY — buying terms, vendor concessions. Stripped in ClientPlanCommercialLine. */
   internalNote: string;
@@ -278,6 +284,8 @@ export interface PlanCommercialSummary {
   effectiveAgencyFeePct: number;
   vatPct: number;
   lines: AgencyPlanCommercialLine[];
+  /** Count of faces lacking a verified same-currency rate card (excluded from totals & CPM, #1191). */
+  unpricedLineCount?: number;
   rateCardSubtotal: number;
   /** INTERNAL ONLY — sum of agencyBuyTotal across lines. */
   agencyBuySubtotal: number;
@@ -379,33 +387,37 @@ export function computePlanCommercialSummary(
 
   const lines: AgencyPlanCommercialLine[] = input.lines.map((raw) => {
     const qty = raw.billingQuantity > 0 && Number.isFinite(raw.billingQuantity) ? raw.billingQuantity : 1;
-    const rateCardTotal = nonNegative(raw.rateCardTotal);
-    const agencyBuyTotal = nonNegative(raw.agencyBuyTotal);
+    const rateOnRequest = raw.rateOnRequest === true;
+    const rateCardTotal = rateOnRequest ? 0 : nonNegative(raw.rateCardTotal);
+    const agencyBuyTotal = rateOnRequest ? 0 : nonNegative(raw.agencyBuyTotal);
 
     // Transparent fee passes through agencyBuyTotal at zero markup.
     // Principal margin uses explicit clientMediaTotal when supplied, otherwise rateCardTotal.
-    const clientMediaTotal =
-      commercialModel === 'transparent_fee'
+    const clientMediaTotal = rateOnRequest
+      ? 0
+      : commercialModel === 'transparent_fee'
         ? agencyBuyTotal
         : raw.clientMediaTotal !== undefined && raw.clientMediaTotal !== null
           ? nonNegative(raw.clientMediaTotal)
           : rateCardTotal;
 
     const agencyMargin =
-      commercialModel === 'principal_margin'
+      !rateOnRequest && commercialModel === 'principal_margin'
         ? roundMoney(clientMediaTotal - agencyBuyTotal)
         : 0;
 
     const agencyDiscountPct =
-      rateCardTotal > 0 && agencyBuyTotal < rateCardTotal
+      !rateOnRequest && rateCardTotal > 0 && agencyBuyTotal < rateCardTotal
         ? Math.round(((rateCardTotal - agencyBuyTotal) / rateCardTotal) * 1000) / 10
         : 0;
 
-    const productionCost = nonNegative(raw.productionCost);
+    const productionCost = rateOnRequest ? 0 : nonNegative(raw.productionCost);
     const permitMode: PlanPermitMode =
       raw.permitMode === 'pass_through' ? 'pass_through' : 'included';
-    const permitCost = permitMode === 'pass_through' ? nonNegative(raw.permitCost) : 0;
-    const lineClientSubtotal = roundMoney(clientMediaTotal + productionCost + permitCost);
+    const permitCost = rateOnRequest ? 0 : permitMode === 'pass_through' ? nonNegative(raw.permitCost) : 0;
+    const lineClientSubtotal = rateOnRequest
+      ? 0
+      : roundMoney(clientMediaTotal + productionCost + permitCost);
 
     const holdStatus: PlanHoldStatus = raw.holdStatus ?? 'not_held';
     const holdExpiresAt = raw.holdExpiresAt ?? null;
@@ -444,6 +456,8 @@ export function computePlanCommercialSummary(
       holdStatus,
       effectiveHoldStatus,
       holdExpiresAt,
+      ...(raw.availabilityLabel ? { availabilityLabel: raw.availabilityLabel } : {}),
+      ...(rateOnRequest ? { rateOnRequest: true } : {}),
       isMustHave: raw.isMustHave === true,
       internalNote: (raw.internalNote ?? raw.notes ?? '').trim(),
       clientNote: (raw.clientNote ?? '').trim(),
@@ -531,11 +545,19 @@ export function computePlanCommercialSummary(
       ? input.audience.reachNPlus
       : null;
 
-  const mediaCpm = modeledOts !== null ? Math.round(mediaSubtotal / (modeledOts / 1000)) : null;
+  const unpricedLineCount = lines.filter((l) => l.rateOnRequest).length;
+  const mediaCpm =
+    unpricedLineCount === 0 && modeledOts !== null
+      ? Math.round(mediaSubtotal / (modeledOts / 1000))
+      : null;
   const costPerThousandTarget1Plus =
-    reach1Plus !== null ? Math.round(mediaSubtotal / (reach1Plus / 1000)) : null;
+    unpricedLineCount === 0 && reach1Plus !== null
+      ? Math.round(mediaSubtotal / (reach1Plus / 1000))
+      : null;
   const costPerThousandTargetNPlus =
-    reachNPlus !== null ? Math.round(mediaSubtotal / (reachNPlus / 1000)) : null;
+    unpricedLineCount === 0 && reachNPlus !== null
+      ? Math.round(mediaSubtotal / (reachNPlus / 1000))
+      : null;
 
   let heldCount = 0;
   let confirmedCount = 0;
@@ -599,6 +621,7 @@ export function computePlanCommercialSummary(
     effectiveAgencyFeePct,
     vatPct,
     lines,
+    ...(unpricedLineCount > 0 ? { unpricedLineCount } : {}),
     rateCardSubtotal,
     agencyBuySubtotal,
     mediaSubtotal,
@@ -673,6 +696,8 @@ export function projectClientCommercialSummary(
     holdStatus: line.holdStatus,
     effectiveHoldStatus: line.effectiveHoldStatus,
     holdExpiresAt: line.holdExpiresAt,
+    ...(line.availabilityLabel ? { availabilityLabel: line.availabilityLabel } : {}),
+    ...(line.rateOnRequest ? { rateOnRequest: true } : {}),
     isMustHave: line.isMustHave,
     clientNote: line.clientNote,
   }));
@@ -690,6 +715,7 @@ export function projectClientCommercialSummary(
     effectiveAgencyFeePct: summary.effectiveAgencyFeePct,
     vatPct: summary.vatPct,
     lines: clientLines,
+    ...(summary.unpricedLineCount ? { unpricedLineCount: summary.unpricedLineCount } : {}),
     rateCardSubtotal: summary.rateCardSubtotal,
     mediaSubtotal: summary.mediaSubtotal,
     productionSubtotal: summary.productionSubtotal,

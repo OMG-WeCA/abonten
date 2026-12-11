@@ -383,4 +383,93 @@ describe('Step 4: Server-side .xlsx Media Schedule (#1030, #1037, #1040, #1048, 
     assert.equal(allXml.includes('LASAA'), false);
     assert.equal(allXml.includes('ARCON'), false);
   });
+
+  it('prints Rate on request for unpriced boards, excludes them from totals/CPM, and shows live availability labels (#1191)', () => {
+    const draftCommercial = computePlanCommercialSummary({
+      currency: 'NGN',
+      countryCode: 'NG',
+      budgetAmount: 10_000_000,
+      budgetBasis: 'media_and_production',
+      commercialModel: 'transparent_fee',
+      agencyFeePct: 8,
+      vatPct: 7.5,
+      arconVettingFee: 0,
+      nowMs: BASE_NOW,
+      audience: {
+        modeledOts: 1_500_000,
+        reach1Plus: 400_000,
+        reachNPlus: 190_000,
+        targetThreshold: 4,
+        avgFrequency: 3.75,
+      },
+      lines: [
+        {
+          siteId: '00000000-0000-4000-8000-000000000071',
+          faceId: '00000000-0000-4000-8000-000000000171',
+          siteName: 'Ikeja Priced Unipole',
+          faceName: 'Face A',
+          vendorName: 'Lagos Metro Boards Ltd',
+          market: 'Ikeja',
+          format: 'static',
+          flightDays: 28,
+          billingUnit: 'month',
+          billingQuantity: 1,
+          rateCardTotal: 4_000_000,
+          agencyBuyTotal: 4_000_000,
+          startDate: '2027-01-01',
+          endDate: '2027-01-29',
+          holdStatus: 'not_held',
+          availabilityLabel: 'Available',
+        },
+        {
+          siteId: '00000000-0000-4000-8000-000000000072',
+          faceId: '00000000-0000-4000-8000-000000000172',
+          siteName: 'Accra Unpriced In NGN Plan',
+          faceName: 'Face B',
+          vendorName: 'Accra Outdoor Media',
+          market: 'Accra',
+          format: 'digital_led',
+          flightDays: 28,
+          billingUnit: 'month',
+          billingQuantity: 1,
+          rateCardTotal: 99_999,
+          agencyBuyTotal: 99_999,
+          rateOnRequest: true,
+          startDate: '2027-01-01',
+          endDate: '2027-01-29',
+          holdStatus: 'unavailable',
+          availabilityLabel: 'Held by another buyer',
+        },
+      ],
+    });
+
+    assert.equal(draftCommercial.unpricedLineCount, 1);
+    assert.equal(draftCommercial.mediaSubtotal, 4_000_000);
+    assert.equal(draftCommercial.mediaCpm, null);
+
+    const entries = readZipEntries(
+      buildMediaScheduleXlsx({
+        view: 'client',
+        isIndicativeDraft: true,
+        versionNumber: 0,
+        versionStatus: 'indicative_draft',
+        lockedAtIso: '2026-12-10T10:00:00Z',
+        campaignName: 'Working Draft Mix',
+        agencyName: 'mediaReach OMD Lagos',
+        clientName: 'Unilever West Africa',
+        flightStart: '2027-01-01',
+        flightEnd: '2027-01-29',
+        earliestHoldExpiresAt: null,
+        agencyCommercial: draftCommercial,
+        audience: null,
+      }),
+    );
+    const s1 = entries['xl/worksheets/sheet1.xml'];
+    assert.equal(s1.includes('Rate on request'), true);
+    assert.equal(s1.includes('Held by another buyer'), true);
+    assert.equal(s1.includes('1/2 Available'), true);
+    assert.equal(s1.includes('1 board rate on request (excluded from totals)'), true);
+    assert.equal(s1.includes('99999'), false);
+    assert.equal(s1.includes('<v>4000000</v>'), true);
+  });
 });
