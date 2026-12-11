@@ -383,7 +383,7 @@ export function buildPitchDeckPptx(input: PitchDeckPptxInput): Buffer {
       : '';
   const draftAvailabilitySummary =
     unavailableCount > 0
-      ? `${availableCount}/${c.lines.length} Available · ${unavailableCount} Held by another buyer or Booked (swap unavailable boards)`
+      ? `${availableCount}/${c.lines.length} Available · ${unavailableCount} unavailable`
       : `${availableCount}/${c.lines.length} Available for flight dates · Holds not placed yet`;
   const deadlineText = isIndicativeDraft
     ? `INDICATIVE BUYING INTENTION · ${draftAvailabilitySummary}${unpricedBannerSuffix}`

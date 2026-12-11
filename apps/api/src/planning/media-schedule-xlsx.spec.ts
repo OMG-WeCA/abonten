@@ -467,7 +467,8 @@ describe('Step 4: Server-side .xlsx Media Schedule (#1030, #1037, #1040, #1048, 
     const s1 = entries['xl/worksheets/sheet1.xml'];
     assert.equal(s1.includes('Rate on request'), true);
     assert.equal(s1.includes('Held by another buyer'), true);
-    assert.equal(s1.includes('1/2 Available'), true);
+    assert.equal(s1.includes('1/2 Available · 1 unavailable'), true);
+    assert.equal(s1.includes('swap unavailable'), false);
     assert.equal(s1.includes('1 board rate on request (excluded from totals)'), true);
     assert.equal(s1.includes('99999'), false);
     assert.equal(s1.includes('<v>4000000</v>'), true);

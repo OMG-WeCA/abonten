@@ -314,7 +314,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   const availableCount = summary.lines.length - unavailableCount;
   const draftAvailNote =
     unavailableCount > 0
-      ? `${availableCount}/${summary.lines.length} Available · ${unavailableCount} Held by another buyer or Booked (swap unavailable boards before sending)`
+      ? `${availableCount}/${summary.lines.length} Available · ${unavailableCount} unavailable`
       : `${availableCount}/${summary.lines.length} Available for these dates (no holds placed yet)`;
   const unpricedNote =
     unpricedCount > 0

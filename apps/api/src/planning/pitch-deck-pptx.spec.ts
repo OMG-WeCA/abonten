@@ -499,7 +499,8 @@ describe('Step 5: Editable .pptx Client Pitch Pack & Cost-vs-Reach Chart (#1077-
     assert.equal(pptxXml.includes('Rate on request'), true);
     assert.equal(pptxXml.includes('1 board rate on request'), true);
     assert.equal(pptxXml.includes('Held by another buyer'), true);
-    assert.equal(pptxXml.includes('1/2 Available'), true);
+    assert.equal(pptxXml.includes('1/2 Available · 1 unavailable'), true);
+    assert.equal(pptxXml.includes('swap unavailable'), false);
     assert.equal(pptxXml.includes('99,999'), false);
   });
 });
