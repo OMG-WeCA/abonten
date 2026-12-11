@@ -188,6 +188,34 @@ export async function downloadPlanPitchDeckPptx(
   URL.revokeObjectURL(url);
 }
 
+export async function downloadPitchDeckPdf(
+  versionId: string,
+  orgId?: string,
+  fallbackFilename?: string,
+): Promise<void> {
+  const res = await apiFetch(
+    `/api/planning/v1/plans/versions/${encodeURIComponent(versionId)}/pitch-deck.pdf`,
+    {
+      headers: {
+        ...(orgId ? { 'X-Org-Id': orgId } : {}),
+      },
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Could not download PDF pitch pack (HTTP ${res.status}).`);
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') ?? '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match?.[1] ?? fallbackFilename ?? 'client-pitch-pack.pdf';
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export async function downloadPlanCostReachChartSvg(
   versionId: string,
   orgId?: string,
@@ -292,6 +320,18 @@ export function downloadDraftPitchDeckPptx(
     '/api/planning/v1/plans/draft-export/pitch-deck.pptx',
     payload,
     'buying-intention-strategy-pack.pptx',
+    orgId,
+  );
+}
+
+export function downloadDraftPitchDeckPdf(
+  payload: WorkingDraftExportPayload,
+  orgId?: string,
+): Promise<void> {
+  return triggerPostBlobDownload(
+    '/api/planning/v1/plans/draft-export/pitch-deck.pdf',
+    payload,
+    'buying-intention-strategy-pack.pdf',
     orgId,
   );
 }

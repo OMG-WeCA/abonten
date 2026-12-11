@@ -8,6 +8,11 @@ import {
   type ClientPlanCommercialSummary,
   type PlanCommercialSummary,
 } from './plan-commercial';
+import {
+  formatAsTierLabel,
+  formatPlanningObjectiveLabel,
+  projectClientAudienceSnapshot,
+} from './cost-reach-chart.builder';
 import { buildZipBuffer, safeExcelText, xmlEscape } from './ooxml-zip';
 
 export interface MediaScheduleXlsxInput {
@@ -333,8 +338,12 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   // #1119 & #1121: Under principal_margin, omit vendor Rate Card column on client copies
   // (client sees only their agreed Client Media Rate — never a fabricated vendor reference rate).
   const showRateCardCol = isAgency || summary.commercialModel !== 'principal_margin';
-  const totalCols = (showRateCardCol ? 20 : 19) + (isAgency ? 4 : 0) + flightGrid.slots.length;
+  const baseClientCols = showRateCardCol ? 20 : 19;
+  const abontenModelCols = 4; // AS Tier, ADTM Demand, Viewability Fit, ACS Pick
+  const totalCols = baseClientCols + abontenModelCols + (isAgency ? 4 : 0) + flightGrid.slots.length;
   const lastColLetter = colLetter(totalCols);
+  const faceScores = input.audience?.abontenModels?.faceScores ?? null;
+  const hasModelsData = Boolean(input.audience?.abontenModels);
 
   const paddedBannerRow = (text: string, style: number): CellSpec[] => [
     { type: 'str', value: text, style },
@@ -432,6 +441,10 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     { type: 'str', value: 'Hold Status & Expiry', style: S_TH },
     { type: 'str', value: 'GPS / Photo Ref', style: S_TH },
     { type: 'str', value: 'Client Note', style: S_TH },
+    { type: 'str', value: 'AS Tier', style: S_TH },
+    { type: 'str', value: 'ADTM Demand', style: S_TH },
+    { type: 'str', value: 'Viewability Fit', style: S_TH },
+    { type: 'str', value: 'ACS Pick', style: S_TH },
   ];
 
   const COL_RATE_CARD = showRateCardCol ? colLetter(12) : ''; // L when shown
@@ -443,8 +456,9 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
   let colAgencyBuy = '';
   let colAgencyMargin = '';
   if (isAgency) {
-    colAgencyBuy = colLetter(21); // U
-    colAgencyMargin = colLetter(23); // W
+    const agencyStartCol = baseClientCols + abontenModelCols + 1;
+    colAgencyBuy = colLetter(agencyStartCol);
+    colAgencyMargin = colLetter(agencyStartCol + 2);
     headerCells.push(
       { type: 'str', value: `Agency Buy Rate (${summary.currency})`, style: S_INTERNAL_TH },
       { type: 'str', value: 'Agency Discount %', style: S_INTERNAL_TH },
@@ -529,6 +543,27 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
       },
       { type: 'str', value: gpsText, style: S_TEXT },
       { type: 'str', value: line.clientNote, style: S_TEXT },
+      ...(() => {
+        const fs = faceScores?.[line.faceId];
+        return [
+          { type: 'str' as const, value: formatAsTierLabel(fs?.asTier), style: S_TEXT },
+          {
+            type: 'str' as const,
+            value: fs?.directionalDemand != null ? `${Math.round(fs.directionalDemand)}/100` : '—',
+            style: S_TEXT,
+          },
+          {
+            type: 'str' as const,
+            value: fs?.viewabilityFit != null ? `${Math.round(fs.viewabilityFit)}/100` : '—',
+            style: S_TEXT,
+          },
+          {
+            type: 'str' as const,
+            value: fs ? (fs.isAcsPick ? 'Yes' : 'No') : hasModelsData ? 'No' : '—',
+            style: S_TEXT,
+          },
+        ];
+      })(),
     ];
 
     if (isAgency) {
@@ -613,6 +648,10 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
         summary.mediaSubtotal + summary.productionSubtotal + summary.permitPassThroughSubtotal,
       style: S_TOTAL_NUM,
     },
+    { type: 'str', value: '', style: S_TOTAL_LABEL },
+    { type: 'str', value: '', style: S_TOTAL_LABEL },
+    { type: 'str', value: '', style: S_TOTAL_LABEL },
+    { type: 'str', value: '', style: S_TOTAL_LABEL },
     { type: 'str', value: '', style: S_TOTAL_LABEL },
     { type: 'str', value: '', style: S_TOTAL_LABEL },
     { type: 'str', value: '', style: S_TOTAL_LABEL },
@@ -840,6 +879,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     5, 42, 26, 18, 14, 12, 10, 12, 12, 14, 16,
     ...(showRateCardCol ? [16] : []),
     18, 16, 22, 16, 18, 30, 24, 26,
+    13, 14, 14, 11,
     ...(isAgency ? [18, 14, 18, 28] : []),
     ...flightGrid.slots.map(() => (flightGrid.cadence === 'monthly' ? 7 : 5)),
   ];
@@ -974,7 +1014,9 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     ),
   );
 
-  const aud = input.audience;
+  const aud = isAgency
+    ? input.audience
+    : projectClientAudienceSnapshot(input.agencyCommercial, input.audience);
   const audRows: [string, CellSpec, string][] = [
     ['Target Audience', { type: 'str', value: aud?.targetDescription || 'All modeled adults', style: S_TEXT }, 'Primary optimization target'],
     ['1+ Modeled Reach', aud?.reach1Plus != null ? { type: 'num', value: Math.round(aud.reach1Plus), style: S_NUM } : { type: 'str', value: 'Not modeled', style: S_TEXT }, 'Distinct modeled people with >= 1 OTS'],
@@ -1010,6 +1052,92 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
         { type: 'str', value: label, style: S_TEXT },
         valCell,
         { type: 'str', value: note, style: S_TEXT },
+      ]),
+    );
+  }
+
+  // Abonten Models Summary (ADTM · AS · AAM · ACS) section — distinct model diagnostics not already in the table above
+  r2++;
+  sheet2Rows.push(
+    renderRowXml(
+      r2++,
+      [
+        { type: 'str', value: 'ABONTEN MODELS SUMMARY (ADTM · AS · AAM · ACS)', style: S_TH },
+        { type: 'str', value: 'Metric / Mix', style: S_TH },
+        { type: 'str', value: 'Model Diagnostics', style: S_TH },
+      ],
+      22,
+    ),
+  );
+
+  const am = aud?.abontenModels ?? null;
+  const adtm = am?.adtm;
+  const asMod = am?.as;
+  const aam = am?.aam;
+  const acs = am?.acs;
+  const aamThresh = aam?.targetThreshold ?? aud?.targetThreshold ?? 4;
+
+  const fmtInt = (n: number | null | undefined) =>
+    typeof n === 'number' && Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : '—';
+  const fmtPct = (n: number | null | undefined) =>
+    typeof n === 'number' && Number.isFinite(n) ? `${n.toFixed(1)}%` : '—';
+
+  const asTierParts = asMod
+    ? [
+        asMod.primeCount > 0 ? `${asMod.primeCount} Prime` : null,
+        asMod.strongCount > 0 ? `${asMod.strongCount} Strong` : null,
+        asMod.selectiveCount > 0 ? `${asMod.selectiveCount} Selective` : null,
+        asMod.watchCount > 0 ? `${asMod.watchCount} Watch` : null,
+        asMod.unscoredCount > 0 ? `${asMod.unscoredCount} Unscored` : null,
+      ].filter(Boolean)
+    : [];
+  const asMixText =
+    asTierParts.length > 0 ? asTierParts.join(' · ') : 'Run corridor forecast to score boards';
+  const asAvgText =
+    asMod && (asMod.avgDirectionalDemand != null || asMod.avgViewabilityFit != null)
+      ? `Avg Demand ${asMod.avgDirectionalDemand != null ? `${Math.round(asMod.avgDirectionalDemand)}/100` : '—'} · Avg Fit ${asMod.avgViewabilityFit != null ? `${Math.round(asMod.avgViewabilityFit)}/100` : '—'}`
+      : 'Two-axis board quality (directional traffic × sightline viewability)';
+
+  const adtmValText = adtm?.corridorRadiusKm != null
+    ? `${adtm.corridorRadiusKm} km corridor · ${fmtInt(adtm.targetPopulation)} target universe`
+    : 'Not modeled';
+  const adtmDiagText = adtm
+    ? [
+        adtm.localPopulation != null ? `Local Residents: ${fmtInt(adtm.localPopulation)}` : null,
+        adtm.feederReachNPlus != null ? `Feeder ${aamThresh}+: +${fmtInt(adtm.feederReachNPlus)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ') || 'Directional road-network traffic flow model'
+    : 'Directional road-network traffic flow model';
+
+  const acsValText = acs
+    ? `${formatPlanningObjectiveLabel(acs.objective)} · ${acs.acsPickCount} ACS ${acs.acsPickCount === 1 ? 'Pick' : 'Picks'}`
+    : 'Not modeled';
+  const acsDiagText = acs || aam?.lowerReach1Plus != null
+    ? [
+        acs?.localCoverageNPlusPct != null ? `Local ${aamThresh}+: ${fmtPct(acs.localCoverageNPlusPct)}` : null,
+        aam?.lowerReach1Plus != null && aam?.higherReach1Plus != null
+          ? `AAM 1+ Sensitivity: ${fmtInt(aam.lowerReach1Plus)} – ${fmtInt(aam.higherReach1Plus)}${aam.lowerReachNPlus != null && aam.higherReachNPlus != null ? ` (${aamThresh}+: ${fmtInt(aam.lowerReachNPlus)} – ${fmtInt(aam.higherReachNPlus)})` : ''}`
+          : null,
+        acs?.frontierKnee
+          ? `Recommended Mix: Save ${Math.round(acs.frontierKnee.spendSavedPct)}% / ${Math.round(acs.frontierKnee.objectiveCapturePct)}% capture (${acs.frontierKnee.faceCount} ${acs.frontierKnee.faceCount === 1 ? 'face' : 'faces'} · ${summary.currency} ${fmtInt(acs.frontierKnee.cost)})`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ') || 'Campaign mix optimization model'
+    : 'Campaign mix optimization model';
+
+  const modelSummaryRows: [string, string, string][] = [
+    ['ADTM — Directional Traffic Model', adtmValText, adtmDiagText],
+    ['AS — Abonten Score (Board Quality)', asMixText, asAvgText],
+    ['ACS — Optimization & AAM Sensitivity', acsValText, acsDiagText],
+  ];
+  for (const [mLabel, mVal, mDiag] of modelSummaryRows) {
+    sheet2Rows.push(
+      renderRowXml(r2++, [
+        { type: 'str', value: mLabel, style: S_TEXT },
+        { type: 'str', value: mVal, style: S_TEXT },
+        { type: 'str', value: mDiag, style: S_TEXT },
       ]),
     );
   }

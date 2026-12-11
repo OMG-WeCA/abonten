@@ -76,6 +76,34 @@ function computeCpt(cost: number, reach1Plus: number): number | null {
   return Math.round((cost * 1000) / reach1Plus);
 }
 
+export function formatAsTierLabel(tier: string | null | undefined): string {
+  switch ((tier ?? '').toLowerCase()) {
+    case 'prime':
+      return 'Prime';
+    case 'strong':
+      return 'Strong';
+    case 'selective':
+      return 'Selective';
+    case 'watch':
+      return 'Watch';
+    default:
+      return 'Unscored';
+  }
+}
+
+export function formatPlanningObjectiveLabel(objective: string | null | undefined): string {
+  switch ((objective ?? '').toLowerCase()) {
+    case 'reach':
+      return 'Maximize Reach';
+    case 'frequency':
+      return 'Maximize Frequency';
+    case 'reach_and_frequency':
+      return 'Reach & Frequency';
+    default:
+      return objective || '—';
+  }
+}
+
 /**
  * Project PlanVersionAudienceSnapshot strictly for client endpoints so under
  * Principal Margin no raw agency buying costs leak through mixComparison (#1037, #1086).
@@ -85,37 +113,64 @@ export function projectClientAudienceSnapshot(
   audience: PlanVersionAudienceSnapshot | null,
 ): PlanVersionAudienceSnapshot | null {
   if (!audience) return null;
-  if (!audience.mixComparison) return audience;
+  if (!audience.mixComparison && !audience.abontenModels?.acs) return audience;
 
   const clientCommercial = projectClientCommercialSummary(agencyCommercial);
   const scale = computeClientInvestmentScale(agencyCommercial, clientCommercial);
   if (Math.abs(scale - 1) < 1e-6) return audience;
 
   const mc = audience.mixComparison;
-  const scaled: PlanMixComparisonSnapshot = {
-    frontier: (mc.frontier ?? []).map((pt) => ({
-      cost: roundMoney(pt.cost * scale),
-      faceCount: pt.faceCount,
-      reach1Plus: pt.reach1Plus,
-      reachNPlus: pt.reachNPlus ?? null,
-    })),
-    efficientMix: mc.efficientMix
-      ? {
-          ...mc.efficientMix,
-          cost: roundMoney(mc.efficientMix.cost * scale),
-        }
-      : null,
-    maxReachMix: mc.maxReachMix
-      ? {
-          ...mc.maxReachMix,
-          cost: roundMoney(mc.maxReachMix.cost * scale),
-        }
-      : null,
-  };
+  const scaledMix: PlanMixComparisonSnapshot | null | undefined = mc
+    ? {
+        frontier: (mc.frontier ?? []).map((pt) => ({
+          cost: roundMoney(pt.cost * scale),
+          faceCount: pt.faceCount,
+          reach1Plus: pt.reach1Plus,
+          reachNPlus: pt.reachNPlus ?? null,
+        })),
+        efficientMix: mc.efficientMix
+          ? {
+              ...mc.efficientMix,
+              cost: roundMoney(mc.efficientMix.cost * scale),
+            }
+          : null,
+        maxReachMix: mc.maxReachMix
+          ? {
+              ...mc.maxReachMix,
+              cost: roundMoney(mc.maxReachMix.cost * scale),
+            }
+          : null,
+      }
+    : mc;
+
+  const am = audience.abontenModels;
+  const scaledModels = am
+    ? {
+        ...am,
+        ...(am.acs
+          ? {
+              acs: {
+                ...am.acs,
+                costPerThousandTarget:
+                  am.acs.costPerThousandTarget != null
+                    ? roundMoney(am.acs.costPerThousandTarget * scale)
+                    : null,
+                frontierKnee: am.acs.frontierKnee
+                  ? {
+                      ...am.acs.frontierKnee,
+                      cost: roundMoney(am.acs.frontierKnee.cost * scale),
+                    }
+                  : am.acs.frontierKnee,
+              },
+            }
+          : {}),
+      }
+    : am;
 
   return {
     ...audience,
-    mixComparison: scaled,
+    ...(mc !== undefined ? { mixComparison: scaledMix } : {}),
+    ...(am !== undefined ? { abontenModels: scaledModels } : {}),
   };
 }
 
@@ -244,7 +299,7 @@ export function resolveClientCostReachSeries(
       `Max-Reach Option (${maxReachMix.faceCount} faces · ${fmtFullMoney(maxReachMix.cost, c.currency)}): ${maxReachMix.reach1Plus.toLocaleString('en-US')} 1+ reach${maxReachMix.costPer1kReach1Plus != null ? ` (${fmtFullMoney(maxReachMix.costPer1kReach1Plus, c.currency)} per 1,000 people reached)` : ''}.`,
     );
     rationaleBullets.push(
-      `Incremental spend beyond the knee (${fmtFullMoney(savedAmount, c.currency)}) enters diminishing returns as corridors overlap.`,
+      `Incremental spend beyond the recommended mix (${fmtFullMoney(savedAmount, c.currency)}) enters diminishing returns as corridors overlap.`,
     );
   } else if (selectedReach > 0) {
     headline = `Selected ${selectedFaces}-face mix delivers ${selectedReach.toLocaleString('en-US')} 1+ reach at ${fmtFullMoney(selectedCost, c.currency)} media spend`;

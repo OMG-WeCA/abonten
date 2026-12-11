@@ -572,15 +572,15 @@ export const REALTIME_COPLANNER_TOOLS: Record<string, unknown>[] = [
     type: 'function',
     name: 'export_media_schedule',
     description:
-      'Immediately download a client-shareable Buying Intention & Strategy Pack (.pptx), Client Media Schedule (.xlsx), Agency Internal Schedule (.xlsx), or Cost-vs-Reach Chart (.svg) — works directly from the current working draft (even before partner holds or version lock) as well as for locked plan versions. Pass strategySummary to include the buying intention and strategy rationale on Slide 1 and the schedule header.',
+      'Immediately download a client-shareable Buying Intention & Strategy Pack (.pptx or .pdf), Client Media Schedule (.xlsx), Agency Internal Schedule (.xlsx), or Cost-vs-Reach Chart (.svg) — works directly from the current working draft (even before partner holds or version lock) as well as for locked plan versions. Pass strategySummary to include the buying intention and strategy rationale on Slide 1 and the schedule header.',
     parameters: {
       type: 'object',
       properties: {
         format: {
           type: 'string',
-          enum: ['pptx_pitch', 'xlsx_client', 'xlsx_agency', 'svg_chart'],
+          enum: ['pptx_pitch', 'pitch_deck_pdf', 'xlsx_client', 'xlsx_agency', 'svg_chart'],
           description:
-            'Use pptx_pitch for a visual Buying Intention & Strategy Pack deck to share with a client, xlsx_client for the client Excel media schedule, xlsx_agency for the agency-internal Excel, or svg_chart for the Cost-vs-Reach curve.',
+            'Use pitch_deck_pdf for a print-ready PDF Strategy Deck, pptx_pitch for an editable PowerPoint Buying Intention & Strategy Pack, xlsx_client for the client Excel media schedule, xlsx_agency for the agency-internal Excel, or svg_chart for the Cost-vs-Reach curve.',
         },
         strategySummary: {
           type: 'string',
@@ -2432,22 +2432,25 @@ export class PlanningRealtimeService {
 
         case 'export_media_schedule': {
           const rawFmt = asString(args.format, 24) || 'pptx_pitch';
-          const fmt: 'xlsx_client' | 'xlsx_agency' | 'pptx_pitch' | 'svg_chart' =
+          const fmt: 'xlsx_client' | 'xlsx_agency' | 'pptx_pitch' | 'pitch_deck_pdf' | 'svg_chart' =
             rawFmt === 'xlsx_client' ||
             rawFmt === 'xlsx_agency' ||
             rawFmt === 'pptx_pitch' ||
+            rawFmt === 'pitch_deck_pdf' ||
             rawFmt === 'svg_chart'
               ? rawFmt
               : 'pptx_pitch';
           const strategySummary = asString(args.strategySummary, 400);
           const formatLabel =
-            fmt === 'pptx_pitch'
-              ? 'Buying Intention & Strategy Pack (.pptx)'
-              : fmt === 'xlsx_agency'
-                ? 'Agency Internal Schedule (.xlsx)'
-                : fmt === 'svg_chart'
-                  ? 'Cost-vs-Reach Chart (.svg)'
-                  : 'Client Media Schedule (.xlsx)';
+            fmt === 'pitch_deck_pdf'
+              ? 'Buying Intention & Strategy Pack (.pdf)'
+              : fmt === 'pptx_pitch'
+                ? 'Buying Intention & Strategy Pack (.pptx)'
+                : fmt === 'xlsx_agency'
+                  ? 'Agency Internal Schedule (.xlsx)'
+                  : fmt === 'svg_chart'
+                    ? 'Cost-vs-Reach Chart (.svg)'
+                    : 'Client Media Schedule (.xlsx)';
           const faceCount = Array.isArray(plan.selectedFaceIds) ? plan.selectedFaceIds.length : 0;
           response = {
             sessionId,

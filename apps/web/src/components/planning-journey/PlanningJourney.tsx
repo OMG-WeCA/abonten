@@ -59,8 +59,10 @@ import {
 } from '../../lib/plan-commercial';
 import {
   downloadDraftCostReachChartSvg,
+  downloadDraftPitchDeckPdf,
   downloadDraftPitchDeckPptx,
   downloadDraftScheduleXlsx,
+  downloadPitchDeckPdf,
   downloadPlanCostReachChartSvg,
   downloadPlanPitchDeckPptx,
   downloadPlanScheduleXlsx,
@@ -1743,6 +1745,8 @@ function Workspace({
           if (latestVer) {
             if (action.format === 'pptx_pitch') {
               await downloadPlanPitchDeckPptx(latestVer.id, orgId);
+            } else if (action.format === 'pitch_deck_pdf') {
+              await downloadPitchDeckPdf(latestVer.id, orgId);
             } else if (action.format === 'svg_chart') {
               await downloadPlanCostReachChartSvg(latestVer.id, orgId);
             } else {
@@ -1763,7 +1767,7 @@ function Workspace({
                 draft.planning?.brief?.summary ||
                 null,
               targetDescription: draft.audiencePlan?.targetAudience || null,
-              studyId: modelControls.studyId ?? null,
+              studyId: study.result?.studyId ?? study.job?.id ?? modelControls.studyId ?? null,
               countryCode: draft.country || 'NG',
               currency: draft.currency || 'NGN',
               flightStart: draft.window.startDate || null,
@@ -1779,6 +1783,8 @@ function Workspace({
             };
             if (action.format === 'pptx_pitch') {
               await downloadDraftPitchDeckPptx(payload, orgId);
+            } else if (action.format === 'pitch_deck_pdf') {
+              await downloadDraftPitchDeckPdf(payload, orgId);
             } else if (action.format === 'svg_chart') {
               await downloadDraftCostReachChartSvg(payload, orgId);
             } else {

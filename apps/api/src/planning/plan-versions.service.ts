@@ -16,12 +16,19 @@ import type {
   OrgPlanSummaryItem,
   OrgPlanSummaryListResponse,
   PartnerHoldExtensionItem,
+  PlanAbontenFaceScore,
+  PlanAbontenModelsSnapshot,
   PlanVersionAudienceSnapshot,
   PlanVersionDraftContext,
   PlanVersionStatus,
   PlanVersionSummaryRecord,
 } from '@abonten/contracts/plan-versions';
 import type { PlanCommercialConfig } from '@abonten/contracts/planning-draft';
+import type {
+  PlanningStudyEvaluation,
+  PlanningStudyJob,
+  PlanningStudyResult,
+} from '@abonten/contracts/planning-study';
 import { DatabaseService } from '../common/database.service';
 import {
   AuditLogEntity,
@@ -179,6 +186,247 @@ function mapBookingStatusToHoldStatus(status: string): PlanHoldStatus {
   }
 }
 
+export function buildAbontenModelsSnapshot(
+  job: PlanningStudyJob,
+  evaluated: PlanningStudyResult | PlanningStudyEvaluation | null,
+  selectedFaceIds: readonly string[],
+): PlanAbontenModelsSnapshot {
+  const baseResult = evaluated ?? job.result;
+  const studyFaces = baseResult?.faces ?? [];
+  const faceById = new Map(studyFaces.map((f) => [f.faceId, f]));
+  const acsPickSet = new Set([
+    ...(baseResult?.composite?.selectedFaceIds ?? []),
+    ...(baseResult?.composite?.frontierKnee?.faceIds ?? []),
+  ]);
+
+  const faceScores: Record<string, PlanAbontenFaceScore> = {};
+  let primeCount = 0;
+  let strongCount = 0;
+  let selectiveCount = 0;
+  let watchCount = 0;
+  let unscoredCount = 0;
+  let demandSum = 0;
+  let demandCount = 0;
+  let fitSum = 0;
+  let fitCount = 0;
+
+  for (const faceId of selectedFaceIds) {
+    const sf = faceById.get(faceId);
+    if (!sf) {
+      unscoredCount += 1;
+      continue;
+    }
+
+    const bestPeriod =
+      (sf.peakTier
+        ? sf.periods.find((p) => p.daypartId === sf.peakTier?.daypartId)
+        : undefined) ??
+      [...sf.periods]
+        .filter((p) => p.directionalDemand != null || p.viewabilityFit != null)
+        .sort((a, b) => (b.directionalDemand ?? -1) - (a.directionalDemand ?? -1))[0] ??
+      sf.periods[0];
+
+    const asTier = sf.peakTier?.tier ?? bestPeriod?.asTier ?? null;
+    const directionalDemand = sf.peakTier?.directionalDemand ?? bestPeriod?.directionalDemand ?? null;
+    const viewabilityFit = sf.peakTier?.viewabilityFit ?? bestPeriod?.viewabilityFit ?? null;
+    const timeInViewSeconds = bestPeriod?.timeInViewSeconds ?? null;
+    const isAcsPick = acsPickSet.has(faceId);
+
+    faceScores[faceId] = {
+      asTier,
+      directionalDemand:
+        typeof directionalDemand === 'number' && Number.isFinite(directionalDemand)
+          ? Math.round(directionalDemand * 10) / 10
+          : null,
+      viewabilityFit:
+        typeof viewabilityFit === 'number' && Number.isFinite(viewabilityFit)
+          ? Math.round(viewabilityFit * 10) / 10
+          : null,
+      timeInViewSeconds:
+        typeof timeInViewSeconds === 'number' && Number.isFinite(timeInViewSeconds)
+          ? Math.round(timeInViewSeconds * 10) / 10
+          : null,
+      isAcsPick,
+    };
+
+    if (asTier === 'prime') primeCount += 1;
+    else if (asTier === 'strong') strongCount += 1;
+    else if (asTier === 'selective') selectiveCount += 1;
+    else if (asTier === 'watch') watchCount += 1;
+    else unscoredCount += 1;
+
+    if (typeof directionalDemand === 'number' && Number.isFinite(directionalDemand)) {
+      demandSum += directionalDemand;
+      demandCount += 1;
+    }
+    if (typeof viewabilityFit === 'number' && Number.isFinite(viewabilityFit)) {
+      fitSum += viewabilityFit;
+      fitCount += 1;
+    }
+  }
+
+  const evaluatedScenarios =
+    evaluated && evaluated.audience.status !== 'unavailable' ? evaluated.audience.scenarios : [];
+  const baseSc = evaluatedScenarios.find((sc) => sc.id === 'base');
+  const lowerSc = evaluatedScenarios.find((sc) => sc.id === 'lower');
+  const higherSc = evaluatedScenarios.find((sc) => sc.id === 'higher');
+
+  const comp = evaluated?.composite ?? null;
+  const fallbackComp = baseResult?.composite ?? null;
+  const sampling = baseResult?.sampling;
+  const targeting = baseResult?.targeting;
+  const pop = baseResult?.population;
+
+  const targetThreshold =
+    evaluated?.minimumOpportunities ?? job.request.minimumOpportunities ?? 4;
+
+  return {
+    adtm: {
+      corridorRadiusKm:
+        typeof job.request.radiusKm === 'number' && Number.isFinite(job.request.radiusKm)
+          ? job.request.radiusKm
+          : null,
+      localPopulation:
+        comp?.localPopulation ??
+        baseSc?.localPopulation ??
+        fallbackComp?.localPopulation ??
+        pop?.residents ??
+        null,
+      targetPopulation: targeting?.population ?? baseSc?.population ?? null,
+      feederReach1Plus: comp?.feederReach1Plus ?? baseSc?.feederReach1Plus ?? null,
+      feederReachNPlus: comp?.feederReachNPlus ?? baseSc?.feederReachNPlus ?? null,
+      usedDirectedPairs: sampling?.usedDirectedPairs ?? null,
+      stable: typeof sampling?.stable === 'boolean' ? sampling.stable : null,
+    },
+    as: {
+      primeCount,
+      strongCount,
+      selectiveCount,
+      watchCount,
+      unscoredCount,
+      avgDirectionalDemand:
+        demandCount > 0 ? Math.round((demandSum / demandCount) * 10) / 10 : null,
+      avgViewabilityFit: fitCount > 0 ? Math.round((fitSum / fitCount) * 10) / 10 : null,
+    },
+    ...(baseSc
+      ? (() => {
+          const r1Vals = [lowerSc?.reach1Plus, baseSc.reach1Plus, higherSc?.reach1Plus].filter(
+            (v): v is number => typeof v === 'number' && Number.isFinite(v),
+          );
+          const rNVals = [lowerSc?.reachNPlus, baseSc.reachNPlus, higherSc?.reachNPlus].filter(
+            (v): v is number => typeof v === 'number' && Number.isFinite(v),
+          );
+          return {
+            aam: {
+              reach1Plus: baseSc.reach1Plus,
+              reachNPlus: baseSc.reachNPlus,
+              targetThreshold,
+              avgFrequency: baseSc.averageOtsFrequency,
+              modeledOts: baseSc.modeledOtsImpressions,
+              lowerReach1Plus: r1Vals.length > 1 ? Math.min(...r1Vals) : null,
+              higherReach1Plus: r1Vals.length > 1 ? Math.max(...r1Vals) : null,
+              lowerReachNPlus: rNVals.length > 1 ? Math.min(...rNVals) : null,
+              higherReachNPlus: rNVals.length > 1 ? Math.max(...rNVals) : null,
+            },
+          };
+        })()
+      : {}),
+    acs: {
+      objective:
+        comp?.objective ??
+        fallbackComp?.objective ??
+        evaluated?.objective ??
+        job.request.objective ??
+        null,
+      localCoverage1PlusPct: comp?.localCoverage1PlusPct ?? null,
+      localCoverageNPlusPct: comp?.localCoverageNPlusPct ?? null,
+      corridorCeiling1PlusPct:
+        comp?.corridorCeiling?.localReach1PlusPct ??
+        fallbackComp?.corridorCeiling?.localReach1PlusPct ??
+        null,
+      acsPickCount: selectedFaceIds.filter((id) => acsPickSet.has(id)).length,
+      costPerThousandTarget: comp?.costPerThousandTarget ?? null,
+      frontierKnee: (comp?.frontierKnee ?? fallbackComp?.frontierKnee)
+        ? {
+            spendSavedPct: (comp?.frontierKnee ?? fallbackComp?.frontierKnee)!.spendSavedPct,
+            objectiveCapturePct: (comp?.frontierKnee ?? fallbackComp?.frontierKnee)!
+              .objectiveCapturePct,
+            faceCount: (comp?.frontierKnee ?? fallbackComp?.frontierKnee)!.faceCount,
+            cost: (comp?.frontierKnee ?? fallbackComp?.frontierKnee)!.cost,
+          }
+        : null,
+    },
+    faceScores,
+  };
+}
+
+function normalizeAudienceStudyCostsToBuyBasis(
+  audience: PlanVersionAudienceSnapshot | null,
+  studySelectedCost: number | null,
+  agencyBuySubtotal: number,
+): PlanVersionAudienceSnapshot | null {
+  if (!audience || !studySelectedCost || studySelectedCost <= 0 || agencyBuySubtotal <= 0) {
+    return audience;
+  }
+  const ratio = agencyBuySubtotal / studySelectedCost;
+  if (!Number.isFinite(ratio) || ratio <= 0 || Math.abs(ratio - 1) < 1e-4) {
+    return audience;
+  }
+  const scaleCost = (v: number) => Math.round(Math.max(0, v * ratio));
+
+  const mc = audience.mixComparison;
+  const normalizedMix = mc
+    ? {
+        frontier: (mc.frontier ?? []).map((pt) => ({
+          ...pt,
+          cost: scaleCost(pt.cost),
+        })),
+        efficientMix: mc.efficientMix
+          ? {
+              ...mc.efficientMix,
+              cost: scaleCost(mc.efficientMix.cost),
+            }
+          : null,
+        maxReachMix: mc.maxReachMix
+          ? {
+              ...mc.maxReachMix,
+              cost: scaleCost(mc.maxReachMix.cost),
+            }
+          : null,
+      }
+    : mc;
+
+  const am = audience.abontenModels;
+  const normalizedModels = am
+    ? {
+        ...am,
+        ...(am.acs
+          ? {
+              acs: {
+                ...am.acs,
+                costPerThousandTarget:
+                  am.acs.costPerThousandTarget != null
+                    ? scaleCost(am.acs.costPerThousandTarget)
+                    : null,
+                frontierKnee: am.acs.frontierKnee
+                  ? {
+                      ...am.acs.frontierKnee,
+                      cost: scaleCost(am.acs.frontierKnee.cost),
+                    }
+                  : am.acs.frontierKnee,
+              },
+            }
+          : {}),
+      }
+    : am;
+
+  return {
+    ...audience,
+    ...(mc !== undefined ? { mixComparison: normalizedMix } : {}),
+    ...(am !== undefined ? { abontenModels: normalizedModels } : {}),
+  };
+}
+
 @Injectable()
 export class PlanVersionsService {
   constructor(
@@ -188,6 +436,163 @@ export class PlanVersionsService {
     @Inject(forwardRef(() => PlanningStudyService))
     private readonly studies?: PlanningStudyService,
   ) {}
+
+  private async resolveStudyAudienceSnapshot(
+    actor: PlanVersionActor,
+    rawStudyId: string | null | undefined,
+    faceIds: readonly string[],
+    targetDescription?: string | null,
+    existingAudience?: PlanVersionAudienceSnapshot | null,
+  ): Promise<{ audience: PlanVersionAudienceSnapshot | null; studySelectedCost: number | null }> {
+    const studyId = typeof rawStudyId === 'string' ? rawStudyId.trim() : '';
+    if (!studyId || !this.studies) {
+      return { audience: existingAudience ?? null, studySelectedCost: null };
+    }
+
+    try {
+      const studyActor = { userId: actor.userId, organizationId: actor.organizationId };
+      const job = await this.studies.get(studyActor, studyId);
+      if (job?.status !== 'ready' || !job.result) {
+        return { audience: existingAudience ?? null, studySelectedCost: null };
+      }
+
+      const prevSelected = [...(job.request.selectedFaceIds ?? [])].sort().join(',');
+      const nextSelected = [...faceIds].sort().join(',');
+      let evaluated: PlanningStudyResult | PlanningStudyEvaluation | null = null;
+      if (prevSelected === nextSelected) {
+        evaluated = job.result;
+      } else {
+        try {
+          evaluated = await this.studies.compare(studyActor, studyId, {
+            faceIds: [...faceIds],
+            minimumOpportunities: Math.max(1, Math.round(job.request.minimumOpportunities ?? 4)),
+          });
+        } catch {
+          // Do not attach a stale forecast computed for a different face selection;
+          // still extract per-face Abonten Scores (AS) for matching corridor faces below.
+          evaluated = null;
+        }
+      }
+
+      const abontenModels = buildAbontenModelsSnapshot(job, evaluated, faceIds);
+      const baseResult = evaluated ?? job.result;
+      const studyFaceMap = new Map(baseResult.faces.map((f) => [f.faceId, f]));
+      let summedStudyFaceCost = 0;
+      let allFacesPricedInStudy = faceIds.length > 0;
+      for (const fid of faceIds) {
+        const fc = studyFaceMap.get(fid)?.flightCost;
+        if (typeof fc === 'number' && Number.isFinite(fc) && fc > 0) {
+          summedStudyFaceCost += fc;
+        } else {
+          allFacesPricedInStudy = false;
+        }
+      }
+      let studySelectedCost: number | null =
+        allFacesPricedInStudy && summedStudyFaceCost > 0 ? summedStudyFaceCost : null;
+      if (studySelectedCost == null && evaluated) {
+        const kneeIds = [...(evaluated.composite.frontierKnee?.faceIds ?? [])].sort().join(',');
+        const recIds = [...(evaluated.composite.selectedFaceIds ?? [])].sort().join(',');
+        if (kneeIds && kneeIds === nextSelected && (evaluated.composite.frontierKnee?.cost ?? 0) > 0) {
+          studySelectedCost = evaluated.composite.frontierKnee!.cost;
+        } else if (recIds && recIds === nextSelected && evaluated.composite.totalCost > 0) {
+          studySelectedCost = evaluated.composite.totalCost;
+        }
+      }
+
+      const baseScenario =
+        evaluated && evaluated.audience.status !== 'unavailable'
+          ? evaluated.audience.scenarios.find((sc) => sc.id === 'base')
+          : undefined;
+
+      const targetDesc =
+        (typeof targetDescription === 'string' && targetDescription.trim()) ||
+        existingAudience?.targetDescription ||
+        job.request.planning?.targetGroup?.description ||
+        'All Adults';
+
+      if (evaluated && baseScenario) {
+        return {
+          studySelectedCost,
+          audience: {
+            ...(existingAudience ?? {}),
+            targetDescription: targetDesc,
+            modeledOts: baseScenario.modeledOtsImpressions,
+            reach1Plus: baseScenario.reach1Plus,
+            reachNPlus: baseScenario.reachNPlus,
+            targetThreshold: evaluated.minimumOpportunities ?? job.request.minimumOpportunities ?? 4,
+            avgFrequency: baseScenario.averageOtsFrequency,
+            localCoverage1PlusPct: evaluated.composite.localCoverage1PlusPct ?? null,
+            localCoverageNPlusPct: evaluated.composite.localCoverageNPlusPct ?? null,
+            feederReach1Plus: evaluated.composite.feederReach1Plus ?? null,
+            corridorCeiling1PlusPct:
+              evaluated.composite.corridorCeiling?.localReach1PlusPct ?? null,
+            distribution: baseScenario.distribution,
+            mixComparison: {
+              frontier: (evaluated.composite.frontier ?? []).map((pt) => ({
+                cost: pt.cost,
+                faceCount: pt.faceIds.length,
+                reach1Plus: pt.reach1Plus,
+                reachNPlus: pt.reachNPlus ?? null,
+              })),
+              efficientMix: evaluated.composite.frontierKnee
+                ? {
+                    cost: evaluated.composite.frontierKnee.cost,
+                    faceCount: evaluated.composite.frontierKnee.faceCount,
+                    reach1Plus: evaluated.composite.frontierKnee.reach1Plus,
+                    reachNPlus: evaluated.composite.frontierKnee.reachNPlus ?? null,
+                    spendSavedPct: evaluated.composite.frontierKnee.spendSavedPct,
+                    reachCapturePct: evaluated.composite.frontierKnee.objectiveCapturePct,
+                  }
+                : null,
+              maxReachMix:
+                evaluated.composite.totalCost > 0 && (evaluated.composite.totalReach1Plus ?? 0) > 0
+                  ? {
+                      cost: evaluated.composite.totalCost,
+                      faceCount: evaluated.composite.selectedFaceIds.length,
+                      reach1Plus: evaluated.composite.totalReach1Plus ?? 0,
+                      reachNPlus: evaluated.composite.totalReachNPlus ?? null,
+                    }
+                  : null,
+            },
+            abontenModels,
+          },
+        };
+      }
+
+      const hasAnyFaceScore = Object.keys(abontenModels.faceScores ?? {}).length > 0;
+      if (existingAudience) {
+        return {
+          studySelectedCost,
+          audience: {
+            ...existingAudience,
+            abontenModels,
+          },
+        };
+      }
+      if (hasAnyFaceScore) {
+        return {
+          studySelectedCost,
+          audience: {
+            targetDescription: targetDesc,
+            modeledOts: null,
+            reach1Plus: null,
+            reachNPlus: null,
+            targetThreshold: job.request.minimumOpportunities ?? 4,
+            avgFrequency: null,
+            localCoverage1PlusPct: null,
+            localCoverageNPlusPct: null,
+            feederReach1Plus: null,
+            corridorCeiling1PlusPct: job.result.composite.corridorCeiling?.localReach1PlusPct ?? null,
+            abontenModels,
+          },
+        };
+      }
+      return { audience: null, studySelectedCost: null };
+    } catch {
+      // Unowned or expired studyId is safely ignored rather than failing export or leaking another tenant's study
+      return { audience: existingAudience ?? null, studySelectedCost: null };
+    }
+  }
 
   private async audit(
     manager: EntityManager,
@@ -994,6 +1399,15 @@ export class PlanVersionsService {
         };
       });
 
+      const { audience: resolvedRawAudience, studySelectedCost } =
+        await this.resolveStudyAudienceSnapshot(
+          actor,
+          input.draftContext?.modelControls?.studyId,
+          lines.map((l) => l.faceId),
+          input.audience?.targetDescription ?? input.draftContext?.audiencePlan?.targetAudience,
+          input.audience ?? null,
+        );
+
       const agencyCommercial = computePlanCommercialSummary({
         currency: campaign.currency ?? 'NGN',
         countryCode,
@@ -1005,16 +1419,22 @@ export class PlanVersionsService {
         arconVettingFee: commercial.arconVettingFee,
         fxRef: input.fxRef ?? `${campaign.currency ?? 'NGN'} native`,
         lines: lineInputs,
-        audience: input.audience
+        audience: resolvedRawAudience
           ? {
-              modeledOts: input.audience.modeledOts,
-              reach1Plus: input.audience.reach1Plus,
-              reachNPlus: input.audience.reachNPlus,
-              targetThreshold: input.audience.targetThreshold,
-              avgFrequency: input.audience.avgFrequency,
+              modeledOts: resolvedRawAudience.modeledOts,
+              reach1Plus: resolvedRawAudience.reach1Plus,
+              reachNPlus: resolvedRawAudience.reachNPlus,
+              targetThreshold: resolvedRawAudience.targetThreshold,
+              avgFrequency: resolvedRawAudience.avgFrequency,
             }
           : null,
       });
+
+      const resolvedAudience = normalizeAudienceStudyCostsToBuyBasis(
+        resolvedRawAudience,
+        studySelectedCost,
+        agencyCommercial.agencyBuySubtotal,
+      );
 
       const repo = manager.getRepository(PlanVersionEntity);
       const existing = await repo.find({
@@ -1043,7 +1463,7 @@ export class PlanVersionsService {
       const snapshot: StoredPlanSnapshot = {
         agencyCommercial,
         commercialConfig: commercial,
-        audience: input.audience ?? null,
+        audience: resolvedAudience,
         draftContext: input.draftContext ?? null,
         faceIds: lines.map((l) => l.faceId),
         bookingIds: lines.map((l) => l.bookingId),
@@ -1616,7 +2036,7 @@ export class PlanVersionsService {
   async buildWorkingDraftExportSnapshot(
     actor: PlanVersionActor,
     input: WorkingDraftExportInput,
-    format: 'xlsx_client' | 'xlsx_agency' | 'pptx_client' | 'svg_chart',
+    format: 'xlsx_client' | 'xlsx_agency' | 'pptx_client' | 'pdf_client' | 'svg_chart',
   ): Promise<{
     campaignName: string;
     agencyName: string;
@@ -1678,86 +2098,16 @@ export class PlanVersionsService {
 
     const faceIds = dedupedFaces.map((f) => f.faceId);
 
-    // Server-verified audience forecast from saved studyId (#1191): never trust client-posted reach/OTS.
-    let verifiedAudience: PlanVersionAudienceSnapshot | null = null;
+    // Server-verified audience & Abonten Models forecast from saved studyId (#1191): never trust client-posted reach/OTS.
     const rawStudyId = typeof input.studyId === 'string' ? input.studyId.trim() : '';
-    if (rawStudyId && this.studies) {
-      try {
-        const studyActor = { userId: actor.userId, organizationId: actor.organizationId };
-        let job = await this.studies.get(studyActor, rawStudyId);
-        if (job?.status === 'ready' && job.result) {
-          const prevSelected = [...(job.request.selectedFaceIds ?? [])].sort().join(',');
-          const nextSelected = [...faceIds].sort().join(',');
-          let res:
-            | Pick<NonNullable<typeof job.result>, 'audience' | 'composite'>
-            | null = null;
-          if (prevSelected === nextSelected) {
-            res = job.result;
-          } else {
-            try {
-              res = await this.studies.compare(studyActor, rawStudyId, {
-                selectedFaceIds: faceIds,
-              });
-            } catch {
-              // Do not attach a stale forecast computed for a different face selection
-              res = null;
-            }
-          }
-          const baseScenario =
-            res && res.audience.status !== 'unavailable'
-              ? res.audience.scenarios.find((sc) => sc.id === 'base')
-              : undefined;
-          if (res && baseScenario) {
-            const targetDesc =
-              (typeof input.targetDescription === 'string' && input.targetDescription.trim()) ||
-              'Target audience';
-            verifiedAudience = {
-              targetDescription: targetDesc,
-              modeledOts: baseScenario.modeledOtsImpressions,
-              reach1Plus: baseScenario.reach1Plus,
-              reachNPlus: baseScenario.reachNPlus,
-              targetThreshold: job.request.minimumOpportunities ?? 4,
-              avgFrequency: baseScenario.averageOtsFrequency,
-              localCoverage1PlusPct: res.composite.localCoverage1PlusPct ?? null,
-              localCoverageNPlusPct: res.composite.localCoverageNPlusPct ?? null,
-              feederReach1Plus: res.composite.feederReach1Plus ?? null,
-              corridorCeiling1PlusPct: res.composite.corridorCeiling?.localReach1PlusPct ?? null,
-              distribution: baseScenario.distribution,
-              mixComparison: {
-                frontier: (res.composite.frontier ?? []).map((pt) => ({
-                  cost: pt.cost,
-                  faceCount: pt.faceIds.length,
-                  reach1Plus: pt.reach1Plus,
-                  reachNPlus: pt.reachNPlus ?? null,
-                })),
-                efficientMix: res.composite.frontierKnee
-                  ? {
-                      cost: res.composite.frontierKnee.cost,
-                      faceCount: res.composite.frontierKnee.faceCount,
-                      reach1Plus: res.composite.frontierKnee.reach1Plus,
-                      reachNPlus: res.composite.frontierKnee.reachNPlus ?? null,
-                      spendSavedPct: res.composite.frontierKnee.spendSavedPct,
-                      reachCapturePct: res.composite.frontierKnee.objectiveCapturePct,
-                    }
-                  : null,
-                maxReachMix:
-                  res.composite.totalCost > 0 && (res.composite.totalReach1Plus ?? 0) > 0
-                    ? {
-                        cost: res.composite.totalCost,
-                        faceCount: res.composite.selectedFaceIds.length,
-                        reach1Plus: res.composite.totalReach1Plus ?? 0,
-                        reachNPlus: res.composite.totalReachNPlus ?? null,
-                      }
-                    : null,
-              },
-            };
-          }
-        }
-      } catch {
-        // Unowned or expired studyId is safely ignored rather than failing export or leaking another tenant's study
-        verifiedAudience = null;
-      }
-    }
+    const { audience: verifiedAudience, studySelectedCost } =
+      await this.resolveStudyAudienceSnapshot(
+        actor,
+        rawStudyId,
+        faceIds,
+        input.targetDescription,
+        null,
+      );
 
     const result = await this.db.transaction(async (manager) => {
       const agencyOrg = await manager.getRepository(OrganizationEntity).findOne({
@@ -2132,8 +2482,6 @@ export class PlanVersionsService {
         typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
           ? input.budget
           : null;
-      const audience = verifiedAudience;
-
       const agencyCommercial = computePlanCommercialSummary({
         currency,
         countryCode,
@@ -2145,16 +2493,22 @@ export class PlanVersionsService {
         arconVettingFee: commercialConfig.arconVettingFee,
         fxRef: `${currency} native`,
         lines: lineInputs,
-        audience: audience
+        audience: verifiedAudience
           ? {
-              modeledOts: audience.modeledOts,
-              reach1Plus: audience.reach1Plus,
-              reachNPlus: audience.reachNPlus,
-              targetThreshold: audience.targetThreshold,
-              avgFrequency: audience.avgFrequency,
+              modeledOts: verifiedAudience.modeledOts,
+              reach1Plus: verifiedAudience.reach1Plus,
+              reachNPlus: verifiedAudience.reachNPlus,
+              targetThreshold: verifiedAudience.targetThreshold,
+              avgFrequency: verifiedAudience.avgFrequency,
             }
           : null,
       });
+
+      const audience = normalizeAudienceStudyCostsToBuyBasis(
+        verifiedAudience,
+        studySelectedCost,
+        agencyCommercial.agencyBuySubtotal,
+      );
 
       const strategySummary = (input.strategySummary ?? '').trim() || null;
 

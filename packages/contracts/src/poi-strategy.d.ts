@@ -356,7 +356,7 @@ export type RealtimeUiAction =
     }
   | {
       type: 'download_plan_export';
-      format: 'xlsx_client' | 'xlsx_agency' | 'pptx_pitch' | 'svg_chart';
+      format: 'xlsx_client' | 'xlsx_agency' | 'pptx_pitch' | 'pitch_deck_pdf' | 'svg_chart';
       strategySummary?: string;
     };
 

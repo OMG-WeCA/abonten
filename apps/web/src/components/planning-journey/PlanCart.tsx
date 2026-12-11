@@ -36,8 +36,10 @@ import { createCampaignFromPlan, listBrandClients } from '../../lib/booking-api'
 import {
   confirmApprovedPlanVersion,
   downloadDraftCostReachChartSvg,
+  downloadDraftPitchDeckPdf,
   downloadDraftPitchDeckPptx,
   downloadDraftScheduleXlsx,
+  downloadPitchDeckPdf,
   downloadPlanCostReachChartSvg,
   downloadPlanPitchDeckPptx,
   downloadPlanScheduleXlsx,
@@ -812,7 +814,7 @@ export function PlanCart({
               {t('Shareable Strategy & Buying Intention Pack', 'Dossier stratégie & intention d’achat')}
             </span>
             <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] font-semibold text-warning">
-              {t('Indicative · Ready now', 'Indicatif · Prêt')}
+              {t('Indicative', 'Indicatif')}
             </span>
           </div>
           <p className="text-[11px] leading-relaxed text-muted">
@@ -823,7 +825,7 @@ export function PlanCart({
           </p>
           <label className="block space-y-1">
             <span className="text-[10px] font-semibold uppercase tracking-wide text-muted">
-              {t('Buying intention & strategy rationale (included on Slide 1)', 'Intention d’achat & stratégie (inclus en Slide 1)')}
+              {t('Buying intention & strategy rationale', 'Intention d’achat & stratégie')}
             </span>
             <textarea
               rows={2}
@@ -847,61 +849,61 @@ export function PlanCart({
               {draftExportNotice}
             </div>
           )}
-          <div className="flex flex-wrap gap-1.5">
-            {(() => {
-              const buildPayload = (): WorkingDraftExportPayload => {
-                const selectedClient = clients.find((c) => c.id === (commercial.clientOrgId || clientOrgId));
-                return {
-                  campaignName:
-                    commercial.campaignName?.trim() ||
-                    campaignName.trim() ||
-                    `${selectedClient?.name ?? 'Client'} OOH Buying Intention`,
-                  clientName: selectedClient?.name ?? null,
-                  clientOrgId: commercial.clientOrgId || clientOrgId || null,
-                  strategySummary:
-                    strategyNote.trim() ||
-                    draft.planning?.strategy?.summary ||
-                    draft.planning?.brief?.summary ||
-                    null,
-                  targetDescription: draft.audiencePlan?.targetAudience || null,
-                  studyId: modelControls.studyId ?? null,
-                  countryCode: draft.country || 'NG',
-                  currency: draft.currency || 'NGN',
-                  flightStart: draft.window.startDate || null,
-                  flightEnd: draft.window.endDate || null,
-                  budget: parseAmount(draft.budget),
-                  commercial,
-                  faces: shortlist.map((item) => ({
-                    siteId: item.ref.siteId,
-                    faceId: item.ref.faceId,
-                    startDate: draft.window.startDate || null,
-                    endDate: draft.window.endDate || null,
-                  })),
-                };
+          {(() => {
+            const buildPayload = (): WorkingDraftExportPayload => {
+              const selectedClient = clients.find((c) => c.id === (commercial.clientOrgId || clientOrgId));
+              return {
+                campaignName:
+                  commercial.campaignName?.trim() ||
+                  campaignName.trim() ||
+                  `${selectedClient?.name ?? 'Client'} OOH Buying Intention`,
+                clientName: selectedClient?.name ?? null,
+                clientOrgId: commercial.clientOrgId || clientOrgId || null,
+                strategySummary:
+                  strategyNote.trim() ||
+                  draft.planning?.strategy?.summary ||
+                  draft.planning?.brief?.summary ||
+                  null,
+                targetDescription: draft.audiencePlan?.targetAudience || null,
+                studyId: studyResult?.studyId ?? modelControls.studyId ?? null,
+                countryCode: draft.country || 'NG',
+                currency: draft.currency || 'NGN',
+                flightStart: draft.window.startDate || null,
+                flightEnd: draft.window.endDate || null,
+                budget: parseAmount(draft.budget),
+                commercial,
+                faces: shortlist.map((item) => ({
+                  siteId: item.ref.siteId,
+                  faceId: item.ref.faceId,
+                  startDate: draft.window.startDate || null,
+                  endDate: draft.window.endDate || null,
+                })),
               };
+            };
 
-              const runExport = async (
-                key: 'pptx' | 'xlsx_client' | 'xlsx_agency' | 'svg',
-                label: string,
-                fn: (payload: WorkingDraftExportPayload) => Promise<void>,
-              ) => {
-                setDraftExportBusy(key);
-                setDraftExportError(null);
-                setDraftExportNotice(null);
-                try {
-                  await fn(buildPayload());
-                  setDraftExportNotice(t(`Downloaded ${label}.`, `${label} téléchargé.`));
-                } catch (err) {
-                  setDraftExportError(
-                    err instanceof Error ? err.message : t('Export failed.', 'Échec export.'),
-                  );
-                } finally {
-                  setDraftExportBusy(null);
-                }
-              };
+            const runExport = async (
+              key: 'pptx' | 'pdf' | 'xlsx_client' | 'xlsx_agency' | 'svg',
+              label: string,
+              fn: (payload: WorkingDraftExportPayload) => Promise<void>,
+            ) => {
+              setDraftExportBusy(key);
+              setDraftExportError(null);
+              setDraftExportNotice(null);
+              try {
+                await fn(buildPayload());
+                setDraftExportNotice(t(`Downloaded ${label}.`, `${label} téléchargé.`));
+              } catch (err) {
+                setDraftExportError(
+                  err instanceof Error ? err.message : t('Export failed.', 'Échec export.'),
+                );
+              } finally {
+                setDraftExportBusy(null);
+              }
+            };
 
-              return (
-                <>
+            return (
+              <>
+                <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     disabled={draftExportBusy !== null}
@@ -919,6 +921,24 @@ export function PlanCart({
                     {draftExportBusy === 'pptx'
                       ? t('Building deck…', 'Génération…')
                       : t('Strategy Deck (.pptx)', 'Présentation Stratégie (.pptx)')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={draftExportBusy !== null}
+                    data-testid="export-draft-pdf-btn"
+                    onClick={() =>
+                      void runExport(
+                        'pdf',
+                        'Buying Intention & Strategy Pack (.pdf)',
+                        (p) => downloadDraftPitchDeckPdf(p, orgId),
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-primary/50 bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-foreground hover:border-primary disabled:opacity-50"
+                  >
+                    <Download size={11} aria-hidden="true" />
+                    {draftExportBusy === 'pdf'
+                      ? t('Building PDF…', 'Génération PDF…')
+                      : t('Strategy Deck (.pdf)', 'Présentation Stratégie (.pdf)')}
                   </button>
                   <button
                     type="button"
@@ -956,6 +976,14 @@ export function PlanCart({
                       {t('Cost vs. Reach (.svg)', 'Coût / Couverture (.svg)')}
                     </button>
                   )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+                  <span className="text-[10px] text-muted">
+                    {t(
+                      'Internal agency copy · includes buy rates & margin',
+                      'Copie interne agence · inclut coûts d’achat et marge',
+                    )}
+                  </span>
                   <button
                     type="button"
                     disabled={draftExportBusy !== null}
@@ -967,15 +995,15 @@ export function PlanCart({
                         (p) => downloadDraftScheduleXlsx(p, 'agency', orgId),
                       )
                     }
-                    className="inline-flex items-center gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-[10px] font-semibold text-warning hover:border-warning disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-[10px] font-semibold text-warning hover:border-warning disabled:opacity-50"
                   >
                     <Lock size={10} aria-hidden="true" />
                     {t('Agency Internal (.xlsx)', 'Interne Agence (.xlsx)')}
                   </button>
-                </>
-              );
-            })()}
-          </div>
+                </div>
+              </>
+            );
+          })()}
         </section>
       )}
 
@@ -1055,7 +1083,22 @@ export function PlanCart({
                       className="inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-foreground hover:border-primary"
                     >
                       <Download size={10} aria-hidden="true" />
-                      {t('Pitch Pack (.pptx)', 'Présentation (.pptx)')}
+                      {t('Strategy Deck (.pptx)', 'Présentation (.pptx)')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="export-version-pdf-btn"
+                      onClick={() => {
+                        void downloadPitchDeckPdf(ver.id, orgId).catch((err) =>
+                          setVersionError(
+                            err instanceof Error ? err.message : t('Export failed.', 'Échec export.'),
+                          ),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-2 py-0.5 text-[10px] font-semibold text-foreground hover:border-primary"
+                    >
+                      <Download size={10} aria-hidden="true" />
+                      {t('Strategy Deck (.pdf)', 'Présentation (.pdf)')}
                     </button>
                     <button
                       type="button"
@@ -1160,7 +1203,14 @@ export function PlanCart({
                       audience: audiencePayload,
                       draftContext: {
                         audiencePlan: draft.audiencePlan ?? null,
-                        modelControls: modelControls ?? null,
+                        modelControls: modelControls
+                          ? {
+                              ...modelControls,
+                              ...(studyResult?.studyId || modelControls.studyId
+                                ? { studyId: studyResult?.studyId ?? modelControls.studyId }
+                                : {}),
+                            }
+                          : null,
                         fitPreferences: draft.fitPreferences ?? null,
                         targetLocations: draft.targetLocations ?? null,
                       },

@@ -22,9 +22,11 @@ import { ConfigService } from '@nestjs/config';
 import { StorageService } from '../common/storage.service';
 import { buildMediaScheduleXlsx } from './media-schedule-xlsx.builder';
 import { buildCostReachChartSvg } from './cost-reach-chart.builder';
+import { buildPitchDeckPdf } from './pitch-deck-pdf.builder';
 import {
   buildPitchDeckPptx,
   type EmbeddedSlideImage,
+  type PitchDeckPptxInput,
 } from './pitch-deck-pptx.builder';
 import {
   PlanVersionsService,
@@ -216,6 +218,98 @@ export class PlanVersionsController {
     res.send(buffer);
   }
 
+  private slugify(name: string, fallback: string): string {
+    return (
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || fallback
+    );
+  }
+
+  private sendDownload(
+    res: Response,
+    payload: Buffer | string,
+    filename: string,
+    contentType: string,
+  ): void {
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(payload);
+  }
+
+  private async buildVersionPitchDeckInput(
+    actor: PlanVersionActor,
+    versionId: string,
+  ): Promise<{ input: PitchDeckPptxInput; slug: string; versionNumber: number }> {
+    const { entity, snapshot } = await this.service.loadAuthorizedVersionSnapshot(
+      actor,
+      versionId,
+      'client',
+    );
+    const [mapImage, facePhotos] = await Promise.all([
+      this.fetchCorridorMapImage(snapshot.agencyCommercial.lines),
+      this.loadFacePhotos(snapshot.agencyCommercial.lines),
+    ]);
+    return {
+      slug: this.slugify(entity.campaignName, 'client-pitch-pack'),
+      versionNumber: entity.versionNumber,
+      input: {
+        versionNumber: entity.versionNumber,
+        versionStatus: entity.status,
+        lockedAtIso: new Date(entity.createdAt).toISOString(),
+        approvedAtIso: entity.approvedAt ? new Date(entity.approvedAt).toISOString() : null,
+        campaignName: entity.campaignName,
+        agencyName: snapshot.agencyName || 'Agency',
+        clientName: snapshot.clientName || 'Client',
+        flightStart: snapshot.flightStart ?? null,
+        flightEnd: snapshot.flightEnd ?? null,
+        earliestHoldExpiresAt: entity.earliestHoldExpiresAt
+          ? new Date(entity.earliestHoldExpiresAt).toISOString()
+          : null,
+        agencyCommercial: snapshot.agencyCommercial,
+        audience: snapshot.audience ?? null,
+        mapImage,
+        facePhotos,
+      },
+    };
+  }
+
+  private async buildDraftPitchDeckInput(
+    actor: PlanVersionActor,
+    body: WorkingDraftExportInput,
+    format: 'pptx_client' | 'pdf_client',
+  ): Promise<{ input: PitchDeckPptxInput; slug: string }> {
+    const snap = await this.service.buildWorkingDraftExportSnapshot(actor, body, format);
+    const [mapImage, facePhotos] = await Promise.all([
+      this.fetchCorridorMapImage(snap.agencyCommercial.lines),
+      this.loadFacePhotos(snap.agencyCommercial.lines),
+    ]);
+    return {
+      slug: this.slugify(snap.campaignName, 'buying-intention'),
+      input: {
+        versionNumber: 0,
+        versionStatus: 'indicative_draft',
+        isIndicativeDraft: true,
+        lockedAtIso: snap.generatedAtIso,
+        approvedAtIso: null,
+        campaignName: snap.campaignName,
+        agencyName: snap.agencyName,
+        clientName: snap.clientName,
+        strategySummary: snap.strategySummary,
+        flightStart: snap.flightStart,
+        flightEnd: snap.flightEnd,
+        earliestHoldExpiresAt: null,
+        agencyCommercial: snap.agencyCommercial,
+        audience: snap.audience,
+        mapImage,
+        facePhotos,
+      },
+    };
+  }
+
   @Get('plans/versions/:versionId/pitch-deck.pptx')
   @ApiOperation({
     summary:
@@ -226,49 +320,38 @@ export class PlanVersionsController {
     @Res() res: Response,
     @Param('versionId', ParseUUIDPipe) versionId: string,
   ) {
-    const { entity, snapshot } = await this.service.loadAuthorizedVersionSnapshot(
+    const { input, slug, versionNumber } = await this.buildVersionPitchDeckInput(
       this.actor(req),
       versionId,
-      'client',
     );
-
-    const mapImage = await this.fetchCorridorMapImage(snapshot.agencyCommercial.lines);
-    const facePhotos = await this.loadFacePhotos(snapshot.agencyCommercial.lines);
-
-    const buffer = buildPitchDeckPptx({
-      versionNumber: entity.versionNumber,
-      versionStatus: entity.status,
-      lockedAtIso: new Date(entity.createdAt).toISOString(),
-      approvedAtIso: entity.approvedAt ? new Date(entity.approvedAt).toISOString() : null,
-      campaignName: entity.campaignName,
-      agencyName: snapshot.agencyName || 'Agency',
-      clientName: snapshot.clientName || 'Client',
-      flightStart: snapshot.flightStart ?? null,
-      flightEnd: snapshot.flightEnd ?? null,
-      earliestHoldExpiresAt: entity.earliestHoldExpiresAt
-        ? new Date(entity.earliestHoldExpiresAt).toISOString()
-        : null,
-      agencyCommercial: snapshot.agencyCommercial,
-      audience: snapshot.audience ?? null,
-      mapImage,
-      facePhotos,
-    });
-
-    const slug =
-      entity.campaignName
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 48) || 'client-pitch-pack';
-    const filename = `${slug}-v${entity.versionNumber}-pitch-pack.pptx`;
-
-    res.setHeader(
-      'Content-Type',
+    this.sendDownload(
+      res,
+      buildPitchDeckPptx(input),
+      `${slug}-v${versionNumber}-pitch-pack.pptx`,
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     );
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(buffer);
+  }
+
+  @Get('plans/versions/:versionId/pitch-deck.pdf')
+  @ApiOperation({
+    summary:
+      'Download print-ready .pdf Client Pitch Pack (always strictly client-projected; zero agency buy/margin leakage)',
+  })
+  async downloadPitchDeckPdf(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Res() res: Response,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+  ) {
+    const { input, slug, versionNumber } = await this.buildVersionPitchDeckInput(
+      this.actor(req),
+      versionId,
+    );
+    this.sendDownload(
+      res,
+      await buildPitchDeckPdf(input),
+      `${slug}-v${versionNumber}-pitch-pack.pdf`,
+      'application/pdf',
+    );
   }
 
   @Get('plans/versions/:versionId/cost-reach-chart.svg')
@@ -379,49 +462,41 @@ export class PlanVersionsController {
     @Res() res: Response,
     @Body() body: WorkingDraftExportInput,
   ) {
-    const snap = await this.service.buildWorkingDraftExportSnapshot(
+    const { input, slug } = await this.buildDraftPitchDeckInput(
       this.actor(req),
       body,
       'pptx_client',
     );
-
-    const mapImage = await this.fetchCorridorMapImage(snap.agencyCommercial.lines);
-    const facePhotos = await this.loadFacePhotos(snap.agencyCommercial.lines);
-
-    const buffer = buildPitchDeckPptx({
-      versionNumber: 0,
-      versionStatus: 'indicative_draft',
-      isIndicativeDraft: true,
-      lockedAtIso: snap.generatedAtIso,
-      approvedAtIso: null,
-      campaignName: snap.campaignName,
-      agencyName: snap.agencyName,
-      clientName: snap.clientName,
-      strategySummary: snap.strategySummary,
-      flightStart: snap.flightStart,
-      flightEnd: snap.flightEnd,
-      earliestHoldExpiresAt: null,
-      agencyCommercial: snap.agencyCommercial,
-      audience: snap.audience,
-      mapImage,
-      facePhotos,
-    });
-
-    const slug =
-      snap.campaignName
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 48) || 'buying-intention';
-    const filename = `${slug}-buying-intention-strategy-pack.pptx`;
-
-    res.setHeader(
-      'Content-Type',
+    this.sendDownload(
+      res,
+      buildPitchDeckPptx(input),
+      `${slug}-buying-intention-strategy-pack.pptx`,
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     );
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(buffer);
+  }
+
+  @Post('plans/draft-export/pitch-deck.pdf')
+  @RequireCapabilities(Capability.CAMPAIGN_CREATE)
+  @ApiOperation({
+    summary:
+      'Export a print-ready Client Buying Intention & Strategy Pack (.pdf) directly from a working draft before holds/version lock',
+  })
+  async downloadWorkingDraftPitchDeckPdf(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Res() res: Response,
+    @Body() body: WorkingDraftExportInput,
+  ) {
+    const { input, slug } = await this.buildDraftPitchDeckInput(
+      this.actor(req),
+      body,
+      'pdf_client',
+    );
+    this.sendDownload(
+      res,
+      await buildPitchDeckPdf(input),
+      `${slug}-buying-intention-strategy-pack.pdf`,
+      'application/pdf',
+    );
   }
 
   @Post('plans/draft-export/cost-reach-chart.svg')

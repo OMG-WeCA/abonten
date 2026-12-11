@@ -45,6 +45,61 @@ export interface PlanMixComparisonSnapshot {
   } | null;
 }
 
+export interface PlanAbontenFaceScore {
+  asTier: 'prime' | 'strong' | 'selective' | 'watch' | null;
+  directionalDemand: number | null;
+  viewabilityFit: number | null;
+  timeInViewSeconds: number | null;
+  isAcsPick: boolean;
+}
+
+export interface PlanAbontenModelsSnapshot {
+  adtm?: {
+    corridorRadiusKm?: number | null;
+    localPopulation?: number | null;
+    targetPopulation?: number | null;
+    feederReach1Plus?: number | null;
+    feederReachNPlus?: number | null;
+    usedDirectedPairs?: number | null;
+    stable?: boolean | null;
+  };
+  as?: {
+    primeCount: number;
+    strongCount: number;
+    selectiveCount: number;
+    watchCount: number;
+    unscoredCount: number;
+    avgDirectionalDemand: number | null;
+    avgViewabilityFit: number | null;
+  };
+  aam?: {
+    reach1Plus: number | null;
+    reachNPlus: number | null;
+    targetThreshold: number;
+    avgFrequency: number | null;
+    modeledOts: number | null;
+    lowerReach1Plus?: number | null;
+    higherReach1Plus?: number | null;
+    lowerReachNPlus?: number | null;
+    higherReachNPlus?: number | null;
+  };
+  acs?: {
+    objective: string | null;
+    localCoverage1PlusPct: number | null;
+    localCoverageNPlusPct: number | null;
+    corridorCeiling1PlusPct: number | null;
+    acsPickCount: number;
+    costPerThousandTarget: number | null;
+    frontierKnee?: {
+      spendSavedPct: number;
+      objectiveCapturePct: number;
+      faceCount: number;
+      cost: number;
+    } | null;
+  };
+  faceScores?: Record<string, PlanAbontenFaceScore>;
+}
+
 export interface PlanVersionAudienceSnapshot {
   targetDescription: string;
   secondaryDescription?: string | null;
@@ -59,6 +114,7 @@ export interface PlanVersionAudienceSnapshot {
   corridorCeiling1PlusPct?: number | null;
   distribution?: { opportunities: number; people: number }[];
   mixComparison?: PlanMixComparisonSnapshot | null;
+  abontenModels?: PlanAbontenModelsSnapshot | null;
   provenanceNote?: string | null;
 }
 
