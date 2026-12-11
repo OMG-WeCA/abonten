@@ -1024,7 +1024,13 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
     ['Local Corridor Coverage (1+)', aud?.localCoverage1PlusPct != null ? { type: 'num', value: aud.localCoverage1PlusPct / 100, style: S_PCT } : { type: 'str', value: '—', style: S_TEXT }, aud?.corridorCeiling1PlusPct != null ? `Corridor 100% inventory ceiling: ${aud.corridorCeiling1PlusPct.toFixed(1)}%` : 'Within local study radius'],
     ['Feeder Commuters (+1+)', aud?.feederReach1Plus != null ? { type: 'num', value: Math.round(aud.feederReach1Plus), style: S_NUM } : { type: 'str', value: '—', style: S_TEXT }, 'Outer catchment travelers passing corridor'],
     ['Average OTS Frequency', aud?.avgFrequency != null ? { type: 'num', value: Math.round(aud.avgFrequency * 100) / 100, style: S_TEXT } : { type: 'str', value: '—', style: S_TEXT }, 'Modeled OTS per reached person'],
-    ['Modeled OTS Impressions', aud?.modeledOts != null ? { type: 'num', value: Math.round(aud.modeledOts), style: S_NUM } : { type: 'str', value: 'Not modeled', style: S_TEXT }, 'Uncalibrated AAM planning estimate'],
+    [
+      'Modeled OTS Impressions',
+      aud?.modeledOts != null
+        ? { type: 'num', value: Math.round(aud.modeledOts), style: S_NUM }
+        : { type: 'str', value: 'Not modeled', style: S_TEXT },
+      isAgency ? 'Uncalibrated AAM planning estimate' : 'Modelled estimate (Abonten AAM)',
+    ],
     [
       `CPM (per 1,000 impressions, ${summary.currency})`,
       summary.mediaCpm != null && aud?.modeledOts

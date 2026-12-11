@@ -823,6 +823,14 @@ export function PlanCart({
               'Exportez immédiatement une présentation ou un plan client montrant votre intention d’achat, corridors, KPI d’audience et budget — même avant les options partenaires.',
             )}
           </p>
+          {!studyResult && (
+            <p className="rounded-md border border-border bg-surface px-2.5 py-1.5 text-[11px] text-muted">
+              {t(
+                'Run a corridor forecast in Mix to include Abonten Scores, reach, and target-area coverage in your exports.',
+                'Lancez une prévision dans Mix pour inclure les scores Abonten, la portée et la couverture dans vos exports.',
+              )}
+            </p>
+          )}
           <label className="block space-y-1">
             <span className="text-[10px] font-semibold uppercase tracking-wide text-muted">
               {t('Buying intention & strategy rationale', 'Intention d’achat & stratégie')}

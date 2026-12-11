@@ -460,30 +460,28 @@ export function buildPitchDeckSlideModel(input: PitchDeckPptxInput): PitchDeckSl
   }
   const coverModelsSegments: string[] = [];
   if (coverAsMixParts.length > 0) {
-    coverModelsSegments.push(`AS (Abonten Score): ${coverAsMixParts.join(' · ')}`);
+    coverModelsSegments.push(`Abonten Score: ${coverAsMixParts.join(' · ')}`);
   }
   const covRadius = models?.adtm?.corridorRadiusKm ?? null;
   const covFeeder = models?.adtm?.feederReach1Plus ?? aud?.feederReach1Plus ?? null;
   const covAdtmParts = [
-    covRadius != null ? `${covRadius} km Corridor` : null,
-    covFeeder != null ? `+${fmtNumPlain(covFeeder)} Feeder` : null,
+    covRadius != null ? `${covRadius} km corridor` : null,
+    covFeeder != null ? `+${fmtNumPlain(covFeeder)} incoming commuters` : null,
   ].filter(Boolean);
   if (covAdtmParts.length > 0) {
-    coverModelsSegments.push(`ADTM: ${covAdtmParts.join(' · ')}`);
+    coverModelsSegments.push(`Catchment: ${covAdtmParts.join(' ')} (ADTM)`);
   }
   const covLocal1 = models?.acs?.localCoverage1PlusPct ?? aud?.localCoverage1PlusPct ?? null;
   const covCeiling1 = models?.acs?.corridorCeiling1PlusPct ?? aud?.corridorCeiling1PlusPct ?? null;
   if (covLocal1 != null) {
     coverModelsSegments.push(
-      `ACS: ${covLocal1.toFixed(1)}% Local Coverage${covCeiling1 != null ? ` (${covCeiling1.toFixed(1)}% Ceiling)` : ''}`,
+      `Target-Area Coverage: ${covLocal1.toFixed(1)}%${covCeiling1 != null ? ` of ${covCeiling1.toFixed(1)}% max` : ''} (ACS)`,
     );
   } else if (models?.acs && models.acs.acsPickCount > 0) {
-    coverModelsSegments.push(`ACS: ${models.acs.acsPickCount} ACS ${models.acs.acsPickCount === 1 ? 'Pick' : 'Picks'}`);
+    coverModelsSegments.push(`Mix Optimization: ${models.acs.acsPickCount} ACS ${models.acs.acsPickCount === 1 ? 'Pick' : 'Picks'}`);
   }
-  const coverModelsLine =
-    coverModelsSegments.length > 0
-      ? coverModelsSegments.join('  |  ')
-      : 'Abonten Models: Run a corridor forecast to attach AS, AAM & ACS scores';
+  const hasCoverModels = coverModelsSegments.length > 0;
+  const coverModelsLine = coverModelsSegments.join('  |  ');
 
   // --- SLIDE 1: AGENCY-BRANDED EXECUTIVE SUMMARY (LIGHT PRINT-READY THEME) ---
   slides.push(
@@ -622,38 +620,42 @@ export function buildPitchDeckSlideModel(input: PitchDeckPptxInput): PitchDeckSl
           },
         ],
       },
-      // Abonten Models (ADTM · AS · AAM · ACS) Summary Strip
-      {
-        id: 11,
-        x: 500000,
-        y: 4460000,
-        w: 11100000,
-        h: 740000,
-        fillHex: '0A0E27',
-        borderHex: '1E293B',
-        paragraphs: [
-          {
-            text: 'ABONTEN MODELS (ADTM · AS · AAM · ACS)',
-            sizePt: 9,
-            bold: true,
-            colorHex: 'FFB020',
-          },
-          {
-            text: coverModelsLine,
-            sizePt: 10.5,
-            bold: coverModelsSegments.length > 0,
-            colorHex: coverModelsSegments.length > 0 ? 'FFFFFF' : 'CBD5E1',
-          },
-        ],
-      },
+      // Abonten Models Summary Strip — shown only when a forecast is attached (never prints a planner instruction in client decks, #1202)
+      ...(hasCoverModels
+        ? [
+            {
+              id: 11,
+              x: 500000,
+              y: 4460000,
+              w: 11100000,
+              h: 740000,
+              fillHex: '0A0E27',
+              borderHex: '1E293B',
+              paragraphs: [
+                {
+                  text: 'ABONTEN MODELS (ADTM · AS · AAM · ACS)',
+                  sizePt: 9,
+                  bold: true,
+                  colorHex: 'FFB020',
+                },
+                {
+                  text: coverModelsLine,
+                  sizePt: 10.5,
+                  bold: true,
+                  colorHex: 'FFFFFF',
+                },
+              ],
+            } as TextBoxSpec,
+          ]
+        : []),
       ...(resolvedStrategySummary
         ? [
             {
               id: 10,
               x: 500000,
-              y: 5320000,
+              y: hasCoverModels ? 5320000 : 4520000,
               w: 11100000,
-              h: 900000,
+              h: hasCoverModels ? 900000 : 1580000,
               fillHex: 'F8FAFC',
               borderHex: '0A0E27',
               paragraphs: [
@@ -1283,7 +1285,7 @@ export function buildPitchDeckSlideModel(input: PitchDeckPptxInput): PitchDeckSl
     const adtmLocalLine =
       adtm?.localPopulation != null
         ? `Local Corridor Residents: ${fmtNumPlain(adtm.localPopulation)}`
-        : 'Local Corridor Residents: Run corridor forecast to estimate catchment';
+        : 'Estimates local corridor residents and outer-catchment commuter flows';
     const adtmFeederLine =
       adtm?.feederReach1Plus != null || aud?.feederReach1Plus != null
         ? `Feeder Commuters (Outer Catchment): +${fmtNumPlain(adtm?.feederReach1Plus ?? aud?.feederReach1Plus)} (1+)${adtm?.feederReachNPlus != null ? ` · +${fmtNumPlain(adtm.feederReachNPlus)} (${threshold}+)` : ''}`
@@ -1292,7 +1294,7 @@ export function buildPitchDeckSlideModel(input: PitchDeckPptxInput): PitchDeckSl
     const asHeadline =
       coverAsMixParts.length > 0
         ? coverAsMixParts.join(' · ')
-        : 'Board Quality Scores Pending';
+        : 'Site Quality Scoring';
     const asNonZeroBreakdown = [
       ...coverAsMixParts,
       ...(asMod && asMod.unscoredCount > 0 ? [`${asMod.unscoredCount} Unscored`] : []),
@@ -1300,7 +1302,7 @@ export function buildPitchDeckSlideModel(input: PitchDeckPptxInput): PitchDeckSl
     const asMixLine =
       asNonZeroBreakdown.length > 0
         ? `Scored Mix: ${asNonZeroBreakdown.join(' · ')}`
-        : 'Run a corridor forecast to score boards into Prime / Strong / Selective / Watch';
+        : 'Classifies each face into Prime, Strong, Selective, or Watch tiers';
     const asAvgLine = asMod
       ? `Avg Directional Demand: ${asMod.avgDirectionalDemand != null ? `${Math.round(asMod.avgDirectionalDemand)}/100` : '—'} · Avg Viewability Fit: ${asMod.avgViewabilityFit != null ? `${Math.round(asMod.avgViewabilityFit)}/100` : '—'}`
       : 'Evaluates directional traffic demand percentile and physical sightline viewability fit';
@@ -1562,9 +1564,14 @@ export function buildPitchDeckSlideModel(input: PitchDeckPptxInput): PitchDeckSl
       const litLabel = line.illuminated === true ? 'Lit' : line.illuminated === false ? 'Unlit' : 'TBC';
       const fs = faceScores?.[line.faceId];
       const hasBoardScore = Boolean(fs && (fs.asTier != null || fs.directionalDemand != null));
+      const tierDisplay = fs?.asTier
+        ? fs.asTier === 'watch'
+          ? 'Watch (targeted local placement)'
+          : formatAsTierLabel(fs.asTier)
+        : null;
       const boardScoreParts = hasBoardScore && fs
         ? [
-            fs.asTier ? formatAsTierLabel(fs.asTier) : null,
+            tierDisplay,
             fs.directionalDemand != null ? `Demand ${Math.round(fs.directionalDemand)}/100` : null,
             fs.viewabilityFit != null ? `Fit ${Math.round(fs.viewabilityFit)}/100` : null,
             fs.timeInViewSeconds != null ? `${fs.timeInViewSeconds.toFixed(1)}s view` : null,
@@ -1573,8 +1580,8 @@ export function buildPitchDeckSlideModel(input: PitchDeckPptxInput): PitchDeckSl
         : [];
       const boardScoreText =
         boardScoreParts.length > 0
-          ? `Abonten Score (AS): ${boardScoreParts.join(' · ')}`
-          : 'Abonten Score (AS): Not yet scored';
+          ? `Abonten Score: ${boardScoreParts.join(' · ')}`
+          : null;
       const boardScoreColor = !hasBoardScore
         ? '64748B'
         : fs?.asTier === 'prime'
@@ -1604,12 +1611,16 @@ export function buildPitchDeckSlideModel(input: PitchDeckPptxInput): PitchDeckSl
             bold: true,
             colorHex: 'E4002B',
           },
-          {
-            text: boardScoreText,
-            sizePt: 9.5,
-            bold: hasBoardScore,
-            colorHex: boardScoreColor,
-          },
+          ...(boardScoreText
+            ? [
+                {
+                  text: boardScoreText,
+                  sizePt: 9.5,
+                  bold: true,
+                  colorHex: boardScoreColor,
+                },
+              ]
+            : []),
           {
             text: `${humanFormat(line.format)} · ${line.dimensions ?? '—'} · ${litLabel}${line.facing ? ` · Facing ${line.facing}` : ''}`,
             sizePt: 10,
