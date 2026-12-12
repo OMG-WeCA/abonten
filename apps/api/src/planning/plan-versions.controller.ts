@@ -546,9 +546,12 @@ export class PlanVersionsController {
     lines: readonly { gps: { latitude: number; longitude: number } | null; isMustHave: boolean }[],
   ): Promise<EmbeddedSlideImage | null> {
     const token =
-      this.config.get<string>('MAPBOX_PUB_KEY') ||
-      process.env.MAPBOX_PUB_KEY ||
-      process.env.MAPBOX_ACCESS_TOKEN;
+      this.config.get<string>('MAPBOX_DIRECTIONS_TOKEN')?.trim() ||
+      process.env.MAPBOX_DIRECTIONS_TOKEN?.trim() ||
+      this.config.get<string>('MAPBOX_PUB_KEY')?.trim() ||
+      process.env.MAPBOX_PUB_KEY?.trim() ||
+      process.env.MAPBOX_ACCESS_TOKEN?.trim() ||
+      process.env.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN?.trim();
     if (!token) return null;
     const pts = lines
       .map((l, idx) => ({ num: idx + 1, gps: l.gps, mustHave: l.isMustHave }))
@@ -566,9 +569,20 @@ export class PlanVersionsController {
         return `pin-l-${label}+${color}(${p.gps.longitude.toFixed(5)},${p.gps.latitude.toFixed(5)})`;
       })
       .join(',');
-    const url = `https://api.mapbox.com/styles/v1/mapbox/light-v11/static/${overlays}/auto/960x680@2x?padding=60&access_token=${encodeURIComponent(token)}`;
+    const hasSpread =
+      pts.length > 1 &&
+      pts.some(
+        (p) =>
+          Math.abs(p.gps.latitude - pts[0].gps.latitude) > 0.0005 ||
+          Math.abs(p.gps.longitude - pts[0].gps.longitude) > 0.0005,
+      );
+    const viewport = hasSpread
+      ? 'auto'
+      : `${pts[0].gps.longitude.toFixed(5)},${pts[0].gps.latitude.toFixed(5)},13,0`;
+    const paddingParam = hasSpread ? 'padding=70&' : '';
+    const url = `https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/${overlays}/${viewport}/960x680@2x?${paddingParam}access_token=${encodeURIComponent(token)}`;
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
       if (!res.ok) return null;
       const arr = Buffer.from(await res.arrayBuffer());
       return arr.length > 500 ? { data: arr, ext: 'png' } : null;
