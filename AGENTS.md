@@ -183,7 +183,15 @@ When a feature adds or changes entities:
 5. **Run `pnpm seed`** to verify it works, then `pnpm build && pnpm type-check && pnpm lint`
    to ensure the seed type-checks and lints clean.
 
-## 8. Brand Colors & Theming
+## 8. Brand Identity, Colors & Theming
+
+> **Logo lockups & usage rules:** Read [`docs/BRANDING.md`](./docs/BRANDING.md) before
+> placing or updating Abonten branding in web, mobile, Penpot, or decks. Canonical SVGs
+> and transparent PNGs live in `apps/web/public/images/` (`abonten-logo-horizontal*.svg`
+> for desktop headers, `abonten-mark.svg` for mobile headers/favicons/app icons, and
+> `abonten-logo*.svg` vertical lockups for login/onboarding/covers). Never use the old
+> stack (`layers`) icon or a red square `A` placeholder badge as the brand logo, and keep
+> logo wordmarks lowercase **`abonten`** (Lato Black).
 
 Abonten uses the **OMD brand color palette** (from omd.com brand materials):
 

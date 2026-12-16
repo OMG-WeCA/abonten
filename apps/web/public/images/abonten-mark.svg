@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 684 684" width="684" height="684" fill="none">
+  <defs>
+    <radialGradient id="abonten-mark-left" cx="332.0" cy="113.5" r="280" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EF262D"/>
+      <stop offset="22%" stop-color="#EF262D"/>
+      <stop offset="48%" stop-color="#EC5329"/>
+      <stop offset="70%" stop-color="#EF7B26"/>
+      <stop offset="90%" stop-color="#F19822"/>
+      <stop offset="100%" stop-color="#F2A221"/>
+    </radialGradient>
+    <radialGradient id="abonten-mark-right" cx="547.0" cy="563.5" r="625" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#262262"/>
+      <stop offset="13.5%" stop-color="#262262"/>
+      <stop offset="25%" stop-color="#45245C"/>
+      <stop offset="45%" stop-color="#762751"/>
+      <stop offset="68%" stop-color="#A52844"/>
+      <stop offset="85%" stop-color="#CE2635"/>
+      <stop offset="100%" stop-color="#EF262D"/>
+    </radialGradient>
+  </defs>
+  <g id="abonten-mark">
+    <circle cx="131.3" cy="578.5" r="101" fill="#F2A221"/>
+    <path d="M240.53,63.26 L154.53,252.76 A101.00,101.00 0 0 0 338.47,336.24 L424.47,146.74 A101.00,101.00 0 0 0 240.53,63.26 Z" fill="url(#abonten-mark-left)"/>
+    <path d="M240.90,147.56 L460.90,621.06 A101.00,101.00 0 0 0 644.10,535.94 L424.10,62.44 A101.00,101.00 0 0 0 240.90,147.56 Z" fill="url(#abonten-mark-right)"/>
+  </g>
+</svg>
