@@ -1,0 +1,146 @@
+[
+  {
+    "filename": "01-signin-onboarding.png",
+    "role": "All Roles",
+    "persona": "New / Returning User",
+    "route": "/sign-in",
+    "title": "Passwordless Sign-In & Invite-Only Access",
+    "url": "https://abonten.po.olom.dev/sign-in",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "02-partner-dashboard.png",
+    "role": "Media Partner",
+    "persona": "Ama Mensah (Accra Outdoor Media)",
+    "route": "/dashboard",
+    "title": "Media Partner Home Dashboard",
+    "url": "https://abonten.po.olom.dev/dashboard",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "03-partner-sites-list.png",
+    "role": "Media Partner",
+    "persona": "Ama Mensah (Accra Outdoor Media)",
+    "route": "/sites",
+    "title": "Media Partner Inventory Portfolio",
+    "url": "https://abonten.po.olom.dev/sites",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "04-partner-bulk-import.png",
+    "role": "Media Partner",
+    "persona": "Ama Mensah (Accra Outdoor Media)",
+    "route": "/sites/import",
+    "title": "Excel Bulk Site Importer",
+    "url": "https://abonten.po.olom.dev/sites/import",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "05-partner-site-detail.png",
+    "role": "Media Partner",
+    "persona": "Ama Mensah (Accra Outdoor Media)",
+    "route": "/sites/detail",
+    "title": "Site Detail, Faces, Rate Cards & Evidence (LEK-002)",
+    "url": "https://abonten.po.olom.dev/sites/detail?id=33333333-0000-4000-8000-000000000002",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "06-partner-bookings-inbox.png",
+    "role": "Media Partner",
+    "persona": "Ama Mensah (Accra Outdoor Media)",
+    "route": "/bookings",
+    "title": "Media Partner Booking Request Inbox",
+    "url": "https://abonten.po.olom.dev/bookings",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "07-partner-field-pop.png",
+    "role": "Field Operator",
+    "persona": "Akosua Boateng (Accra Outdoor Media)",
+    "route": "/pop",
+    "title": "GPS-Verified Field Proof of Performance Capture",
+    "url": "https://abonten.po.olom.dev/pop",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "08-agency-planner-map.png",
+    "role": "Media Planner",
+    "persona": "Chidi Okafor (mediaReach OMD Lagos)",
+    "route": "/planner",
+    "title": "Unified Map Buying Desk & Audience Planning",
+    "url": "https://abonten.po.olom.dev/planner",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "09-agency-campaigns-booking.png",
+    "role": "Media Planner",
+    "persona": "Chidi Okafor (mediaReach OMD Lagos)",
+    "route": "/campaigns",
+    "title": "Campaigns, Holds, Quotes & Creative Handoff",
+    "url": "https://abonten.po.olom.dev/campaigns",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "10-agency-monitoring-gallery.png",
+    "role": "Media Planner",
+    "persona": "Chidi Okafor (mediaReach OMD Lagos)",
+    "route": "/monitoring",
+    "title": "Live Campaign Monitoring & SLA Issue Alert",
+    "url": "https://abonten.po.olom.dev/monitoring",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "12-executive-reports.png",
+    "role": "Media Planner / Executive",
+    "persona": "Chidi Okafor (mediaReach OMD Lagos)",
+    "route": "/reports",
+    "title": "Executive Campaign Delivery Reports & Exports",
+    "url": "https://abonten.po.olom.dev/reports",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "11-client-monitoring-view.png",
+    "role": "Brand Client",
+    "persona": "Funke Ogundipe (Unilever West Africa)",
+    "route": "/monitoring",
+    "title": "Brand Client Live Proof Transparency View",
+    "url": "https://abonten.po.olom.dev/monitoring",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "13-admin-command-center.png",
+    "role": "Super Admin",
+    "persona": "Adaora Obi (OMG WeCA)",
+    "route": "/dashboard",
+    "title": "OMG WeCA Platform Command Center",
+    "url": "https://abonten.po.olom.dev/dashboard",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "14-admin-global-billboards.png",
+    "role": "Super Admin",
+    "persona": "Adaora Obi (OMG WeCA)",
+    "route": "/admin/inventory",
+    "title": "Global Billboards Explorer & Interactive Inspector",
+    "url": "https://abonten.po.olom.dev/admin/inventory",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "15-admin-governance-orgs.png",
+    "role": "Super Admin",
+    "persona": "Adaora Obi (OMG WeCA)",
+    "route": "/admin/governance",
+    "title": "Tenant Organizations & Live WeCA FX Snapshot",
+    "url": "https://abonten.po.olom.dev/admin/governance",
+    "viewport": "1440x900@2x"
+  },
+  {
+    "filename": "16-admin-audit-trail.png",
+    "role": "Super Admin",
+    "persona": "Adaora Obi (OMG WeCA)",
+    "route": "/admin/governance",
+    "title": "Append-Only Audit Log & JSON Before/After Diff",
+    "url": "https://abonten.po.olom.dev/admin/governance",
+    "viewport": "1440x900@2x"
+  }
+]

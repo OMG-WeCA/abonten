@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Abonten User Manual & Field Guide — OMG WeCA</title>
+<style>
+  @page { size: 1280px 720px; margin: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: #060918;
+    color: #FFFFFF;
+    font-family: "Inter", "DejaVu Sans", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .slide {
+    width: 1280px;
+    height: 720px;
+    background: #0A0E27;
+    position: relative;
+    overflow: hidden;
+    page-break-after: always;
+    break-after: page;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .slide:last-child { page-break-after: auto; break-after: auto; }
+  .accent-rail { position: absolute; left: 0; top: 0; bottom: 0; width: 12px; background: #E4002B; }
+  .slide-body { padding: 34px 48px 16px 48px; flex: 1; display: flex; flex-direction: column; }
+  .top-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .kicker { font-size: 11px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: #E4002B; }
+  .pill {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 4px 12px; border-radius: 999px; border: 1px solid;
+    font-size: 11px; font-weight: 800; letter-spacing: 0.04em; white-space: nowrap; width: fit-content;
+  }
+  .slide-h2 { font-size: 25px; font-weight: 800; line-height: 1.18; letter-spacing: -0.02em; margin-top: 4px; color: #FFFFFF; }
+  .slide-lead { font-size: 13.5px; line-height: 1.4; color: #9BA8C7; margin-top: 7px; max-width: 1120px; }
+
+  /* Cover */
+  .cover-grid { display: grid; grid-template-columns: 540px 1fr; gap: 38px; padding: 52px 48px 40px 60px; height: 100%; align-items: center; }
+  .brand-lockup { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+  .brand-sq-lg { width: 42px; height: 42px; border-radius: 10px; background: #E4002B; color: #FFF; font-weight: 900; font-size: 22px; display: inline-flex; align-items: center; justify-content: center; }
+  .brand-name { font-size: 20px; font-weight: 900; letter-spacing: 0.08em; }
+  .cover-h1 { font-size: 33px; font-weight: 800; line-height: 1.16; letter-spacing: -0.025em; margin-top: 12px; }
+  .cover-sub { font-size: 14.5px; line-height: 1.5; color: #9BA8C7; margin-top: 16px; }
+  .meta-list { margin-top: 30px; display: flex; flex-direction: column; gap: 12px; border-top: 1px solid #243056; padding-top: 18px; }
+  .meta-k { font-size: 9.5px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: #6E7DA3; }
+  .meta-v { font-size: 13px; font-weight: 600; color: #FFFFFF; margin-top: 2px; }
+  .cover-right { display: flex; flex-direction: column; gap: 16px; }
+  .cover-note { background: #131A3A; border: 1px solid #243056; border-left: 4px solid #E4002B; border-radius: 12px; padding: 14px 18px; }
+  .cover-note p { font-size: 12.5px; line-height: 1.48; color: #CBD5E1; }
+
+  /* Browser chrome */
+  .browser-frame { background: #131A3A; border: 1px solid #2A3864; border-radius: 12px; overflow: hidden; box-shadow: 0 18px 40px rgba(0,0,0,0.45); }
+  .browser-bar { height: 28px; background: #0E1530; border-bottom: 1px solid #243056; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; }
+  .dots { display: flex; gap: 6px; }
+  .dots span { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .d-r { background: #E4002B; opacity: 0.85; } .d-a { background: #FFB020; opacity: 0.85; } .d-g { background: #34D399; opacity: 0.85; }
+  .url-pill { background: #0A0E27; border: 1px solid #243056; border-radius: 6px; padding: 2px 12px; font-size: 10px; color: #9BA8C7; font-family: "DejaVu Sans Mono", monospace; }
+  .browser-img-wrap { background: #0A0E27; line-height: 0; }
+  .browser-img-wrap img { width: 100%; height: auto; display: block; }
+  .hero-frame .browser-img-wrap img { max-height: 410px; object-fit: cover; object-position: top; }
+  .compact-frame .browser-img-wrap img { max-height: 342px; object-fit: cover; object-position: top; }
+
+  /* Loop slide */
+  .loop-row { display: flex; align-items: stretch; gap: 10px; margin-top: 24px; flex: 1; max-height: 390px; }
+  .loop-card { flex: 1; background: #131A3A; border: 1px solid #243056; border-radius: 14px; padding: 20px 18px; display: flex; flex-direction: column; }
+  .loop-card h3 { font-size: 18px; font-weight: 800; margin-top: 14px; }
+  .loop-card .person { font-size: 11.5px; font-weight: 700; margin-top: 4px; }
+  .loop-card p { font-size: 12.8px; line-height: 1.48; color: #CBD5E1; margin-top: 14px; flex: 1; }
+  .route-chip { background: #0E1530; border: 1px solid #243056; border-radius: 8px; padding: 7px 10px; font-size: 10.5px; font-weight: 700; color: #E2E8F0; font-family: "DejaVu Sans Mono", monospace; }
+  .loop-arrow { display: flex; align-items: center; font-size: 20px; font-weight: 900; color: #E4002B; }
+  .footnote { font-size: 11px; color: #6E7DA3; margin-top: 18px; }
+
+  /* Shot + role table */
+  .split-2 { display: grid; grid-template-columns: 650px 1fr; gap: 28px; margin-top: 18px; align-items: start; }
+  .role-stack { display: flex; flex-direction: column; gap: 10px; }
+  .role-card { background: #131A3A; border: 1px solid #243056; border-radius: 10px; padding: 11px 14px; }
+  .role-title { font-size: 13.5px; font-weight: 800; color: #FFFFFF; }
+  .role-desc { font-size: 11.5px; line-height: 1.38; color: #9BA8C7; margin-top: 3px; }
+  .tip-box { margin-top: 12px; background: #0E1530; border: 1px solid #243056; border-radius: 10px; padding: 11px 14px; font-size: 11.2px; line-height: 1.4; color: #CBD5E1; }
+
+  /* Divider */
+  .div-h2 { font-size: 36px; font-weight: 800; line-height: 1.15; letter-spacing: -0.025em; margin-top: 18px; max-width: 1040px; }
+  .div-sub { font-size: 15.5px; line-height: 1.5; color: #9BA8C7; margin-top: 16px; max-width: 960px; }
+  .div-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 36px; }
+  .div-card { background: #131A3A; border: 1px solid #243056; border-radius: 12px; padding: 18px 20px; display: flex; align-items: center; gap: 14px; font-size: 13.5px; line-height: 1.4; font-weight: 600; color: #F1F5F9; }
+
+  /* Walkthrough */
+  .walk-grid { display: grid; grid-template-columns: 745px 1fr; gap: 24px; margin-top: 16px; align-items: start; }
+  .walk-steps { display: flex; flex-direction: column; gap: 11px; }
+  .step-card { background: #131A3A; border: 1px solid #243056; border-radius: 11px; padding: 13px 15px; }
+  .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .step-dot { width: 24px; height: 24px; border-radius: 999px; background: #E4002B; color: #FFF; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .step-title { font-size: 13.5px; font-weight: 800; color: #FFFFFF; }
+  .step-card p { font-size: 11.8px; line-height: 1.42; color: #9BA8C7; }
+  .route-bar { background: #0E1530; border: 1px solid #243056; border-radius: 9px; padding: 8px 12px; font-size: 11px; font-weight: 700; font-family: "DejaVu Sans Mono", monospace; }
+
+  /* Dual admin */
+  .dual-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin-top: 14px; }
+  .dual-col { display: flex; flex-direction: column; gap: 10px; }
+  .dual-caption { background: #131A3A; border: 1px solid #243056; border-radius: 11px; padding: 12px 15px; }
+  .dual-caption h4 { font-size: 13px; font-weight: 800; color: #FFFFFF; margin-bottom: 4px; }
+  .dual-caption p { font-size: 11.2px; line-height: 1.4; color: #9BA8C7; }
+
+  /* Quick start */
+  .qs-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 18px; flex: 1; }
+  .qs-card { background: #131A3A; border: 1px solid #243056; border-radius: 13px; padding: 18px 16px; display: flex; flex-direction: column; }
+  .qs-card h3 { font-size: 16px; font-weight: 800; }
+  .qs-url { font-size: 10px; font-weight: 700; font-family: "DejaVu Sans Mono", monospace; margin-top: 4px; margin-bottom: 14px; }
+  .qs-card ul { list-style: none; display: flex; flex-direction: column; gap: 12px; }
+  .qs-card li { font-size: 11.6px; line-height: 1.42; color: #CBD5E1; }
+  .qs-banner { margin-top: 14px; background: #0E1530; border: 1px solid #243056; border-radius: 10px; padding: 10px 16px; text-align: center; font-size: 12px; font-weight: 700; color: #FFFFFF; }
+
+  /* Footer */
+  .slide-footer {
+    height: 44px; padding: 0 48px; border-top: 1px solid #1E294B;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10.5px; color: #6E7DA3; flex-shrink: 0;
+  }
+  .brand-foot { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+  .brand-sq { width: 18px; height: 18px; border-radius: 4px; background: #E4002B; color: #FFF; font-size: 10px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; }
+</style>
+</head>
+<body>
+
+            <section class="slide slide-cover" id="slide-01">
+              <div class="accent-rail"></div>
+              <div class="cover-grid">
+                <div class="cover-left">
+                  <div class="brand-lockup"><span class="brand-sq-lg">A</span><span class="brand-name">ABONTEN</span></div>
+                  <div class="kicker">OMG WeCA  ·  Field Guide & Platform Walkthrough</div>
+                  <h1 class="cover-h1">Abonten brings outdoor planning, booking, and proof of performance into one live record.</h1>
+                  <p class="cover-sub">A practical guide for Media Partners, Agency Planners, Brand Clients, and OMG WeCA Platform Admins across West and Central Africa.</p>
+                  <div class="meta-list"><div class="meta-row"><div class="meta-k">Live Platform</div><div class="meta-v">abonten.omgwca.com</div></div><div class="meta-row"><div class="meta-k">Markets</div><div class="meta-v">Nigeria · Ghana · Cameroon · Benin · Côte d’Ivoire</div></div><div class="meta-row"><div class="meta-k">Languages & Currencies</div><div class="meta-v">EN / FR  ·  NGN · GHS · XAF · XOF · USD · EUR</div></div></div>
+                </div>
+                <div class="cover-right">
+                  
+        <div class="browser-frame hero-frame">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/planner</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/08-agency-planner-map.png" alt="abonten.omgwca.com/planner" /></div>
+        </div>
+                  <div class="cover-note">
+                    <div class="kicker" style="margin-bottom:6px">WHAT YOU WILL WALK THROUGH IN THIS GUIDE</div>
+                    <p>One connected WeCA campaign loop: Media Partner inventory &amp; holds → Agency map planning &amp; creative → Field GPS proof &amp; Brand Client monitoring → OMG WeCA Super Admin control.</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section class="slide" id="slide-02">
+              <div class="slide-body">
+                <div class="kicker">01  ·  THE CONNECTED OOH LOOP</div>
+                <h2 class="slide-h2">Every outdoor campaign moves through four teams, and Abonten keeps them on one live record.</h2>
+                <p class="slide-lead">Normally each handoff drops into a separate spreadsheet or WhatsApp chat. In Abonten, every approval, creative file, and GPS photo stays attached to the same billboard face.</p>
+                <div class="loop-row">
+                <div class="loop-card" style="border-top:4px solid #34D399">
+                  <span class="pill" style="background:rgba(52,211,153,0.14);color:#34D399;border-color:rgba(52,211,153,0.45)">01</span>
+                  <h3>Media Partner</h3>
+                  <div class="person" style="color:#34D399">Ama Mensah · Accra Outdoor Media</div>
+                  <p>Registers or bulk-imports sites with GPS pins, rate cards, and dated photos. Approves holds with conflict locks.</p>
+                  <div class="route-chip">/sites · /sites/import · /bookings</div>
+                </div><div class="loop-arrow">→</div>
+                <div class="loop-card" style="border-top:4px solid #60A5FA">
+                  <span class="pill" style="background:rgba(59,130,246,0.16);color:#60A5FA;border-color:rgba(59,130,246,0.45)">02</span>
+                  <h3>Agency Planner</h3>
+                  <div class="person" style="color:#60A5FA">Chidi Okafor · mediaReach OMD Lagos</div>
+                  <p>Filters verified inventory on the map, locks FX-quoted holds, attaches creative artwork, and tracks delivery.</p>
+                  <div class="route-chip">/planner · /campaigns · /reports</div>
+                </div><div class="loop-arrow">→</div>
+                <div class="loop-card" style="border-top:4px solid #FFB020">
+                  <span class="pill" style="background:rgba(255,176,32,0.15);color:#FFB020;border-color:rgba(255,176,32,0.45)">03</span>
+                  <h3>Field Operator</h3>
+                  <div class="person" style="color:#FFB020">Akosua Boateng · Field Operations</div>
+                  <p>Submits geotagged daily proof checks from the site, even offline. Any fault opens an SLA issue immediately.</p>
+                  <div class="route-chip">/pop</div>
+                </div><div class="loop-arrow">→</div>
+                <div class="loop-card" style="border-top:4px solid #FF4D6D">
+                  <span class="pill" style="background:rgba(228,0,43,0.16);color:#FF4D6D;border-color:rgba(228,0,43,0.50)">04</span>
+                  <h3>Brand Client & OMG WeCA</h3>
+                  <div class="person" style="color:#FF4D6D">Funke Ogundipe · Adaora Obi</div>
+                  <p>Clients watch live verified proofs and export delivery reports; OMG WeCA governs all boards, orgs, and audit logs.</p>
+                  <div class="route-chip">/monitoring · /admin/inventory · /admin/governance</div>
+                </div></div>
+                <div class="footnote">Screens in this guide use our seeded WeCA preview workspace (Unilever OMO Lagos Q4 Burst sample) to illustrate real live workflows.</div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 02 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-03">
+              <div class="slide-body">
+                <div class="kicker">02  ·  GETTING STARTED & ROLES</div>
+                <h2 class="slide-h2">You sign in with a short email code and land directly in the workspace built for your role.</h2>
+                <p class="slide-lead">Abonten is invite-only with no passwords to manage. Every member sees only the workspaces and actions their organization grants.</p>
+                <div class="split-2">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/sign-in</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/01-signin-onboarding.png" alt="abonten.omgwca.com/sign-in" /></div>
+        </div></div>
+                  <div class="right-col">
+                    <div class="kicker" style="margin-bottom:8px">WHAT EACH ROLE OWNS</div>
+                    <div class="role-stack">
+                <div class="role-card" style="border-left:4px solid #34D399">
+                  <div class="role-title">Media Partner</div>
+                  <div class="role-desc">Register/import boards, set rate cards, confirm bookings, capture field POP.</div>
+                </div>
+                <div class="role-card" style="border-left:4px solid #60A5FA">
+                  <div class="role-title">Agency Planner</div>
+                  <div class="role-desc">Explore map inventory, request holds/quotes, upload creative, monitor live flights.</div>
+                </div>
+                <div class="role-card" style="border-left:4px solid #FFB020">
+                  <div class="role-title">Brand Client</div>
+                  <div class="role-desc">Inspect daily GPS-verified proofs, flag site issues, download campaign delivery PDFs.</div>
+                </div>
+                <div class="role-card" style="border-left:4px solid #FF4D6D">
+                  <div class="role-title">OMG WeCA Admin</div>
+                  <div class="role-desc">Approve/moderate all boards across partners, manage orgs, inspect append-only audit logs.</div>
+                </div></div>
+                    <div class="tip-box">Switch between English and French anytime using the language button in the top right header. Your organization switcher stays pinned at the top of every page.</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 03 / 17</div>
+        </div>
+            </section>
+            <section class="slide slide-divider" id="slide-04">
+              <div class="accent-rail"></div>
+              <div class="slide-body" style="padding-left:64px">
+                <span class="pill" style="background:rgba(228,0,43,0.16);color:#FF4D6D;border-color:rgba(228,0,43,0.5);margin-top:26px">ACT 1  ·  MEDIA PARTNERS</span>
+                <h2 class="div-h2">Media partners turn static rate cards into verified, bookable supply.</h2>
+                <p class="div-sub">Follow Ama Mensah and field operator Akosua Boateng at Accra Outdoor Media as they onboard sites, manage availability, confirm bookings without double-booking, and log GPS-verified field proof.</p>
+                <div class="div-grid"><div class="div-card"><span class="step-dot">1</span><span>Register individual billboards or upload 50+ boards at once from Excel (/sites/import)</span></div><div class="div-card"><span class="step-dot">2</span><span>Publish verified specs, faces, rate cards, and dated photo evidence (/sites/detail)</span></div><div class="div-card"><span class="step-dot">3</span><span>Grant timed holds or confirm bookings with automatic date conflict protection (/bookings)</span></div><div class="div-card"><span class="step-dot">4</span><span>Capture tamper-evident, offline-ready daily Proof of Performance (/pop)</span></div></div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 04 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-05">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">MEDIA PARTNER  ·  PORTFOLIO MANAGEMENT</div>
+                  <span class="pill" style="background:rgba(52,211,153,0.14);color:#34D399;border-color:rgba(52,211,153,0.45)">Media Partner</span>
+                </div>
+                <h2 class="slide-h2">Ama manages every billboard from draft to published listing in one searchable portfolio.</h2>
+                <p class="slide-lead">Instead of hunting through regional folders, partners filter their entire network by status and spot incomplete drafts before review.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/sites</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/03-partner-sites-list.png" alt="abonten.omgwca.com/sites" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Filter by lifecycle state</span></div>
+                  <p>Use All statuses, Listed, Draft, or In review to focus on boards that still need photos or approval.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Register a single site</span></div>
+                  <p>Click + Register a site to pin coordinates, enter dimensions, and attach required wide/close-up media.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Scale with bulk import</span></div>
+                  <p>Click Import sites when onboarding a new region or migrating an existing spreadsheet rate card.</p>
+                </div>
+                    <div class="route-bar" style="color:#34D399">Route: &nbsp;abonten.omgwca.com/sites</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 05 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-06">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">MEDIA PARTNER  ·  BULK EXCEL ONBOARDING</div>
+                  <span class="pill" style="background:rgba(52,211,153,0.14);color:#34D399;border-color:rgba(52,211,153,0.45)">Media Partner</span>
+                </div>
+                <h2 class="slide-h2">Partners with large networks upload dozens of billboards in minutes using one validated workbook.</h2>
+                <p class="slide-lead">Abonten checks every row, coordinate, and currency before creating a single draft, so bad data never pollutes the marketplace.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/sites/import</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/04-partner-bulk-import.png" alt="abonten.omgwca.com/sites/import" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Download the official template</span></div>
+                  <p>Click Download template to get Abonten_Site_Import.xlsx with pre-formatted columns for sites, faces, and rates.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Validate before committing</span></div>
+                  <p>Upload the .xlsx file (up to 5 MB) and click Check workbook to catch missing pins, duplicate codes, or formula issues.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Review saved import runs</span></div>
+                  <p>Track every past import job in Saved imports so your team never uploads the same sheet twice.</p>
+                </div>
+                    <div class="route-bar" style="color:#34D399">Route: &nbsp;abonten.omgwca.com/sites/import</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 06 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-07">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">MEDIA PARTNER  ·  SITE EVIDENCE & SPECS</div>
+                  <span class="pill" style="background:rgba(52,211,153,0.14);color:#34D399;border-color:rgba(52,211,153,0.45)">Media Partner</span>
+                </div>
+                <h2 class="slide-h2">Each billboard holds its coordinates, screen resolution, rate cards, and dated site photos together.</h2>
+                <p class="slide-lead">Planners buy faster when physical dimensions, LED pixel specs, and recent site photos are verified upfront.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/sites/detail</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/05-partner-site-detail.png" alt="abonten.omgwca.com/sites/detail" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Verify the board pin</span></div>
+                  <p>Click Check address and pin to confirm coordinates match the declared road corridor and city bounds.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Keep specs and rates current</span></div>
+                  <p>Edit format, dimensions, LED pixel resolution (e.g. 1,280 x 426 px), and per-day/per-month rate cards.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Attach dated site evidence</span></div>
+                  <p>Upload wide view, close-up view, and site video or 360 panorama so OMG WeCA can approve the listing.</p>
+                </div>
+                    <div class="route-bar" style="color:#34D399">Route: &nbsp;abonten.omgwca.com/sites/detail</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 07 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-08">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">MEDIA PARTNER  ·  BOOKINGS INBOX</div>
+                  <span class="pill" style="background:rgba(52,211,153,0.14);color:#34D399;border-color:rgba(52,211,153,0.45)">Media Partner</span>
+                </div>
+                <h2 class="slide-h2">Ama grants timed holds or confirms bookings in one click while Abonten blocks double-bookings.</h2>
+                <p class="slide-lead">Every incoming agency request is checked against live bookings and blackout dates automatically before a partner responds.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/bookings</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/06-partner-bookings-inbox.png" alt="abonten.omgwca.com/bookings" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Review incoming requests</span></div>
+                  <p>Filter by Pending Requests, Active Holds, or Confirmed & Live to track active pipeline value at a glance.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Grant a hold or counter rate</span></div>
+                  <p>Click Grant 48h Hold to reserve the face temporarily (auto-releases on expiry) or Counter Rate to negotiate.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Confirm with conflict safety</span></div>
+                  <p>Click Confirm Booking to lock the dates and issue an official FX-stamped quote with zero scheduling overlap.</p>
+                </div>
+                    <div class="route-bar" style="color:#34D399">Route: &nbsp;abonten.omgwca.com/bookings</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 08 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-09">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">FIELD OPERATIONS  ·  DAILY PROOF OF PERFORMANCE</div>
+                  <span class="pill" style="background:rgba(255,176,32,0.15);color:#FFB020;border-color:rgba(255,176,32,0.45)">Field Operator</span>
+                </div>
+                <h2 class="slide-h2">Field operators log geotagged proof from the billboard, and any fault opens an SLA issue automatically.</h2>
+                <p class="slide-lead">Synced checks can never be overwritten or backdated, and weak mobile signal never loses a submission.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/pop</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/07-partner-field-pop.png" alt="abonten.omgwca.com/pop" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Pick today’s assigned board</span></div>
+                  <p>Select an active flight on the left (e.g. IKO-001 or LEK-002) and upload the geotagged site photograph.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Verify location on site</span></div>
+                  <p>Tap Use GPS so Abonten measures distance to the billboard pin and stamps the geofence verification badge.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Report condition & sync</span></div>
+                  <p>Mark Intact or flag Lighting Issue / Damaged / Obstructed. Any non-intact check auto-opens a tracked SLA issue.</p>
+                </div>
+                    <div class="route-bar" style="color:#FFB020">Route: &nbsp;abonten.omgwca.com/pop</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 09 / 17</div>
+        </div>
+            </section>
+            <section class="slide slide-divider" id="slide-10">
+              <div class="accent-rail"></div>
+              <div class="slide-body" style="padding-left:64px">
+                <span class="pill" style="background:rgba(228,0,43,0.16);color:#FF4D6D;border-color:rgba(228,0,43,0.5);margin-top:26px">ACT 2  ·  AGENCY PLANNERS & BRAND CLIENTS</span>
+                <h2 class="div-h2">Planners move from brief to confirmed campaign in minutes, and clients verify every face live.</h2>
+                <p class="div-sub">Follow Chidi Okafor at mediaReach OMD Lagos and Funke Ogundipe at Unilever West Africa as they discover boards on the map, lock holds with FX quotes, track live proofs, and export executive reports.</p>
+                <div class="div-grid"><div class="div-card"><span class="step-dot">1</span><span>Discover 200+ mapped boards across Lagos and WeCA with traffic & format filters (/planner)</span></div><div class="div-card"><span class="step-dot">2</span><span>Convert shortlisted faces into holds, FX-locked quotes, and creative assignments (/campaigns)</span></div><div class="div-card"><span class="step-dot">3</span><span>Monitor daily GPS-verified photos and live SLA countdowns in real time (/monitoring)</span></div><div class="div-card"><span class="step-dot">4</span><span>Export reconciled PDF/CSV delivery reports and schedule recurring client digests (/reports)</span></div></div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 10 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-11">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">AGENCY PLANNER  ·  UNIFIED MAP BUYING DESK</div>
+                  <span class="pill" style="background:rgba(59,130,246,0.16);color:#60A5FA;border-color:rgba(59,130,246,0.45)">Media Planner</span>
+                </div>
+                <h2 class="slide-h2">Chidi discovers verified boards across Lagos on one map, comparing rates, formats, and traffic windows.</h2>
+                <p class="slide-lead">Instead of stitching together five partner PDFs, planners inspect live inventory, pricing, and corridor density side by side.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/planner</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/08-agency-planner-map.png" alt="abonten.omgwca.com/planner" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Set the campaign brief</span></div>
+                  <p>Choose country, flight dates (e.g. 4 Dec - 31 Dec · 28d), budget, and reach objective in the top brief bar.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Filter & explore corridors</span></div>
+                  <p>Switch between Partner Listed, Demo, or Research layers, filter by format, and toggle Weekday/Weekend traffic windows.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Build the shortlist</span></div>
+                  <p>Click + Face A on high-impact boards to add them to your plan, run forecasts, or save the plan for booking.</p>
+                </div>
+                    <div class="route-bar" style="color:#60A5FA">Route: &nbsp;abonten.omgwca.com/planner</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 11 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-12">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">AGENCY PLANNER  ·  CAMPAIGNS, HOLDS & CREATIVE</div>
+                  <span class="pill" style="background:rgba(59,130,246,0.16);color:#60A5FA;border-color:rgba(59,130,246,0.45)">Media Planner</span>
+                </div>
+                <h2 class="slide-h2">Shortlisted faces move into one campaign where holds, FX-locked quotes, and creative files stay attached.</h2>
+                <p class="slide-lead">Every face shows its exact commercial state—Requested, Held with expiry countdown, or Confirmed—alongside VAT and FX totals.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/campaigns</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/09-agency-campaigns-booking.png" alt="abonten.omgwca.com/campaigns" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Track every face status</span></div>
+                  <p>Monitor Requested, Held (with remaining hold hours), and Confirmed faces for the campaign in one ledger.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Lock quotes & confirm holds</span></div>
+                  <p>Click Confirm Booking on held faces (like LEK-002) to lock the quoted rate and FX snapshot automatically.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Assign creative artwork</span></div>
+                  <p>Click + Assign Creative to attach print or LED artwork to each booked face for the partner’s posting team.</p>
+                </div>
+                    <div class="route-bar" style="color:#60A5FA">Route: &nbsp;abonten.omgwca.com/campaigns</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 12 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-13">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">BRAND CLIENT  ·  LIVE CAMPAIGN MONITORING</div>
+                  <span class="pill" style="background:rgba(228,0,43,0.16);color:#FF4D6D;border-color:rgba(228,0,43,0.50)">Brand Client</span>
+                </div>
+                <h2 class="slide-h2">Clients see daily GPS-verified proofs and live SLA countdowns instead of waiting for end-of-month decks.</h2>
+                <p class="slide-lead">Funke logs into her Unilever West Africa workspace and immediately sees which boards are live, verified, or need partner repair.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/monitoring</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/11-client-monitoring-view.png" alt="abonten.omgwca.com/monitoring" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Read live compliance at a glance</span></div>
+                  <p>Check Verified Faces (2/3), Intact & Live count, Open Issues, and latest synced proof timestamp at the top.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Inspect GPS-verified photos</span></div>
+                  <p>Every proof card displays condition status (Intact or Lighting Issue) and verified GPS distance from the billboard pin.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Follow or flag SLA issues</span></div>
+                  <p>Click Inspect Issue on the red SLA banner to view partner updates, or click Flag Site Issue anytime to alert ops.</p>
+                </div>
+                    <div class="route-bar" style="color:#FF4D6D">Route: &nbsp;abonten.omgwca.com/monitoring</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 13 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-14">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">EXECUTIVE ANALYTICS  ·  REPORTING & EXPORTS</div>
+                  <span class="pill" style="background:rgba(59,130,246,0.16);color:#60A5FA;border-color:rgba(59,130,246,0.45)">Agency · Client · Partner</span>
+                </div>
+                <h2 class="slide-h2">Every campaign reconciles proof compliance, spend, and open issues into one-click PDF and CSV exports.</h2>
+                <p class="slide-lead">No more manual slide assembly on Friday night: export audit-ready reports on demand or schedule weekly digests automatically.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/reports</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/12-executive-reports.png" alt="abonten.omgwca.com/reports" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Reconcile face by face</span></div>
+                  <p>Inspect booking status, latest POP condition, issued rate, VAT, FX lock (1,550 NGN/USD), and open issues per face.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Export PDF deck or CSV</span></div>
+                  <p>Click Export PDF Deck for client-ready summaries or Export CSV for finance reconciliation; every export is stored in history.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Automate weekly digests</span></div>
+                  <p>Click + Schedule Recurring Report to deliver weekly PDF or CSV updates to client and agency stakeholders automatically.</p>
+                </div>
+                    <div class="route-bar" style="color:#60A5FA">Route: &nbsp;abonten.omgwca.com/reports</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 14 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-15">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">OMG WECA SUPER ADMIN  ·  PLATFORM COMMAND CENTER</div>
+                  <span class="pill" style="background:rgba(228,0,43,0.16);color:#FF4D6D;border-color:rgba(228,0,43,0.50)">OMG WeCA Admin</span>
+                </div>
+                <h2 class="slide-h2">OMG WeCA super admins monitor every market, approval queue, GMV total, and open SLA issue from one screen.</h2>
+                <p class="slide-lead">Adaora signs into /dashboard and gets an instant cross-marketplace pulse without jumping across individual partner accounts.</p>
+                <div class="walk-grid">
+                  <div>
+        <div class="browser-frame ">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/dashboard</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/13-admin-command-center.png" alt="abonten.omgwca.com/dashboard" /></div>
+        </div></div>
+                  <div class="walk-steps">
+                    <div class="kicker" style="margin-bottom:6px">HOW IT WORKS ON SCREEN</div>
+                    <div class="step-card">
+                  <div class="step-head"><span class="step-dot">1</span><span class="step-title">Watch marketplace health KPIs</span></div>
+                  <p>Track Global Billboards (204/207 listed), Active Organizations, Confirmed GMV, and POP/SLA health in real time.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">2</span><span class="step-title">Approve pending sites inline</span></div>
+                  <p>Clear partner submissions like VIL-003 directly from Action Needed with one click on Approve & List, or open Inspect.</p>
+                </div><div class="step-card">
+                  <div class="step-head"><span class="step-dot">3</span><span class="step-title">Drill into markets or issues</span></div>
+                  <p>Click any market bar (Lagos, Accra, Douala) to jump straight into filtered inventory, or inspect open cross-platform SLA issues.</p>
+                </div>
+                    <div class="route-bar" style="color:#FF4D6D">Route: &nbsp;abonten.omgwca.com/dashboard</div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 15 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-16">
+              <div class="slide-body">
+                <div class="top-row">
+                  <div class="kicker">OMG WECA SUPER ADMIN  ·  GLOBAL INVENTORY & AUDIT GOVERNANCE</div>
+                  <span class="pill" style="background:rgba(228,0,43,0.16);color:#FF4D6D;border-color:rgba(228,0,43,0.50)">OMG WeCA Admin</span>
+                </div>
+                <h2 class="slide-h2">Super admins inspect or moderate any of the 207 billboards and trace every change in an append-only audit log.</h2>
+                <p class="slide-lead">Full operational control paired with complete accountability: every metadata edit, suspension, and org change records a before/after diff.</p>
+                <div class="dual-grid">
+                  <div class="dual-col">
+                    
+        <div class="browser-frame compact-frame">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/admin/inventory</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/14-admin-global-billboards.png" alt="abonten.omgwca.com/admin/inventory" /></div>
+        </div>
+                    <div class="dual-caption">
+                      <h4>Global Billboards Explorer (/admin/inventory)</h4>
+                      <p>Filter all partners by status, city, format, or search query. Open the right-hand inspector to review faces and rate cards, edit metadata, bulk-approve, suspend with reason, reinstate, or export CSV.</p>
+                    </div>
+                  </div>
+                  <div class="dual-col">
+                    
+        <div class="browser-frame compact-frame">
+          <div class="browser-bar">
+            <div class="dots"><span class="d-r"></span><span class="d-a"></span><span class="d-g"></span></div>
+            <div class="url-pill">abonten.omgwca.com/admin/governance</div>
+            <div style="width:42px"></div>
+          </div>
+          <div class="browser-img-wrap"><img src="file:///home/bari/projects/weca/abonten/docs/user-manual/screenshots/16-admin-audit-trail.png" alt="abonten.omgwca.com/admin/governance" /></div>
+        </div>
+                    <div class="dual-caption">
+                      <h4>Governance & Append-Only Audit (/admin/governance)</h4>
+                      <p>Manage tenant organizations (with OMG WeCA platform protection), review live ExchangeRate-API FX rates (NGN/GHS/XAF/XOF/EUR), and inspect immutable JSON before/after diffs for every material action.</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 16 / 17</div>
+        </div>
+            </section>
+            <section class="slide" id="slide-17">
+              <div class="slide-body">
+                <div class="kicker">QUICK-START CHEAT SHEET  ·  DAY ONE ON ABONTEN</div>
+                <h2 class="slide-h2">Every team can go from invitation to first live action in under ten minutes.</h2>
+                <p class="slide-lead">Share this slide with new users when you send their invite from abonten.omgwca.com.</p>
+                <div class="qs-grid">
+                <div class="qs-card" style="border-top:4px solid #34D399">
+                  <h3>Media Partner</h3>
+                  <div class="qs-url" style="color:#34D399">/sites · /bookings · /pop</div>
+                  <ul><li>1. Sign in via email code at abonten.omgwca.com/sign-in.</li><li>2. Open Sites → Import sites to upload your Excel portfolio, or register a single board.</li><li>3. Add faces, rate cards, and dated wide/close-up photos, then submit for OMG WeCA review.</li><li>4. Check Bookings daily to grant 48h holds or confirm requests; assign field ops to /pop.</li></ul>
+                </div>
+                <div class="qs-card" style="border-top:4px solid #60A5FA">
+                  <h3>Agency Planner</h3>
+                  <div class="qs-url" style="color:#60A5FA">/planner · /campaigns · /reports</div>
+                  <ul><li>1. Open Marketplace (/planner), pick your market and flight dates, and filter verified boards.</li><li>2. Add faces to your plan and create a campaign with client & budget currency.</li><li>3. Request holds from partners, confirm FX-locked quotes, and upload artwork per face.</li><li>4. Track live posting proofs on /monitoring and schedule weekly client PDFs on /reports.</li></ul>
+                </div>
+                <div class="qs-card" style="border-top:4px solid #FFB020">
+                  <h3>Brand Client</h3>
+                  <div class="qs-url" style="color:#FFB020">/monitoring · /reports</div>
+                  <ul><li>1. Accept your invite email and sign in with a one-time 6-digit code.</li><li>2. Open Monitoring to view daily GPS-verified proofs across all active campaigns.</li><li>3. Click any open issue banner to track SLA repair timelines, or click Flag Site Issue.</li><li>4. Open Reports anytime to download reconciled campaign delivery PDFs or CSVs.</li></ul>
+                </div>
+                <div class="qs-card" style="border-top:4px solid #FF4D6D">
+                  <h3>OMG WeCA Admin</h3>
+                  <div class="qs-url" style="color:#FF4D6D">/dashboard · /admin/inventory · /admin/governance</div>
+                  <ul><li>1. Invite new partners, agencies, and brand clients from Invitations.</li><li>2. Review and approve new partner sites from Command Center or /admin/review.</li><li>3. Search, edit, bulk-moderate, or export all boards from /admin/inventory.</li><li>4. Oversee tenant orgs, live FX reference rates, and audit diffs in /admin/governance.</li></ul>
+                </div></div>
+                <div class="qs-banner">Live production: https://abonten.omgwca.com  ·  Invite-only access  ·  English & French supported across all workspaces.</div>
+              </div>
+              
+        <div class="slide-footer">
+          <div class="brand-foot"><span class="brand-sq">A</span><span>ABONTEN &nbsp;·&nbsp; OMG WeCA Outdoor Platform Guide</span></div>
+          <div>abonten.omgwca.com &nbsp;&nbsp;|&nbsp;&nbsp; 17 / 17</div>
+        </div>
+            </section>
+</body>
+</html>
