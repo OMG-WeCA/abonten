@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Req,
   Res,
@@ -15,8 +16,15 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiConsumes, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { IsString, Matches } from 'class-validator';
+import {
+  ApiConsumes,
+  ApiOperation,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import { IsInt, IsObject, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
 import type { Request, Response } from 'express';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -42,6 +50,34 @@ const org = (req: AuthReq) =>
 export class CommitImportDto {
   @ApiProperty() @IsString() @Matches(/^[a-f0-9]{64}$/) expectedContentHash!: string;
 }
+
+export class UpdateImportReviewDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() sheetName?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  headerRow?: number;
+  @ApiPropertyOptional({ type: Object })
+  @IsOptional()
+  @IsObject()
+  columnMap?: Record<string, number | string | null>;
+  @ApiPropertyOptional({ type: Object })
+  @IsOptional()
+  @IsObject()
+  defaults?: {
+    country?: string | null;
+    unit?: string | null;
+    currency?: string | null;
+    confirmed?: boolean;
+  };
+  @ApiPropertyOptional({ type: Object })
+  @IsOptional()
+  @IsObject()
+  rowEdits?: Record<string, Record<string, unknown>>;
+}
 @ApiTags('inventory-import')
 @Controller('inventory/imports')
 @UseGuards(JwtAuthGuard, CapabilitiesGuard)
@@ -54,7 +90,7 @@ export class InventoryImportController {
   constructor(private readonly imports: InventoryImportService) {}
 
   @Get('template')
-  @ApiOperation({ summary: 'Download the versioned site import workbook' })
+  @ApiOperation({ summary: 'Download the consolidated 1-sheet billboard upload template' })
   async template(
     @CurrentUser() user: AuthenticatedUser,
     @Req() req: AuthReq,
@@ -63,8 +99,9 @@ export class InventoryImportController {
     await this.imports.authorize(user, org(req));
     await this.imports.assertReady();
     const path =
-      process.env.INVENTORY_IMPORT_TEMPLATE_PATH ??
-      resolve(__dirname, '../../../assets/Abonten_Site_Import.xlsx');
+      process.env.INVENTORY_IMPORT_SIMPLE_TEMPLATE_PATH ??
+      resolve(__dirname, '../../../assets/Abonten_Billboard_Upload_Simple.xlsx');
+    const downloadName = 'Abonten_Billboard_Upload_Simple.xlsx';
     let bytes: Buffer;
     try {
       bytes = await readFile(path);
@@ -77,7 +114,7 @@ export class InventoryImportController {
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
-    res.setHeader('Content-Disposition', 'attachment; filename="Abonten_Site_Import.xlsx"');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return new StreamableFile(bytes);
@@ -91,13 +128,13 @@ export class InventoryImportController {
   @UseGuards(ImportAdmissionGuard)
   @UseInterceptors(importUpload(IMPORT_MAX_BYTES))
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Validate and preview a workbook; no inventory is created' })
+  @ApiOperation({ summary: 'Validate and preview a spreadsheet; no inventory is created' })
   preview(
     @CurrentUser() user: AuthenticatedUser,
     @Req() req: AuthReq,
     @UploadedFile() file: Express.Multer.File,
   ) {
-    if (!file) throw new BadRequestException('Choose an XLSX workbook.');
+    if (!file) throw new BadRequestException('Choose an .xlsx, .xls, or .csv spreadsheet.');
     return this.imports.preview(user, org(req), file);
   }
   @Get(':id')
@@ -107,6 +144,19 @@ export class InventoryImportController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.imports.get(user, org(req), id);
+  }
+
+  @Patch(':id/review')
+  @ApiOperation({
+    summary: 'Update column mappings, file-wide defaults, or inline row edits on a simple preview',
+  })
+  updateReview(
+    @CurrentUser() user: AuthenticatedUser,
+    @Req() req: AuthReq,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateImportReviewDto,
+  ) {
+    return this.imports.updateReview(user, org(req), id, dto);
   }
 
   @Post(':id/commit')

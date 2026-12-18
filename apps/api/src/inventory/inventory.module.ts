@@ -3,6 +3,7 @@ import { ExchangeRatesService } from './exchange-rates.service';
 import { InventoryImportController } from './import/import.controller';
 import { InventoryImportService } from './import/import.service';
 import { ImportAdmissionGuard } from './import/import-admission';
+import { ImportAiMapperService } from './import/import-ai-mapper.service';
 import { MarketsController } from './markets.controller';
 import { Module } from '@nestjs/common';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -30,6 +31,7 @@ import { GeographicContextService } from '../enrichment/geographic-context.servi
   ],
   providers: [
     InventoryImportService,
+    ImportAiMapperService,
     ImportAdmissionGuard,
     InventoryService,
     ExchangeRatesService,

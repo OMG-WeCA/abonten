@@ -398,11 +398,31 @@ draft → pending_review → approved → listed → (suspended) → decommissio
 **Key user stories.**
 
 - As a media partner, I can register a single site via a guided form or bulk-import many sites via
-  CSV/Excel with validation feedback.
+  spreadsheet (`.xls`, `.xlsx`, `.csv`) using a consolidated 1-sheet simple template or my own
+  existing rate card, with AI-assisted column/value interpretation, mandatory interactive review
+  (including pin map check and inline fixes), and a fluid in-place handoff to upload publication
+  media (`wide`, `close_up`, `site_video` or 360° `panorama`).
 - As a media partner, I can manage multiple faces on a single structure as separately bookable
   units.
 - As a platform admin, I review submitted sites for completeness and accuracy before listing.
 - As a planner, I can inspect a listed site's coordinates, verification status and reference media.
+
+**Consolidated simple billboard upload (V1 amendment, 2026-12-18).** Bulk partner site upload
+defaults to a single-sheet `abonten-sites-simple-v1` contract (`.xls`, `.xlsx`, `.csv`) capturing
+specs, faces, monthly rack prices, and optional Digital LED resolution/loop details together in one
+table, while retaining the 7-sheet `abonten-sites-v2` workbook as the Advanced template. When an
+uploaded spreadsheet does not match a known template header layout or contains unnormalized human
+values, bounded AI interpretation proposes sheet/column mappings and normalizes distinct messy
+strings without ever inventing missing coordinates, dimensions, units, prices, currencies, or
+capture dates; cell text is treated strictly as untrusted data, and manual column mapping remains
+available whenever AI is disabled or unavailable. All imports still require mandatory human review
+(editable column mapping, explicit confirmation of any sheet-level defaults, interactive table +
+pin-map check, and skipping already-existing org codes rather than overwriting) and create drafts
+only through the existing transactional journal/claim pipeline. Media is not entered in the
+spreadsheet; right after saving drafts, the same workspace transitions in-place to media upload
+for the actual publication-required evidence (`wide`, `close_up`, `site_video` or 360° `panorama`),
+supporting filename code matching, click-to-assign for generic files, direct draft submission once
+ready, and mobile/field continuation for unfinished drafts.
 
 **Module phase mapping.** MVP: single-site registration, approval, listing, basic attributes.
 V1: bulk import, multi-face structures, full spec schema. V2: automated spec validation and

@@ -1,8 +1,19 @@
 'use client';
 
-import { ArrowLeft, Download, FileSpreadsheet, Pause, RefreshCw, Upload } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Camera,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  FileSpreadsheet,
+  Loader2,
+  Upload,
+} from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { WorkspaceFrame } from '../../../components/account/WorkspaceFrame';
 import { useAuth } from '../../../components/auth/AuthProvider';
 import { useLocale } from '../../../components/LocaleProvider';
@@ -16,17 +27,34 @@ import {
   listSiteImports,
   pauseSiteImport,
   previewSiteImport,
+  updateSiteImportReview,
   uploadSiteImportMedia,
   type SiteImportJob,
   type SiteImportSummary,
+  type UpdateSiteImportReviewInput,
 } from '../../../lib/site-import-api';
+import { LegacyV2Review } from './LegacyV2Review';
+import { MediaUploadStep } from './MediaUploadStep';
+import { ReviewStep } from './ReviewStep';
 
-const secondary =
-  'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-border bg-surface-2 px-4 py-2 text-sm font-semibold hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50';
-const primary =
-  'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-5 py-2 text-sm font-bold text-white hover:bg-primary-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50';
+type WorkspaceStep = 1 | 2 | 3;
 
 class ImportInputError extends Error {}
+
+const SHEET_FIELD_PILLS: Array<{ en: string; fr: string }> = [
+  { en: 'Site code', fr: 'Code' },
+  { en: 'Name', fr: 'Nom' },
+  { en: 'Type', fr: 'Type' },
+  { en: 'Country', fr: 'Pays' },
+  { en: 'City', fr: 'Ville' },
+  { en: 'GPS', fr: 'GPS' },
+  { en: 'Width × Height', fr: 'Largeur × Hauteur' },
+  { en: 'Unit', fr: 'Unité' },
+  { en: 'Faces', fr: 'Faces' },
+  { en: 'Monthly rate', fr: 'Tarif mensuel' },
+  { en: 'Currency', fr: 'Devise' },
+  { en: 'LED specs', fr: 'Specs LED' },
+];
 
 export default function SiteImportPage() {
   const { activeOrganization, capabilities, profile } = useAuth();
@@ -39,21 +67,20 @@ export default function SiteImportPage() {
   return (
     <WorkspaceFrame current="sites">
       {permitted && activeOrganization ? (
-        <ImportWorkspace
+        <AddBillboardsWorkspace
           key={`${profile?.id}:${activeOrganization.organizationId}`}
           orgId={activeOrganization.organizationId}
-          orgName={activeOrganization.name}
           locale={locale}
         />
       ) : (
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight">
-            {locale === 'fr' ? 'Importer des sites' : 'Import sites'}
+            {locale === 'fr' ? 'Ajouter des panneaux' : 'Add billboards'}
           </h1>
           <p className="mt-3 max-w-xl text-sm leading-6 text-muted">
             {locale === 'fr'
-              ? 'Votre compte doit disposer des autorisations d’importation, de création et de modification de l’inventaire dans une organisation partenaire média.'
-              : 'Your account needs bulk import, inventory create and inventory edit permissions in a media-partner organization.'}
+              ? 'Votre compte doit disposer des autorisations d’ajout et de modification de l’inventaire dans une organisation partenaire média.'
+              : 'Your account needs inventory upload, create, and edit permissions in a media-partner organization.'}
           </p>
         </div>
       )}
@@ -61,39 +88,37 @@ export default function SiteImportPage() {
   );
 }
 
-function ImportWorkspace({
+function AddBillboardsWorkspace({
   orgId,
-  orgName,
   locale,
 }: {
   orgId: string;
-  orgName: string;
   locale: 'en' | 'fr';
 }) {
   const router = useRouter();
   const t = (en: string, fr: string) => (locale === 'fr' ? fr : en);
-  const [jobs, setJobs] = useState<SiteImportSummary[]>([]);
+
+  const [step, setStep] = useState<WorkspaceStep>(1);
+  const [uploads, setUploads] = useState<SiteImportSummary[]>([]);
   const [job, setJob] = useState<SiteImportJob | null>(null);
-  const [workbook, setWorkbook] = useState<File | null>(null);
-  const [media, setMedia] = useState<File[]>([]);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [archiveConfirm, setArchiveConfirm] = useState(false);
   const [stale, setStale] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(true);
-  const [historyFailed, setHistoryFailed] = useState(false);
+  const [showOtherSaved, setShowOtherSaved] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const alive = useRef(true);
   const actionInFlight = useRef(false);
   const historyRequest = useRef(0);
-  const stopUploads = useRef(false);
-  const heading = useRef<HTMLHeadingElement>(null);
+  const commitIntentRef = useRef<'photos' | 'drafts_only' | null>(null);
 
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
-      stopUploads.current = true;
     };
   }, []);
 
@@ -101,61 +126,93 @@ function ImportWorkspace({
     if (!alive.current) return;
     historyRequest.current += 1;
     setJob(next);
-    setArchiveConfirm(false);
     setStale(false);
-    setJobs((previous) => [next, ...previous.filter((item) => item.id !== next.id)]);
+    setUploads((previous) => {
+      const existing = previous.find((u) => u.id === next.id);
+      const summary: SiteImportSummary = {
+        id: next.id,
+        status: next.status,
+        version: next.version,
+        fileName: next.fileName,
+        createdAt: next.createdAt,
+        totals: next.totals,
+        needsPhotos: existing?.needsPhotos,
+        readyToSubmit: existing?.readyToSubmit,
+      };
+      return [summary, ...previous.filter((item) => item.id !== next.id)];
+    });
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const request = ++historyRequest.current;
-    setLoadingHistory(true);
-    setHistoryFailed(false);
-    listSiteImports(orgId, controller.signal)
-      .then((response) => {
-        if (!controller.signal.aborted && request === historyRequest.current)
-          setJobs(response.items);
-      })
-      .catch((failure: unknown) => {
-        if (!controller.signal.aborted && request === historyRequest.current) {
-          setHistoryFailed(true);
+  const refreshHistory = useCallback(
+    async (signal?: AbortSignal) => {
+      const request = ++historyRequest.current;
+      try {
+        const response = await listSiteImports(orgId, signal);
+        if (!signal?.aborted && request === historyRequest.current && alive.current) {
+          setUploads(response.items);
+        }
+      } catch (failure: unknown) {
+        if (!signal?.aborted && request === historyRequest.current && alive.current) {
           setError(
             failure instanceof ApiError
               ? failure.message
               : locale === 'fr'
-                ? 'Impossible de charger les importations enregistrées. Réessayez.'
-                : 'Saved imports could not be loaded. Try again.',
+                ? 'Impossible de charger vos brouillons récents.'
+                : 'Could not load recent uploads.',
           );
         }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingHistory(false);
-      });
-    return () => controller.abort();
-  }, [orgId, locale]);
+      }
+    },
+    [orgId, locale],
+  );
 
-  // Only one read is in flight. Cleanup prevents old polling responses replacing a
-  // newer action result or a different selected job, organization or signed-in user.
   useEffect(() => {
-    if (!job || job.status !== 'queued' || busy) return;
+    const controller = new AbortController();
+    setLoadingHistory(true);
+    void refreshHistory(controller.signal).finally(() => {
+      if (!controller.signal.aborted && alive.current) setLoadingHistory(false);
+    });
+    return () => controller.abort();
+  }, [refreshHistory]);
+
+  // Poll cleanly while drafts are being saved; auto-transition to Step 3 when done.
+  useEffect(() => {
+    if (!job || job.status !== 'queued') return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
         const next = await getSiteImport(orgId, job.id, controller.signal);
-        if (!controller.signal.aborted) remember(next);
+        if (controller.signal.aborted || !alive.current) return;
+        remember(next);
+        if (next.status !== 'queued') {
+          const intent = commitIntentRef.current;
+          commitIntentRef.current = null;
+          if (next.status === 'completed' && next.totals.created > 0) {
+            if (intent === 'drafts_only') {
+              router.push('/sites?status=draft');
+              return;
+            }
+            if (intent === 'photos' || next.review) {
+              setStep(3);
+              return;
+            }
+          }
+          return;
+        }
       } catch {
-        if (!controller.signal.aborted) setStale(true);
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 3000);
+        if (!controller.signal.aborted && alive.current) setStale(true);
+      }
+      if (!controller.signal.aborted) {
+        timer = setTimeout(() => void poll(), 800);
       }
     };
-    timer = setTimeout(() => void poll(), 1500);
+    timer = setTimeout(() => void poll(), 600);
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [orgId, job?.id, job?.status, busy, remember]);
+  }, [orgId, job?.id, job?.status, remember, router]);
 
   const act = async (label: string, action: () => Promise<void>, uncertain = false) => {
     if (actionInFlight.current) return;
@@ -177,7 +234,10 @@ function ImportWorkspace({
           : t('The request could not be completed.', 'La demande n’a pas pu aboutir.');
       setError(
         unknownOutcome
-          ? `${detail} ${t('The response may have been lost. Refresh the saved import before trying again; completed drafts are retained.', 'La réponse a peut-être été perdue. Actualisez l’importation enregistrée avant de réessayer ; les brouillons créés sont conservés.')}`
+          ? `${detail} ${t(
+              'Refresh before trying again; saved drafts are kept.',
+              'Actualisez avant de réessayer ; les brouillons enregistrés sont conservés.',
+            )}`
           : detail,
       );
       if (unknownOutcome && job) setStale(true);
@@ -187,704 +247,597 @@ function ImportWorkspace({
     }
   };
 
-  const refresh = () =>
-    act('refresh', async () => {
-      if (job) remember(await getSiteImport(orgId, job.id));
-      const response = await listSiteImports(orgId);
-      if (alive.current) {
-        setJobs(response.items);
-        setHistoryFailed(false);
-      }
-    });
-
-  const download = (id?: string) =>
-    act('download', async () => {
-      const blob = await downloadSiteImportFile(orgId, id);
+  const handleDownloadTemplate = () =>
+    void act('template', async () => {
+      const blob = await downloadSiteImportFile(orgId);
       if (!alive.current) return;
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = id ? 'abonten-import-errors.csv' : 'Abonten_Site_Import.xlsx';
+      link.download = 'Abonten_Billboard_Upload_Simple.xlsx';
       document.body.append(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
     });
 
-  const preview = () =>
-    act(
+  const handleDownloadErrors = (jobId: string) =>
+    void act('download-errors', async () => {
+      const blob = await downloadSiteImportFile(orgId, jobId);
+      if (!alive.current) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'abonten-upload-issues.csv';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    });
+
+  const handleUploadSpreadsheet = (file: File | undefined) => {
+    if (!file) return;
+    void act(
       'preview',
       async () => {
-        if (!workbook) return;
-        if (!/\.xlsx$/i.test(workbook.name) || workbook.size > 5 * 1024 * 1024) {
+        if (!/\.(xlsx|xls|csv)$/i.test(file.name) || file.size === 0 || file.size > 5 * 1024 * 1024) {
           throw new ImportInputError(
             t(
-              'Choose an .xlsx workbook no larger than 5 MB.',
-              'Choisissez un classeur .xlsx de 5 Mo maximum.',
+              'Choose an .xlsx, .xls, or .csv spreadsheet up to 5 MB.',
+              'Choisissez un tableur .xlsx, .xls ou .csv de 5 Mo maximum.',
             ),
           );
         }
-        const next = await previewSiteImport(orgId, workbook);
+        const next = await previewSiteImport(orgId, file);
         remember(next);
-        if (alive.current) {
-          setMedia([]);
-          setNotice(
-            t(
-              'Workbook checked. Review the results below.',
-              'Classeur vérifié. Consultez les résultats ci-dessous.',
-            ),
-          );
-          requestAnimationFrame(() => heading.current?.focus());
+        if (!alive.current) return;
+        if (next.status === 'completed' && next.totals.created > 0 && next.review) {
+          setStep(3);
+        } else {
+          setStep(2);
         }
       },
       true,
     );
+  };
 
-  const upload = () =>
-    act(
-      'media',
+  const handleOpenForPhotos = (summary: SiteImportSummary) => {
+    void act('open', async () => {
+      const full = await getSiteImport(orgId, summary.id);
+      remember(full);
+      if (!alive.current) return;
+      if (full.totals.created > 0) {
+        setStep(3);
+      } else {
+        setStep(2);
+      }
+    });
+  };
+
+  const handleOpenInReview = (summary: SiteImportSummary) => {
+    void act('open', async () => {
+      const full = await getSiteImport(orgId, summary.id);
+      remember(full);
+      if (!alive.current) return;
+      setStep(2);
+    });
+  };
+
+  const handlePatchReview = async (patch: UpdateSiteImportReviewInput, label = 'review') => {
+    if (!job) return;
+    await act(label, async () => {
+      const next = await updateSiteImportReview(orgId, job.id, patch);
+      remember(next);
+    });
+  };
+
+  const handleCommitSimple = async (mode: 'photos' | 'drafts_only') => {
+    if (!job) return;
+    commitIntentRef.current = mode;
+    await act(
+      'commit',
       async () => {
-        if (!job) return;
-        const manifest = new Set(
-          job.items.flatMap((item) => item.media.map((asset) => asset.fileName)),
-        );
-        const seen = new Set<string>();
-        for (const file of media) {
-          if (!manifest.has(file.name) || seen.has(file.name))
-            throw new ImportInputError(
-              t(
-                `Choose each filename once and match the Media sheet: ${file.name}`,
-                `Choisissez chaque fichier une seule fois, avec le nom de la feuille Media : ${file.name}`,
-              ),
-            );
-          const image = /\.(jpe?g|png|webp)$/i.test(file.name);
-          const video = /\.(mp4|webm)$/i.test(file.name);
-          if ((!image && !video) || file.size === 0 || file.size > (image ? 10 : 50) * 1024 * 1024)
-            throw new ImportInputError(
-              t(
-                `Invalid media file: ${file.name}. Use a still JPEG, PNG or WebP up to 10 MB, or an MP4/WebM up to 50 MB.`,
-                `Fichier non valide : ${file.name}. Utilisez une image JPEG, PNG ou WebP de 10 Mo maximum, ou une vidéo MP4/WebM de 50 Mo maximum.`,
-              ),
-            );
-          seen.add(file.name);
+        const next = await commitSiteImport(orgId, job.id, job.contentHash);
+        remember(next);
+        if (!alive.current) return;
+        if (next.status === 'completed' && next.totals.created > 0) {
+          commitIntentRef.current = null;
+          if (mode === 'drafts_only') {
+            router.push('/sites?status=draft');
+          } else {
+            setStep(3);
+          }
         }
-        stopUploads.current = false;
-        const remaining = [...media];
-        for (const file of media) {
-          if (!alive.current || stopUploads.current) break;
-          setNotice(t(`Uploading ${file.name}…`, `Envoi de ${file.name}…`));
-          remember(await uploadSiteImportMedia(orgId, job.id, file));
-          remaining.shift();
-          if (alive.current) setMedia([...remaining]);
-        }
-        if (alive.current)
-          setNotice(
-            stopUploads.current
-              ? t(
-                  'Uploads stopped after the current file. Uploaded files are retained.',
-                  'Envois arrêtés après le fichier en cours. Les fichiers envoyés sont conservés.',
-                )
-              : t(
-                  'Files saved. Create or resume drafts to attach them.',
-                  'Fichiers enregistrés. Créez ou reprenez les brouillons pour les joindre.',
-                ),
-          );
       },
       true,
     );
+  };
 
-  const issues = job?.issues ?? [];
-  const errors = issues.filter((issue) => issue.severity === 'error');
-  const blockingErrors = errors.filter((issue) => issue.code !== 'execution_failed');
-  const executionErrors = errors.filter((issue) => issue.code === 'execution_failed');
-  const warnings = issues.filter((issue) => issue.severity === 'warning');
-  const assets =
-    job?.items.flatMap((item) => item.media.map((asset) => ({ ...asset, siteCode: item.code }))) ??
-    [];
-  const statusLabel = (status: string) =>
-    ({
-      preview: t('Preview', 'Aperçu'),
-      queued: t('Processing', 'En cours'),
-      paused: t('Paused', 'En pause'),
-      blocked: t('Needs attention', 'À vérifier'),
-      completed: t('Finished', 'Terminé'),
-      archived: t('Archived', 'Archivé'),
-      pending: t('Pending', 'En attente'),
-      created: t('Draft created', 'Brouillon créé'),
-      failed: t('Failed', 'Échec'),
-      missing: t('File not supplied', 'Fichier manquant'),
-      staged: t('File saved', 'Fichier enregistré'),
-      attached: t('Attached', 'Joint'),
-    })[status] ?? status;
+  const handleRefreshCurrentJob = useCallback(async () => {
+    if (!job) return;
+    try {
+      const next = await getSiteImport(orgId, job.id);
+      remember(next);
+      void refreshHistory();
+    } catch (failure) {
+      if (!alive.current) return;
+      setError(
+        failure instanceof ApiError
+          ? failure.message
+          : t('Could not refresh billboard status.', 'Impossible d’actualiser l’état.'),
+      );
+    }
+  }, [job, orgId, remember, refreshHistory, locale]);
+
+  // Split saved uploads into:
+  // 1) Drafts waiting for photos (created > 0 and still has drafts needing photos or ready to submit)
+  // 2) Other open/legacy saved uploads (preview, paused, blocked, or v2 jobs)
+  const { draftsWaiting, otherSaved } = useMemo(() => {
+    const waiting: SiteImportSummary[] = [];
+    const others: SiteImportSummary[] = [];
+
+    for (const item of uploads) {
+      if (item.status === 'archived') continue;
+      const hasDrafts = item.totals.created > 0;
+      const stillNeedsPhotos =
+        typeof item.needsPhotos === 'number' ? item.needsPhotos > 0 : hasDrafts;
+      const hasReady = (item.readyToSubmit ?? 0) > 0;
+
+      if (item.status === 'completed' && hasDrafts && (stillNeedsPhotos || hasReady)) {
+        waiting.push(item);
+      } else if (item.status !== 'completed') {
+        others.push(item);
+      }
+    }
+    return { draftsWaiting: waiting, otherSaved: others };
+  }, [uploads]);
+
+  const savedDraftCount = job?.totals.created ?? 0;
+  const savingDrafts = Boolean(job && (job.status === 'queued' || busy === 'commit'));
+
+  const steps: Array<{ id: WorkspaceStep; en: string; fr: string }> = [
+    { id: 1, en: '1. Upload file', fr: '1. Envoyer le fichier' },
+    { id: 2, en: '2. Review billboards', fr: '2. Vérifier les panneaux' },
+    { id: 3, en: '3. Add photos & video', fr: '3. Ajouter photos et vidéos' },
+  ];
+
+  const handleStepClick = (target: WorkspaceStep) => {
+    if (busy || savingDrafts) return;
+    if (target === 1) {
+      setStep(1);
+      setError('');
+      setNotice('');
+    } else if (target === 2 && job) {
+      setStep(2);
+    } else if (target === 3 && job && job.totals.created > 0) {
+      setStep(3);
+    }
+  };
 
   return (
-    <div className="space-y-7">
-      <div>
+    <div className="space-y-6">
+      {/* Header + Inline 3-step stepper */}
+      <header className="space-y-4">
         <button
           type="button"
           onClick={() => router.push('/sites')}
-          className="mb-4 inline-flex min-h-10 items-center gap-2 rounded text-sm font-semibold text-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary"
+          className="inline-flex min-h-9 items-center gap-1.5 rounded text-sm font-semibold text-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           {t('Sites', 'Sites')}
         </button>
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-extrabold tracking-tight">
-              {t('Import sites', 'Importer des sites')}
+
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-2xl font-extrabold tracking-tight text-foreground sm:text-3xl">
+              {t('Add billboards', 'Ajouter des panneaux')}
             </h1>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">
-              {t('Add site drafts to', 'Ajoutez des brouillons de sites à')}{' '}
-              <strong className="text-foreground">{orgName}</strong>.
-            </p>
+            {step === 3 && savedDraftCount > 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-success/35 bg-success/10 px-3 py-1 text-xs font-bold text-success">
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                {t(
+                  `${savedDraftCount} ${savedDraftCount === 1 ? 'draft' : 'drafts'} saved`,
+                  `${savedDraftCount} ${savedDraftCount === 1 ? 'brouillon enregistré' : 'brouillons enregistrés'}`,
+                )}
+              </span>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => void download()}
-            disabled={!!busy}
-            className={secondary}
-          >
-            <Download className="h-4 w-4" aria-hidden="true" />
-            {t('Download template', 'Télécharger le modèle')}
-          </button>
+
+          <nav aria-label={t('Upload steps', 'Étapes')} className="flex flex-wrap items-center gap-1.5">
+            {steps.map((s, idx) => {
+              const active = step === s.id;
+              const completed = step > s.id;
+              const reachable =
+                s.id === 1 || (s.id === 2 && !!job) || (s.id === 3 && !!job && job.totals.created > 0);
+              return (
+                <div key={s.id} className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!reachable || !!busy || savingDrafts}
+                    onClick={() => handleStepClick(s.id)}
+                    aria-current={active ? 'step' : undefined}
+                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition disabled:cursor-default ${
+                      active
+                        ? 'border-primary bg-primary text-white'
+                        : completed
+                          ? 'border-success/35 bg-success/10 text-success hover:bg-success/15'
+                          : 'border-border bg-surface-2 text-muted'
+                    }`}
+                  >
+                    {completed && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+                    <span>{locale === 'fr' ? s.fr : s.en}</span>
+                  </button>
+                  {idx < steps.length - 1 && (
+                    <span className="hidden text-xs text-muted sm:inline" aria-hidden="true">
+                      →
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </nav>
         </div>
-      </div>
+      </header>
 
       {error && (
         <p
           role="alert"
-          className="rounded-xl border border-error/30 bg-error/10 p-4 text-sm leading-6 text-error"
+          className="rounded-xl border border-error/30 bg-error/10 p-4 text-sm font-medium leading-6 text-error"
         >
           {displayUiText(error, locale)}
         </p>
       )}
-      <div
-        role="status"
-        aria-live="polite"
-        className={
-          notice ? 'rounded-xl border border-border bg-surface p-4 text-sm leading-6' : 'sr-only'
-        }
-      >
-        {notice}
-      </div>
 
-      <section
-        aria-labelledby="upload-heading"
-        className="rounded-xl border border-border bg-surface-2 p-5 sm:p-6"
-      >
-        <h2 id="upload-heading" className="text-lg font-bold">
-          {t('1. Upload workbook', '1. Choisir le classeur')}
-        </h2>
-        <details className="mt-2 text-sm text-muted">
-          <summary className="w-fit cursor-pointer rounded py-2 font-semibold focus-visible:ring-2 focus-visible:ring-primary">
-            {t('How to fill the template', 'Comment remplir le modèle')}
-          </summary>
-          <p className="mt-1 max-w-3xl leading-6">
-            {t(
-              'Add one structure per row in Sites. Link Faces, Rates and Media by site code. Leave examples and check columns as they are; blank rows are ignored. Existing sites are never overwritten.',
-              'Ajoutez une structure par ligne dans Sites. Reliez Faces, Rates et Media par le code du site. Laissez les exemples et colonnes de contrôle tels quels ; les lignes vides sont ignorées. Les sites existants ne sont jamais écrasés.',
-            )}
-          </p>
-        </details>
-        <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
-          <label className="min-w-0 flex-1 text-sm font-semibold">
-            {t('Excel workbook (.xlsx, up to 5 MB)', 'Classeur Excel (.xlsx, 5 Mo maximum)')}
-            <input
-              type="file"
-              accept=".xlsx"
-              disabled={!!busy}
-              onChange={(event) => setWorkbook(event.target.files?.[0] ?? null)}
-              className="mt-2 block w-full rounded-lg border border-border bg-background p-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-surface file:px-3 file:py-2 file:font-semibold file:text-foreground focus-visible:ring-2 focus-visible:ring-primary"
-            />
-          </label>
-          <button
-            type="button"
-            disabled={!workbook || !!busy}
-            onClick={() => void preview()}
-            className={primary}
-          >
-            <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
-            {busy === 'preview'
-              ? t('Checking…', 'Vérification…')
-              : t('Check workbook', 'Vérifier le classeur')}
-          </button>
-        </div>
-      </section>
-
-      <section aria-labelledby="history-heading">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 id="history-heading" className="text-lg font-bold">
-            {t('Saved imports', 'Importations enregistrées')}
-          </h2>
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            disabled={!!busy}
-            className={secondary}
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            {t('Refresh status', 'Actualiser l’état')}
-          </button>
-        </div>
-        {loadingHistory ? (
-          <p className="mt-3 text-sm text-muted">{t('Loading saved imports…', 'Chargement…')}</p>
-        ) : historyFailed && jobs.length === 0 ? (
-          <p className="mt-3 text-sm text-muted">
-            {t(
-              'Saved imports are unavailable. Use Refresh status to retry.',
-              'Les importations enregistrées sont indisponibles. Utilisez Actualiser l’état pour réessayer.',
-            )}
-          </p>
-        ) : jobs.length === 0 ? (
-          <p className="mt-3 text-sm text-muted">
-            {t('No saved imports yet.', 'Aucune importation enregistrée.')}
-          </p>
-        ) : (
-          <label className="mt-3 block max-w-xl text-sm font-semibold">
-            <span className="sr-only">{t('Open a saved import', 'Ouvrir une importation')}</span>
-            <select
-              value={job?.id ?? ''}
-              disabled={!!busy}
-              onChange={(event) => {
-                const id = event.target.value;
-                if (!id) return;
-                void act('open', async () => {
-                  remember(await getSiteImport(orgId, id));
-                  if (alive.current) setMedia([]);
-                });
-              }}
-              className="min-h-11 w-full rounded-lg border border-border bg-surface-2 px-3 text-foreground focus-visible:ring-2 focus-visible:ring-primary"
-            >
-              <option value="">{t('Choose a saved import', 'Choisir une importation')}</option>
-              {jobs.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.fileName} · {statusLabel(item.status)} ·{' '}
-                  {new Date(item.createdAt).toLocaleString(locale)}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </section>
-
-      {job && (
-        <section
-          aria-labelledby="preview-heading"
-          className="space-y-5 rounded-xl border border-border bg-surface-2 p-5 sm:p-6"
+      {notice && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-border bg-surface p-4 text-sm leading-6 text-foreground"
         >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h2
-                id="preview-heading"
-                ref={heading}
-                tabIndex={-1}
-                className="break-words text-xl font-bold outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                {t('2. Review import', '2. Vérifier l’importation')}
-              </h2>
-              <p className="mt-2 break-all text-sm text-muted">
-                {job.fileName} · {statusLabel(job.status)}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void download(job.id)}
+          {notice}
+        </p>
+      )}
+
+      {/* STEP 1 — UPLOAD FILE */}
+      {step === 1 && (
+        <div className="space-y-8">
+          <section className="overflow-hidden rounded-2xl border border-border bg-surface-2">
+            {/* Hidden spreadsheet input */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xls,.xlsx,.csv"
               disabled={!!busy}
-              className={secondary}
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              {t('Download error report', 'Télécharger le rapport d’erreurs')}
-            </button>
-          </div>
-          {stale && (
-            <p
-              role="alert"
-              className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm leading-6"
-            >
-              {t(
-                'Status may be out of date. Refresh status before creating or resuming drafts. You can still request a pause.',
-                'L’état est peut-être périmé. Actualisez-le avant de créer ou reprendre les brouillons. Vous pouvez toujours demander une pause.',
-              )}
-            </p>
-          )}
-          <p role="status" aria-live="polite" className="text-sm font-semibold">
-            {job.status === 'preview' && job.totals.created === 0
-              ? t(
-                  `${job.totals.sites} ${job.totals.sites === 1 ? 'site' : 'sites'} to import`,
-                  `${job.totals.sites} ${job.totals.sites === 1 ? 'site' : 'sites'} à importer`,
-                )
-              : t(
-                  `${job.totals.created} of ${job.totals.sites} ${job.totals.sites === 1 ? 'draft' : 'drafts'} created`,
-                  `${job.totals.created} ${job.totals.created === 1 ? 'brouillon créé' : 'brouillons créés'} sur ${job.totals.sites}`,
-                )}
-            {job.totals.failed > 0 &&
-              t(` · ${job.totals.failed} failed`, ` · ${job.totals.failed} en échec`)}
-          </p>
-          {(job.status !== 'preview' || job.totals.created > 0) && (
-            <progress
-              value={job.totals.created}
-              max={Math.max(1, job.totals.sites)}
-              aria-label={t('Draft creation progress', 'Progression des brouillons')}
-              className="h-2 w-full accent-primary"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                handleUploadSpreadsheet(file);
+              }}
             />
-          )}
 
-          {errors.length > 0 && (
-            <div className="rounded-lg border border-error/30 bg-error/5 p-4">
-              <h3 className="font-bold text-error">
-                {t(
-                  `${errors.length} ${errors.length === 1 ? 'error' : 'errors'} to fix`,
-                  `${errors.length} ${errors.length === 1 ? 'erreur' : 'erreurs'} à corriger`,
-                )}
-              </h3>
-              {blockingErrors.length > 0 && (
-                <p className="mt-1 text-sm leading-6">
+            {/* Dashed dropzone */}
+            <div className="p-6 sm:p-8">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!busy) setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragging(false);
+                  if (busy) return;
+                  const file = e.dataTransfer.files?.[0];
+                  handleUploadSpreadsheet(file);
+                }}
+                className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-12 text-center transition ${
+                  dragging
+                    ? 'border-primary bg-primary/10'
+                    : 'border-border bg-background/50 hover:border-primary/60'
+                }`}
+              >
+                <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+                  {busy === 'preview' ? (
+                    <Loader2 className="h-7 w-7 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Upload className="h-7 w-7" aria-hidden="true" />
+                  )}
+                </span>
+
+                <h2 className="mt-4 text-xl font-bold text-foreground">
+                  {busy === 'preview'
+                    ? t('Reading your spreadsheet…', 'Lecture de votre fichier…')
+                    : t('Drop your spreadsheet here', 'Déposez votre tableur ici')}
+                </h2>
+
+                <p className="mt-1.5 max-w-md text-sm text-muted">
                   {t(
-                    'Correct the workbook, then check it again to continue.',
-                    'Corrigez le classeur, puis vérifiez-le à nouveau pour continuer.',
+                    'Works with your own rate card or our template (.xlsx, .xls, .csv up to 5 MB).',
+                    'Fonctionne avec votre propre grille tarifaire ou notre modèle (.xlsx, .xls, .csv, 5 Mo max).',
                   )}
                 </p>
-              )}
-              {executionErrors.length > 0 && (
-                <p className="mt-1 text-sm leading-6">
-                  {t(
-                    'Resume to retry unfinished sites. Completed drafts are saved. If it fails again, contact an administrator.',
-                    'Reprenez pour réessayer les sites inachevés. Les brouillons terminés sont enregistrés. Si l’échec persiste, contactez un administrateur.',
-                  )}
-                </p>
-              )}
-              <ul
-                className="mt-3 max-h-80 space-y-3 overflow-auto"
-                tabIndex={0}
-                aria-label={t('Errors to correct', 'Erreurs à corriger')}
-              >
-                {errors.map((issue, index) => (
-                  <li
-                    key={`${issue.sheet}:${issue.row}:${issue.field}:${index}`}
-                    className="border-t border-error/20 pt-3 text-sm"
-                  >
-                    <p className="font-semibold">
-                      {issue.sheet} · {t('row', 'ligne')} {issue.row} ·{' '}
-                      <span className="break-all">{issue.field}</span>
-                    </p>
-                    <p className="mt-1 leading-6">{displayUiText(issue.message, locale)}</p>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {warnings.length > 0 && (
-            <details className="rounded-lg border border-warning/40 bg-warning/5 p-4">
-              <summary className="cursor-pointer rounded font-semibold focus-visible:ring-2 focus-visible:ring-primary">
-                {t(
-                  `${warnings.length} ${warnings.length === 1 ? 'check' : 'checks'} before publication`,
-                  `${warnings.length} ${warnings.length === 1 ? 'point à vérifier' : 'points à vérifier'} avant publication`,
-                )}
-              </summary>
-              <ul
-                className="mt-3 max-h-80 space-y-3 overflow-auto"
-                tabIndex={0}
-                aria-label={t('Draft checks', 'Points à vérifier')}
-              >
-                {warnings.map((issue, index) => (
-                  <li
-                    key={`${issue.sheet}:${issue.row}:${issue.field}:${index}`}
-                    className="border-t border-border pt-3 text-sm"
-                  >
-                    <p className="font-semibold">
-                      {issue.sheet} · {t('row', 'ligne')} {issue.row} ·{' '}
-                      <span className="break-all">{issue.field}</span>
-                    </p>
-                    <p className="mt-1 leading-6">{displayUiText(issue.message, locale)}</p>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
 
-          {job.items.length > 0 && (
-            <div
-              className="overflow-x-auto rounded-lg border border-border"
-              tabIndex={0}
-              aria-label={t('Sites to import', 'Sites à importer')}
-            >
-              <table className="w-full min-w-[590px] text-left text-sm">
-                <thead className="bg-surface">
-                  <tr>
-                    <th className="p-3">{t('Site', 'Site')}</th>
-                    <th className="p-3">{t('Faces', 'Faces')}</th>
-                    <th className="p-3">{t('Rates', 'Tarifs')}</th>
-                    <th className="p-3">{t('Result', 'Résultat')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {job.items.map((item) => (
-                    <tr key={item.id} className="border-t border-border">
-                      <td className="p-3 align-top">
-                        <div className="font-semibold">{item.code}</div>
-                        <div className="mt-1 text-muted">{item.name}</div>
-                      </td>
-                      <td className="p-3 align-top">{item.faces}</td>
-                      <td className="p-3 align-top">{item.rates}</td>
-                      <td className="p-3 align-top">
-                        <span>{statusLabel(item.status)}</span>
-                        {item.error && (
-                          <p className="mt-1 max-w-sm text-error">
-                            {displayUiText(item.error, locale)}
-                          </p>
-                        )}
-                        {item.siteId && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              router.push(`/sites/detail?id=${encodeURIComponent(item.siteId!)}`)
-                            }
-                            className="mt-1 block min-h-10 rounded text-sm font-semibold text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-primary"
-                          >
-                            {t('Open draft', 'Ouvrir le brouillon')}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {assets.length > 0 && (
-            <div className="space-y-3 border-t border-border pt-5">
-              <h3 className="font-bold">{t('Supporting media', 'Médias justificatifs')}</h3>
-              <p className="max-w-3xl text-sm leading-6 text-muted">
-                {t(
-                  'Choose original files named in the Media sheet. You can add missing media to drafts later.',
-                  'Choisissez les fichiers originaux nommés dans la feuille Media. Vous pourrez compléter les médias des brouillons plus tard.',
-                )}
-              </p>
-              <ul className="max-h-64 divide-y divide-border overflow-auto rounded-lg border border-border text-sm">
-                {assets.map((asset) => (
-                  <li
-                    key={`${asset.siteCode}:${asset.row}`}
-                    className="flex flex-wrap justify-between gap-2 p-3"
-                  >
-                    <div className="min-w-0">
-                      <span className="break-all font-semibold">{asset.fileName}</span>
-                      <span className="block text-xs text-muted">
-                        {asset.siteCode} · {asset.kind}
-                      </span>
-                    </div>
-                    <span>{statusLabel(asset.status)}</span>
-                    {asset.error && (
-                      <p className="w-full text-error">{displayUiText(asset.error, locale)}</p>
-                    )}
-                  </li>
-                ))}
-              </ul>
-              <label className="block text-sm font-semibold">
-                {t('Original photos and videos', 'Photos et vidéos originales')}
-                <input
-                  key={job.id}
-                  type="file"
-                  multiple
-                  accept=".jpg,.jpeg,.png,.webp,.mp4,.webm"
-                  disabled={!!busy || job.status === 'queued' || job.status === 'archived'}
-                  onChange={(event) => setMedia(Array.from(event.target.files ?? []))}
-                  className="mt-2 block w-full rounded-lg border border-border p-2 text-sm focus-visible:ring-2 focus-visible:ring-primary"
-                />
-              </label>
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => void upload()}
-                  disabled={
-                    media.length === 0 ||
-                    !!busy ||
-                    stale ||
-                    job.status === 'queued' ||
-                    job.status === 'archived'
-                  }
-                  className={secondary}
-                >
-                  <Upload className="h-4 w-4" aria-hidden="true" />
-                  {busy === 'media'
-                    ? t('Uploading…', 'Envoi…')
-                    : t(
-                        `Upload ${media.length} ${media.length === 1 ? 'file' : 'files'}`,
-                        `Envoyer ${media.length} ${media.length === 1 ? 'fichier' : 'fichiers'}`,
-                      )}
-                </button>
-                {busy === 'media' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      stopUploads.current = true;
-                      setNotice(
-                        t('Stopping after the current file…', 'Arrêt après le fichier en cours…'),
-                      );
-                    }}
-                    className={secondary}
-                  >
-                    {t('Stop after this file', 'Arrêter après ce fichier')}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="border-t border-border pt-5">
-            <p className="mb-4 max-w-3xl text-sm leading-6 text-muted">
-              {t(
-                'Sites are created as drafts. Review them before submitting for publication.',
-                'Les sites sont créés en brouillon. Vérifiez-les avant de les soumettre pour publication.',
-              )}
-            </p>
-            <div className="flex flex-wrap gap-3">
-              {job.status === 'queued' ? (
                 <button
                   type="button"
                   disabled={!!busy}
-                  onClick={() =>
-                    void act(
-                      'pause',
-                      async () => {
-                        remember(await pauseSiteImport(orgId, job.id));
-                      },
-                      true,
-                    )
-                  }
-                  className={secondary}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-bold text-white hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:opacity-50"
                 >
-                  <Pause className="h-4 w-4" aria-hidden="true" />
-                  {busy === 'pause'
-                    ? t('Requesting pause…', 'Demande de pause…')
-                    : t('Pause import', 'Mettre en pause')}
+                  <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
+                  {busy === 'preview'
+                    ? t('Checking file…', 'Vérification…')
+                    : t('Choose spreadsheet', 'Choisir un tableur')}
                 </button>
-              ) : job.status !== 'archived' && (job.status !== 'completed' || job.canCommit) ? (
-                <button
-                  type="button"
-                  disabled={!!busy || stale || !job.canCommit}
-                  onClick={() =>
-                    void act(
-                      'commit',
-                      async () => {
-                        remember(await commitSiteImport(orgId, job.id, job.contentHash));
-                      },
-                      true,
-                    )
-                  }
-                  className={primary}
-                >
-                  {busy === 'commit'
-                    ? t('Saving request…', 'Enregistrement…')
-                    : job.status === 'preview' && job.totals.created === 0
-                      ? t(
-                          `Create ${job.totals.sites} ${job.totals.sites === 1 ? 'draft' : 'drafts'}`,
-                          `Créer ${job.totals.sites} ${job.totals.sites === 1 ? 'brouillon' : 'brouillons'}`,
-                        )
-                      : t('Resume import', 'Reprendre l’importation')}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => void refresh()}
-                disabled={!!busy}
-                className={secondary}
-              >
-                {t('Refresh status', 'Actualiser l’état')}
-              </button>
-              {job.status !== 'queued' && job.status !== 'archived' && !archiveConfirm && (
-                <button
-                  type="button"
-                  disabled={!!busy || stale}
-                  onClick={() => setArchiveConfirm(true)}
-                  className={secondary}
-                >
-                  {t('Archive import', 'Archiver l’importation')}
-                </button>
-              )}
+              </div>
             </div>
-            <details className="mt-4 text-sm text-muted">
-              <summary className="w-fit cursor-pointer rounded py-2 font-semibold focus-visible:ring-2 focus-visible:ring-primary">
-                {t(
-                  'Pausing, resuming and file requirements',
-                  'Pause, reprise et formats de fichiers',
-                )}
-              </summary>
-              <ul className="mt-1 max-w-3xl list-disc space-y-2 pl-5 leading-6">
-                <li>
-                  {t(
-                    'Pause stops between sites. Completed drafts stay saved. Reopen this import from Saved imports and resume unfinished work.',
-                    'La pause s’applique entre deux sites. Les brouillons terminés restent enregistrés. Rouvrez cette importation dans les importations enregistrées pour reprendre le travail.',
-                  )}
-                </li>
-                <li>
-                  {t(
-                    'Checking the same workbook reopens its saved progress. Existing sites are never overwritten. To fix workbook errors, upload the corrected file and check it again.',
-                    'Vérifier le même classeur rouvre sa progression enregistrée. Les sites existants ne sont jamais écrasés. Pour corriger des erreurs, chargez le classeur corrigé et vérifiez-le à nouveau.',
-                  )}
-                </li>
-                <li>
-                  {t(
-                    'Use JPEG, PNG or WebP images up to 10 MB, or MP4/WebM videos up to 50 MB. Files upload one at a time. Original evidence is preserved; missing capture dates or locations stay unknown.',
-                    'Utilisez des images JPEG, PNG ou WebP de 10 Mo maximum, ou des vidéos MP4/WebM de 50 Mo maximum. Les fichiers sont envoyés un par un. Les originaux sont conservés ; les dates ou positions de capture manquantes restent inconnues.',
-                  )}
-                </li>
-              </ul>
-            </details>
-            {archiveConfirm && (
-              <div className="mt-4 rounded-lg border border-warning/40 bg-warning/10 p-4">
-                <p className="text-sm leading-6">
-                  {t(
-                    'Archiving stops this import and keeps its history and created drafts. To continue later, upload the same workbook to reopen this saved import.',
-                    'L’archivage arrête cette importation et conserve son historique et les brouillons créés. Pour continuer plus tard, renvoyez le même classeur afin de rouvrir cette importation.',
-                  )}
-                </p>
-                <div className="mt-3 flex flex-wrap gap-3">
-                  <button
-                    type="button"
-                    disabled={!!busy || stale}
-                    onClick={() =>
-                      void act(
-                        'archive',
-                        async () => {
-                          remember(await archiveSiteImport(orgId, job.id));
-                        },
-                        true,
-                      )
-                    }
-                    className={secondary}
-                  >
-                    {t('Archive and keep created drafts', 'Archiver et conserver les brouillons')}
-                  </button>
+
+            {/* Clean 2-column footer inside the hero card */}
+            <div className="grid gap-6 border-t border-border bg-surface/50 p-6 sm:p-8 lg:grid-cols-2">
+              {/* Left: Template download */}
+              <div className="space-y-3">
+                <h3 className="text-sm font-bold text-foreground">
+                  {t('Need a clean starting sheet?', 'Besoin d’un fichier prêt à remplir ?')}
+                </h3>
+                <div>
                   <button
                     type="button"
                     disabled={!!busy}
-                    onClick={() => setArchiveConfirm(false)}
-                    className={secondary}
+                    onClick={handleDownloadTemplate}
+                    className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-surface-2 px-4 py-2 text-sm font-semibold text-foreground hover:bg-surface disabled:opacity-50"
                   >
-                    {t('Keep this import active', 'Garder cette importation active')}
+                    {busy === 'template' ? (
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Download className="h-4 w-4 text-primary" aria-hidden="true" />
+                    )}
+                    {t('Download template (.xlsx)', 'Télécharger le modèle (.xlsx)')}
                   </button>
                 </div>
               </div>
-            )}
-            {job.status === 'archived' && (
-              <p className="mt-3 text-sm leading-6 text-muted">
-                {t(
-                  'This import is archived. Upload the same workbook to reopen it; completed drafts will not be recreated.',
-                  'Cette importation est archivée. Renvoyez le même classeur pour la rouvrir ; les brouillons terminés ne seront pas recréés.',
-                )}
-              </p>
-            )}
-            {job.status === 'completed' && (
-              <p className="mt-3 text-sm leading-6 text-muted">
-                {t(
-                  'Drafts saved. Open each draft to review its details and media.',
-                  'Brouillons enregistrés. Ouvrez chaque brouillon pour vérifier ses informations et médias.',
-                )}
-              </p>
-            )}
-          </div>
-        </section>
+
+              {/* Right: What goes in the sheet */}
+              <div className="space-y-3">
+                <h3 className="text-sm font-bold text-foreground">
+                  {t('What goes in the sheet', 'Ce que contient la feuille')}
+                </h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {SHEET_FIELD_PILLS.map((pill) => (
+                    <span
+                      key={pill.en}
+                      className="rounded-md border border-border bg-surface-2 px-2.5 py-1 text-xs font-medium text-foreground"
+                    >
+                      {locale === 'fr' ? pill.fr : pill.en}
+                    </span>
+                  ))}
+                </div>
+                <p className="text-xs text-muted">
+                  {t(
+                    'Add photos & video right after review — nothing to type in Excel.',
+                    'Ajoutez photos et vidéos juste après la vérification — rien à saisir dans Excel.',
+                  )}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Drafts waiting for photos */}
+          {!loadingHistory && draftsWaiting.length > 0 && (
+            <section aria-labelledby="drafts-waiting-heading" className="space-y-3">
+              <h2 id="drafts-waiting-heading" className="text-base font-bold text-foreground">
+                {t('Drafts waiting for photos', 'Brouillons en attente de photos')}
+              </h2>
+              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface-2">
+                {draftsWaiting.map((item) => {
+                  const saved = item.totals.created;
+                  const needPhotos = item.needsPhotos;
+                  const readyCount = item.readyToSubmit ?? 0;
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Camera className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                          <p className="truncate text-sm font-bold text-foreground">
+                            {item.fileName}
+                          </p>
+                          {readyCount > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2.5 py-0.5 text-xs font-bold text-success">
+                              <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                              {t(`${readyCount} ready to submit`, `${readyCount} prêts à soumettre`)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted">
+                          {t(
+                            `${saved} ${saved === 1 ? 'billboard' : 'billboards'} saved`,
+                            `${saved} ${saved === 1 ? 'panneau enregistré' : 'panneaux enregistrés'}`,
+                          )}
+                          {typeof needPhotos === 'number' && needPhotos > 0
+                            ? ` · ${t(`${needPhotos} still need photos`, `${needPhotos} sans photos`)}`
+                            : ''}
+                          {' · '}
+                          {new Date(item.createdAt).toLocaleDateString(locale, {
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!!busy}
+                        onClick={() => handleOpenForPhotos(item)}
+                        className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-2 text-xs font-bold text-foreground hover:border-primary/60 hover:text-primary disabled:opacity-50"
+                      >
+                        {t('Add photos', 'Ajouter des photos')}
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Subtle access to unfinished or legacy v2 uploads if any exist */}
+          {!loadingHistory && otherSaved.length > 0 && (
+            <section className="rounded-xl border border-border bg-surface-2/60">
+              <button
+                type="button"
+                onClick={() => setShowOtherSaved((v) => !v)}
+                className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold text-muted hover:text-foreground"
+              >
+                <span>
+                  {t(
+                    `Unfinished spreadsheets (${otherSaved.length})`,
+                    `Fichiers en cours (${otherSaved.length})`,
+                  )}
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform ${showOtherSaved ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+              {showOtherSaved && (
+                <div className="divide-y divide-border border-t border-border">
+                  {otherSaved.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-foreground">{item.fileName}</p>
+                        <p className="text-muted">
+                          {item.totals.created}/{item.totals.sites}{' '}
+                          {t('drafts', 'brouillons')} ·{' '}
+                          {new Date(item.createdAt).toLocaleDateString(locale, {
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!!busy}
+                        onClick={() => handleOpenInReview(item)}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1 font-semibold text-foreground hover:text-primary disabled:opacity-50"
+                      >
+                        {t('Resume', 'Reprendre')}
+                        <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* STEP 2 — REVIEW BILLBOARDS */}
+      {step === 2 && job && (
+        job.review ? (
+          <ReviewStep
+            job={job}
+            locale={locale}
+            busy={busy}
+            savingDrafts={savingDrafts}
+            onChangeFile={() => {
+              setStep(1);
+              setError('');
+              setNotice('');
+            }}
+            onPatchReview={handlePatchReview}
+            onCommit={handleCommitSimple}
+            onContinueToPhotos={() => setStep(3)}
+          />
+        ) : (
+          <LegacyV2Review
+            job={job}
+            locale={locale}
+            busy={busy}
+            stale={stale}
+            onChangeFile={() => {
+              setStep(1);
+              setError('');
+              setNotice('');
+            }}
+            onDownloadErrors={handleDownloadErrors}
+            onCommit={() => {
+              void act(
+                'commit',
+                async () => {
+                  remember(await commitSiteImport(orgId, job.id, job.contentHash));
+                },
+                true,
+              );
+            }}
+            onPause={() => {
+              void act(
+                'pause',
+                async () => {
+                  remember(await pauseSiteImport(orgId, job.id));
+                },
+                true,
+              );
+            }}
+            onArchive={() => {
+              void act(
+                'archive',
+                async () => {
+                  remember(await archiveSiteImport(orgId, job.id));
+                },
+                true,
+              );
+            }}
+            onRefresh={() => {
+              void act('refresh', async () => {
+                remember(await getSiteImport(orgId, job.id));
+                await refreshHistory();
+              });
+            }}
+            onUploadMedia={async (files, stopSignal) => {
+              await act(
+                'media',
+                async () => {
+                  const manifest = new Set(
+                    job.items.flatMap((item) => item.media.map((asset) => asset.fileName)),
+                  );
+                  const seen = new Set<string>();
+                  for (const file of files) {
+                    if (!manifest.has(file.name) || seen.has(file.name)) {
+                      throw new ImportInputError(
+                        t(
+                          `Choose each filename once and match the Media sheet: ${file.name}`,
+                          `Choisissez chaque fichier une seule fois avec le nom de la feuille Media : ${file.name}`,
+                        ),
+                      );
+                    }
+                    seen.add(file.name);
+                  }
+                  for (const file of files) {
+                    if (!alive.current || stopSignal()) break;
+                    setNotice(t(`Uploading ${file.name}…`, `Envoi de ${file.name}…`));
+                    remember(await uploadSiteImportMedia(orgId, job.id, file));
+                  }
+                },
+                true,
+              );
+            }}
+          />
+        )
+      )}
+
+      {/* STEP 3 — ADD PHOTOS & VIDEO */}
+      {step === 3 && job && (
+        <MediaUploadStep
+          orgId={orgId}
+          job={job}
+          locale={locale}
+          onRefreshJob={handleRefreshCurrentJob}
+        />
       )}
     </div>
   );

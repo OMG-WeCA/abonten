@@ -72,7 +72,7 @@ const IMPORT_FORMATS = [
   'street_furniture',
 ];
 const IMPORT_CURRENCIES = ['NGN', 'GHS', 'XAF', 'XOF', 'USD', 'EUR'];
-function importDimensionProblems(input: {
+export function importDimensionProblems(input: {
   width: number;
   height: number;
   area?: number;
@@ -91,7 +91,7 @@ function importDimensionProblems(input: {
     issues.push('area must equal width × height in the recorded units');
   return issues;
 }
-function importDigitalProblems(face: CreateFaceDto): string[] {
+export function importDigitalProblems(face: CreateFaceDto): string[] {
   const issues: string[] = [];
   for (const field of ['pixelWidth', 'pixelHeight', 'spotsPerLoop'] as const)
     if (face[field] !== undefined && (!Number.isInteger(face[field]) || face[field]! < 1))
@@ -120,7 +120,7 @@ function crc32(bytes: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 /** Bounded in-memory ZIP reader based on the existing brief parser; never extracts paths. */
-function unzip(buffer: Buffer): Map<string, Buffer> {
+export function unzip(buffer: Buffer): Map<string, Buffer> {
   if (!buffer.length || buffer.length > IMPORT_MAX_BYTES)
     fail('Use a nonempty XLSX workbook up to 5 MiB.');
   let end = -1;
@@ -226,7 +226,7 @@ function unzip(buffer: Buffer): Map<string, Buffer> {
   return result;
 }
 
-interface XmlNode {
+export interface XmlNode {
   name: string;
   attrs: Record<string, string>;
   children: XmlNode[];
@@ -250,7 +250,7 @@ function unescapeXml(value: string): string {
   });
 }
 /** Strict small XML parser. No DTD, entity expansion, network, evaluation or recovery. */
-function xml(bytes: Buffer | undefined): XmlNode {
+export function xml(bytes: Buffer | undefined): XmlNode {
   if (!bytes) fail('Required XLSX part is missing.');
   const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '');
   // eslint-disable-next-line no-control-regex -- XML 1.0 disallows these literal control characters
@@ -308,25 +308,26 @@ function xml(bytes: Buffer | undefined): XmlNode {
     fail('Incomplete XML.');
   return root.children[0];
 }
-const local = (node: XmlNode): string => node.name.split(':').pop()!;
-const children = (node: XmlNode, name: string): XmlNode[] =>
+export const local = (node: XmlNode): string => node.name.split(':').pop()!;
+export const children = (node: XmlNode, name: string): XmlNode[] =>
   node.children.filter((n) => local(n) === name);
-function single(node: XmlNode, name: string): XmlNode | undefined {
+export function single(node: XmlNode, name: string): XmlNode | undefined {
   const values = children(node, name);
   if (values.length > 1) fail('Duplicate XLSX element.');
   return values[0];
 }
-const textContent = (node: XmlNode): string => node.text + node.children.map(textContent).join('');
-const richText = (node: XmlNode): string =>
+export const textContent = (node: XmlNode): string =>
+  node.text + node.children.map(textContent).join('');
+export const richText = (node: XmlNode): string =>
   node.children
     .map((n) => (local(n) === 't' ? textContent(n) : local(n) === 'r' ? richText(n) : ''))
     .join('');
-function verifyRoot(node: XmlNode, name: string): void {
+export function verifyRoot(node: XmlNode, name: string): void {
   const prefix = node.name.includes(':') ? node.name.split(':')[0] : '';
   if (local(node) !== name || node.attrs[prefix ? `xmlns:${prefix}` : 'xmlns'] !== NS)
     fail('Unexpected XLSX XML namespace.');
 }
-function relationships(entries: Map<string, Buffer>): Map<string, string> {
+export function relationships(entries: Map<string, Buffer>): Map<string, string> {
   const result = new Map<string, string>();
   for (const [path, data] of entries) {
     if (!path.endsWith('.rels')) continue;
@@ -371,7 +372,7 @@ interface Row {
   number: number;
   cells: Record<string, Cell>;
 }
-function columnNumber(name: string): number {
+export function columnNumber(name: string): number {
   return [...name].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
 }
 function readSheet(node: XmlNode, shared: string[], sheet: ImportSheet): Row[] {

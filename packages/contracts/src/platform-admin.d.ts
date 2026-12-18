@@ -254,7 +254,7 @@ export interface PlatformOrganizationItem {
   createdAt: string;
 }
 
-export type AiUsageFeature = 'brief_planner' | 'text_assistant' | 'live_voice';
+export type AiUsageFeature = 'brief_planner' | 'text_assistant' | 'live_voice' | 'inventory_import';
 
 export interface UpdateOrganizationAiVoiceInput {
   liveVoiceEnabled: boolean;

@@ -1,11 +1,34 @@
-# Partner site imports on the existing release
+# Partner site imports
 
-This candidate is based on live source `43e299c70227b0d65e2b35e616ce6b6eb7d2cf43`.
-Contract: `abonten-sites-v2`. Import creates drafts only and preserves the existing
-publication, marketplace and media-kind policies. It does not add capture-policy
-versioning, alter existing listing requirements, or include invitation/planning/mail changes.
+Contracts: `abonten-sites-simple-v1` (default 1-sheet simple template and AI-assisted messy
+spreadsheet upload for `.xls`, `.xlsx`, and `.csv`) and `abonten-sites-v2` (Advanced 7-sheet
+workbook retained for multi-period/multi-tab workflows). Import creates drafts only and preserves
+existing publication, marketplace, and media-kind policies.
 
-## Partner workflow and template
+## Simple upload workflow (default: `abonten-sites-simple-v1`)
+
+Open Sites → Import sites (`Add billboards`) in the owning media-partner organization. Either
+download the consolidated 1-sheet simple template (`Abonten_Billboard_Upload_Simple.xlsx`, 17
+columns: `Site Code *`, `Site Name *`, `Type *`, `Country *`, `City *`, `Location / Landmark`,
+`GPS *`, `Width *`, `Height *`, `Unit *`, `Faces`, `Lighting`, `Monthly Rate`, `Currency`,
+`Notes`, plus optional Digital LED `Screen Resolution (LED)` and `Spot / Loop (LED)`) or drop any
+existing `.xls`, `.xlsx`, or `.csv` rate card.
+
+- Clean Simple and v2 templates parse deterministically with zero AI calls.
+- Unfamiliar or messy spreadsheets run bounded AI sheet/column discovery plus targeted normalization
+  of distinct messy cell strings (treating all cell text as untrusted data, never inventing missing
+  coordinates, prices, units, or capture dates, and falling back to manual column mapping if AI is
+  unavailable).
+- Mandatory review shows auto-matched column mappings (editable), explicit confirmation of any
+  file-wide defaults (`Country`, `Unit`, `Currency`), an editable table beside a live pin map (with
+  one-click swapped-coordinate fixes), and marks codes already in the organization as skipped
+  (never overwriting existing inventory).
+- Saving drafts transitions in-place to the **Add photos & video** view for those drafts, where
+  partners drop `wide`, `close_up`, `site_video`, or 360° `panorama` files directly onto the
+  publication slots (auto-matched by site code in filename or click-assigned from an Unassigned
+  tray) and submit ready billboards for review without leaving the workspace.
+
+## Advanced partner workflow (`abonten-sites-v2`)
 
 Open Sites → Import sites in the owning media-partner organization. Download the
 template, fill Sites, Faces, Rates and Media, then upload for validation and preview.

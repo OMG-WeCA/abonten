@@ -62,6 +62,13 @@ export default function SitesPage() {
   const [search, setSearch] = useState('');
 
   useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get('status');
+    if (param && Object.prototype.hasOwnProperty.call(STATUS_ORDER, param)) {
+      setStatusFilter(param);
+    }
+  }, []);
+
+  useEffect(() => {
     // Platform admins review through /admin/review; non-partner orgs have no
     // inventory of their own (the server would return an empty list), so skip
     // the pointless request and show the dedicated notice.
