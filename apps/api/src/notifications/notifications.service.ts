@@ -131,11 +131,17 @@ export class NotificationsService {
     cfg: ConfigService,
   ) {
     const configured =
-      cfg.get<string>('app.publicWebOrigin') ??
-      process.env.WEB_APP_ORIGIN ??
-      process.env.NEXT_PUBLIC_APP_ORIGIN ??
-      'https://abonten.po.olom.dev';
-    this.webOrigin = configured.replace(/\/+$/, '');
+      cfg.get<string>('web.baseUrl') ??
+      process.env.WEB_BASE_URL ??
+      'https://abonten.net';
+    const basePath = (cfg.get<string>('web.basePath') ?? process.env.NEXT_PUBLIC_BASE_PATH ?? '')
+      .trim()
+      .replace(/\/+$/, '');
+    const normalizedBase = configured.replace(/\/+$/, '');
+    this.webOrigin =
+      basePath && !normalizedBase.endsWith(basePath)
+        ? `${normalizedBase}${basePath.startsWith('/') ? '' : '/'}${basePath}`
+        : normalizedBase;
   }
 
   private async assertOrgMembership(manager: EntityManager, actor: NotificationActor): Promise<void> {

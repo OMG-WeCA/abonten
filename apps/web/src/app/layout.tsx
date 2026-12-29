@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   title: 'Abonten — Outdoor inventory & location intelligence',
   description:
     'Discover outdoor inventory, compare locations and prepare campaign shortlists across West & Central Africa.',
-  metadataBase: new URL('https://abonten.com'),
+  metadataBase: new URL('https://abonten.net'),
   openGraph: {
     title: 'Abonten — Outdoor inventory & location intelligence',
     description:
