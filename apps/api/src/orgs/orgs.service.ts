@@ -467,6 +467,38 @@ export class OrgsService {
     }
   }
 
+  async listInvitations(orgId: string, actorId: string) {
+    await this.membershipActorPolicy(actorId, orgId);
+    if (!this.invitations)
+      throw new ServiceUnavailableException('Invitation admission is unavailable');
+    return this.invitations.listForOrganization(orgId);
+  }
+
+  async changeInvitation(
+    orgId: string,
+    invitationId: string,
+    action: 'resend' | 'revoke',
+    actorId: string,
+  ) {
+    if (!this.invitations)
+      throw new ServiceUnavailableException('Invitation admission is unavailable');
+    const saved = await this.db.transaction(async (manager) => {
+      const policy = await this.membershipActorPolicy(actorId, orgId, manager);
+      return this.invitations!.changeInTransaction(
+        manager,
+        actorId,
+        orgId,
+        policy.organization,
+        invitationId,
+        action,
+        (role) => this.assertRoleAssignment(policy, role),
+      );
+    });
+    return action === 'resend'
+      ? this.invitations.deliver(saved)
+      : this.invitations.present(saved);
+  }
+
   async updateMembership(orgId: string, userId: string, role: string, actorId: string) {
     return this.db.transaction(async (manager) => {
       const policy = await this.membershipActorPolicy(actorId, orgId, manager);

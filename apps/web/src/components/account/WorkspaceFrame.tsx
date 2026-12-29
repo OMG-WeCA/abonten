@@ -20,6 +20,7 @@ import {
   Settings2,
   ShieldCheck,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -78,6 +79,8 @@ export function WorkspaceFrame({
     orgType: activeOrganization?.type,
   });
   const canReview = capabilities.includes('PLATFORM_ADMIN');
+  const canManageTeam =
+    activeOrganization?.type !== 'platform' && capabilities.includes('MEMBERSHIP_MANAGE');
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState('');
   const accessState = workspaceAccessState({
@@ -438,6 +441,20 @@ export function WorkspaceFrame({
                   <span className="hidden sm:inline">
                     {locale === 'fr' ? 'Rapports' : 'Reports'}
                   </span>
+                </button>
+              )}
+              {canManageTeam && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmUnsavedNavigation()) router.push('/settings?tab=team');
+                  }}
+                  aria-label={locale === 'fr' ? 'Équipe' : 'Team'}
+                  title={locale === 'fr' ? 'Équipe' : 'Team'}
+                  className="flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-semibold text-muted transition hover:bg-surface hover:text-foreground"
+                >
+                  <Users className="h-4 w-4" />
+                  <span className="hidden sm:inline">{locale === 'fr' ? 'Équipe' : 'Team'}</span>
                 </button>
               )}
               <button

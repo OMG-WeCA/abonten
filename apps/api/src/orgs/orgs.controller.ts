@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Req,
@@ -97,6 +98,41 @@ export class OrgsController {
   async invite(@Param('orgId') orgId: string, @Body() dto: InviteUserDto, @Req() req: AuthReq) {
     assertOrgMatch(req, orgId);
     return this.orgs.invite(orgId, dto, req.user?.userId ?? '');
+  }
+
+  @UseGuards(JwtAuthGuard, CapabilitiesGuard)
+  @RequireCapabilities(Capability.MEMBERSHIP_MANAGE)
+  @Get(':orgId/invitations')
+  @ApiOperation({ summary: 'List team invitations for the active organization' })
+  async invitations(@Param('orgId') orgId: string, @Req() req: AuthReq) {
+    assertOrgMatch(req, orgId);
+    return this.orgs.listInvitations(orgId, req.user?.userId ?? '');
+  }
+
+  @UseGuards(JwtAuthGuard, CapabilitiesGuard)
+  @RequireCapabilities(Capability.MEMBERSHIP_MANAGE)
+  @Post(':orgId/invitations/:invitationId/resend')
+  @ApiOperation({ summary: 'Resend a pending or expired team invitation for the active organization' })
+  async resendInvitation(
+    @Param('orgId') orgId: string,
+    @Param('invitationId', ParseUUIDPipe) invitationId: string,
+    @Req() req: AuthReq,
+  ) {
+    assertOrgMatch(req, orgId);
+    return this.orgs.changeInvitation(orgId, invitationId, 'resend', req.user?.userId ?? '');
+  }
+
+  @UseGuards(JwtAuthGuard, CapabilitiesGuard)
+  @RequireCapabilities(Capability.MEMBERSHIP_MANAGE)
+  @Post(':orgId/invitations/:invitationId/revoke')
+  @ApiOperation({ summary: 'Revoke a pending or expired team invitation for the active organization' })
+  async revokeInvitation(
+    @Param('orgId') orgId: string,
+    @Param('invitationId', ParseUUIDPipe) invitationId: string,
+    @Req() req: AuthReq,
+  ) {
+    assertOrgMatch(req, orgId);
+    return this.orgs.changeInvitation(orgId, invitationId, 'revoke', req.user?.userId ?? '');
   }
 
   @UseGuards(JwtAuthGuard, CapabilitiesGuard)

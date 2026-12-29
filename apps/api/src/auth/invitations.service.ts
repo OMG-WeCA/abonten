@@ -246,7 +246,7 @@ export class InvitationsService {
     });
     return this.deliver(row);
   }
-  private async present(invite: InvitationEntity, m?: EntityManager) {
+  async present(invite: InvitationEntity, m?: EntityManager) {
     const org = invite.organizationId
       ? await (
           m ? m.getRepository(OrganizationEntity) : await this.db.repo(OrganizationEntity)
@@ -290,6 +290,56 @@ export class InvitationsService {
       })
       .execute();
     return this.present(await repo.findOneByOrFail({ id: row.id }));
+  }
+  async listForOrganization(orgId: string) {
+    const rows = await (
+      await this.db.repo(InvitationEntity)
+    ).find({
+      where: { organizationId: orgId, kind: 'membership' },
+      order: { createdAt: 'DESC' },
+      take: 100,
+    });
+    return { items: await Promise.all(rows.map((r) => this.present(r))) };
+  }
+  /** Caller holds the target organization lock (when org is present) and has verified authorization. */
+  async changeInTransaction(
+    m: EntityManager,
+    actorId: string,
+    actorOrgId: string,
+    org: OrganizationEntity | null,
+    id: string,
+    action: 'resend' | 'revoke',
+    assertManageRole?: (role: string) => void,
+  ) {
+    const repo = m.getRepository(InvitationEntity);
+    const invite = await repo.findOne({
+      where: org ? { id, organizationId: org.id, kind: 'membership' } : { id },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!invite) throw new NotFoundException('Invitation not found');
+    if (invite.status !== 'pending')
+      throw new ConflictException('Only pending or expired invitations can be resent or revoked');
+    if (org) this.validRole(org, invite.role);
+    assertManageRole?.(invite.role);
+    const now = new Date((await m.query('SELECT clock_timestamp() AS now'))[0].now);
+    invite.revision += 1;
+    if (action === 'revoke') {
+      invite.status = 'revoked';
+      invite.revokedAt = now;
+    } else {
+      invite.expiresAt = new Date(now.getTime() + 7 * 86400000);
+      invite.delivery = 'not_sent';
+    }
+    const saved = await repo.save(invite);
+    await this.audit(
+      m,
+      actorId,
+      actorOrgId,
+      'invitation.' + (action === 'revoke' ? 'revoked' : 'resent'),
+      invite.id,
+      { organizationId: invite.organizationId, revision: invite.revision, expiresAt: invite.expiresAt },
+    );
+    return saved;
   }
   async listAdmin(userId: string, orgId: string, page = 1, limit = 50) {
     return this.db.transaction(async (m) => {
@@ -354,31 +404,7 @@ export class InvitationsService {
         initial.kind === 'membership'
           ? await this.lockOrganization(m, initial.organizationId!)
           : null;
-      const repo = m.getRepository(InvitationEntity),
-        row = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
-      if (!row) throw new NotFoundException('Invitation not found');
-      if (row.status !== 'pending')
-        throw new ConflictException('Only pending or expired invitations can be resent or revoked');
-      if (org) this.validRole(org, row.role);
-      const now = new Date((await m.query('SELECT clock_timestamp() AS now'))[0].now);
-      row.revision += 1;
-      if (action === 'revoke') {
-        row.status = 'revoked';
-        row.revokedAt = now;
-      } else {
-        row.expiresAt = new Date(now.getTime() + 7 * 86400000);
-        row.delivery = 'not_sent';
-      }
-      const saved = await repo.save(row);
-      await this.audit(
-        m,
-        userId,
-        actorOrgId,
-        'invitation.' + (action === 'revoke' ? 'revoked' : 'resent'),
-        row.id,
-        { organizationId: row.organizationId, revision: row.revision, expiresAt: row.expiresAt },
-      );
-      return saved;
+      return this.changeInTransaction(m, userId, actorOrgId, org, id, action);
     });
     return action === 'resend' ? this.deliver(row) : this.present(row);
   }

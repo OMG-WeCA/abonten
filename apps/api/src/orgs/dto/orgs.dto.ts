@@ -95,8 +95,12 @@ export class UpdateOrganizationSettingsDto {
 
 export class InviteUserDto {
   @ApiProperty() @IsEmail() email!: string;
-  @ApiPropertyOptional() @IsOptional() @IsString() name?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(160) name?: string;
   @ApiProperty({ enum: ORGANIZATION_ROLE_VALUES }) @IsIn(ORGANIZATION_ROLE_VALUES) role!: string;
+  @ApiPropertyOptional({ enum: SUPPORTED_LOCALES })
+  @IsOptional()
+  @IsIn(SUPPORTED_LOCALES)
+  locale?: (typeof SUPPORTED_LOCALES)[number];
 }
 
 export class UpdateOrgMemberDto {

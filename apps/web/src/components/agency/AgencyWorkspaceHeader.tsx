@@ -14,6 +14,7 @@ import {
   MessageSquare,
   Moon,
   Sun,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthProvider';
 import { LanguageSwitcher, useLocale } from '../LocaleProvider';
@@ -111,6 +112,12 @@ export function AgencyWorkspaceHeader({
               {t('Reports', 'Rapports')}
             </button>
           )}
+          {capabilities.includes('MEMBERSHIP_MANAGE') && (
+            <button type="button" onClick={() => navigate('/settings?tab=team')}>
+              <Users size={17} aria-hidden />
+              {t('Team', 'Équipe')}
+            </button>
+          )}
         </nav>
         <div className="agency-workspace-utilities">
           <NotificationBell compact />
@@ -200,6 +207,12 @@ export function AgencyWorkspaceHeader({
                 >
                   <Activity size={17} aria-hidden />
                   {t('Monitoring', 'Suivi live')}
+                </button>
+              )}
+              {capabilities.includes('MEMBERSHIP_MANAGE') && (
+                <button type="button" onClick={() => navigate('/settings?tab=team')}>
+                  <Users size={15} aria-hidden />
+                  {t('Team', 'Équipe')}
                 </button>
               )}
               <button type="button" onClick={() => navigate('/settings')}>

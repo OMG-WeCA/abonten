@@ -43,6 +43,7 @@ export function InvitationOnboarding({ redirectExisting = false }: { redirectExi
     [timezone, setTimezone] = useState('Africa/Lagos');
   const acceptanceUnresolved = useRef(false);
   const initializedProfile = useRef<string | null>(null);
+  const prefilledInviteId = useRef<string | null>(null);
   const [company, setCompany] = useState(''),
     [country, setCountry] = useState('Nigeria'),
     [currency, setCurrency] = useState('NGN');
@@ -103,6 +104,13 @@ export function InvitationOnboarding({ redirectExisting = false }: { redirectExi
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => {
+    if (!invite?.id || prefilledInviteId.current === invite.id) return;
+    prefilledInviteId.current = invite.id;
+    if (invite.name) {
+      setName((current) => (current.trim() ? current : invite.name));
+    }
+  }, [invite?.id, invite?.name]);
   useEffect(() => {
     setTerms(null);
     setAccepted(false);

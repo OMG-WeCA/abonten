@@ -12,10 +12,11 @@ import {
   LogOut,
   ShieldCheck,
 } from 'lucide-react';
-import { ChangeEvent, FormEvent, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ChangeEvent, FormEvent, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { WorkspaceFrame } from '../../components/account/WorkspaceFrame';
+import { TeamManagementPanel } from '../../components/account/TeamManagementPanel';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { NotificationPreferencesPanel } from '../../components/notifications/NotificationPreferencesPanel';
 import { formatAccountDate, getAccountCopy } from '../../lib/account-locale';
@@ -23,7 +24,7 @@ import { SUPPORTED_MARKETS, findMarket } from '../../lib/markets';
 import { useLocale } from '../../components/LocaleProvider';
 import { ApiError, apiJson } from '../../lib/api';
 
-type Tab = 'profile' | 'preferences' | 'notifications' | 'organization' | 'security';
+type Tab = 'profile' | 'preferences' | 'notifications' | 'organization' | 'team' | 'security';
 interface SessionInfo {
   id: string;
   createdAt: string;
@@ -37,13 +38,24 @@ const inputClass =
   'h-11 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none transition placeholder:text-muted focus:border-primary focus:ring-2 focus:ring-primary/20';
 
 export default function SettingsPage() {
+  return (
+    <Suspense fallback={null}>
+      <SettingsContent />
+    </Suspense>
+  );
+}
+
+function SettingsContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { activeOrganization, avatarUrl, capabilities, profile, refreshAccount, signOut } =
     useAuth();
   const { locale: displayLocale } = useLocale();
   const accountCopy = getAccountCopy(displayLocale);
   const copy = accountCopy.settings;
   const canManageOrganization = capabilities.includes('ORG_SETTINGS_EDIT');
+  const canManageTeam =
+    activeOrganization?.type !== 'platform' && capabilities.includes('MEMBERSHIP_MANAGE');
   const [tab, setTab] = useState<Tab>('profile');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -100,6 +112,7 @@ export default function SettingsPage() {
 
   const selectTab = (next: Tab) => {
     if (next === 'organization' && !canManageOrganization) return;
+    if (next === 'team' && !canManageTeam) return;
     setTab(next);
     clearMessages();
   };
@@ -209,17 +222,18 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    const param = new URLSearchParams(window.location.search).get('tab');
+    const param = searchParams.get('tab');
     if (
       param === 'profile' ||
       param === 'preferences' ||
       param === 'notifications' ||
       param === 'security' ||
-      (param === 'organization' && canManageOrganization)
+      (param === 'organization' && canManageOrganization) ||
+      (param === 'team' && canManageTeam)
     ) {
       setTab(param);
     }
-  }, [canManageOrganization]);
+  }, [searchParams, canManageOrganization, canManageTeam]);
 
   useEffect(() => {
     if (tab === 'security') void loadSessions();
@@ -251,6 +265,11 @@ export default function SettingsPage() {
       label: displayLocale === 'fr' ? 'Notifications & Synthèses' : 'Notifications & Digests',
     },
     { id: 'organization', label: copy.organization, hidden: !canManageOrganization },
+    {
+      id: 'team',
+      label: displayLocale === 'fr' ? 'Équipe' : 'Team',
+      hidden: !canManageTeam,
+    },
     { id: 'security', label: copy.security },
   ];
 
@@ -294,7 +313,7 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        <div className="mt-7 max-w-2xl">
+        <div className={`mt-7 ${tab === 'team' ? 'max-w-4xl' : 'max-w-2xl'}`}>
           {notice && (
             <p
               role="status"
@@ -349,6 +368,7 @@ export default function SettingsPage() {
               onSubmit={saveOrganization}
             />
           )}
+          {tab === 'team' && activeOrganization && canManageTeam && <TeamManagementPanel />}
           {tab === 'security' && (
             <SecurityPanel
               copy={copy}
