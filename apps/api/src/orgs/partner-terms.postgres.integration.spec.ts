@@ -59,6 +59,7 @@ async function withSchema(work: (source: DataSource, userId: string) => Promise<
       CREATE TABLE organizations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, type text NOT NULL,
         country text NOT NULL, default_currency text NOT NULL DEFAULT 'NGN', default_locale text NOT NULL DEFAULT 'en',
         status text NOT NULL DEFAULT 'active', billing_ref text, allowed_email_domains text,
+        live_voice_enabled boolean NOT NULL DEFAULT false, live_voice_max_session_minutes integer NOT NULL DEFAULT 15,
         created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
       CREATE TABLE memberships (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id text NOT NULL, organization_id text NOT NULL,
         role text NOT NULL, status text NOT NULL DEFAULT 'active', created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());

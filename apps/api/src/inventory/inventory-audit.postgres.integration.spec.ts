@@ -62,6 +62,8 @@ async function withSchema(
         status varchar NOT NULL DEFAULT 'active',
         billing_ref varchar,
         allowed_email_domains text,
+        live_voice_enabled boolean NOT NULL DEFAULT false,
+        live_voice_max_session_minutes integer NOT NULL DEFAULT 15,
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now()
       );
@@ -133,6 +135,7 @@ async function withSchema(
         substrate varchar,
         file_requirements text,
         bookable boolean NOT NULL DEFAULT true,
+        planning_profile jsonb,
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now()
       );
@@ -174,6 +177,17 @@ async function withSchema(
         organization_id varchar NOT NULL,
         site_id varchar,
         face_id varchar,
+        agency_org_id varchar,
+        target_org_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+        rate_tier varchar NOT NULL DEFAULT 'rack',
+        negotiation_status varchar NOT NULL DEFAULT 'accepted',
+        proposed_by_user_id varchar,
+        proposed_by_org_id varchar,
+        accepted_at timestamptz,
+        accepted_by_user_id varchar,
+        declined_at timestamptz,
+        decline_reason text,
+        notes text,
         currency varchar NOT NULL,
         min_booking_days integer,
         rates json NOT NULL,
