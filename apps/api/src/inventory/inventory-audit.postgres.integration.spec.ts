@@ -197,6 +197,15 @@ async function withSchema(
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now()
       );
+      CREATE TABLE markets (
+        id uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+        name varchar NOT NULL,
+        country varchar NOT NULL,
+        parent_id varchar,
+        bounds json,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
       CREATE TABLE audit_logs (
         id uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
         actor_user_id varchar,
