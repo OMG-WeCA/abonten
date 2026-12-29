@@ -1,0 +1,163 @@
+name: Deploy Production
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-abonten-prod
+  cancel-in-progress: false
+
+env:
+  APP_DOMAIN: abonten.net
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    with:
+      smoke_docker: false
+
+  build-and-push:
+    needs: verify
+    runs-on: ubuntu-latest
+    outputs:
+      owner_lower: ${{ steps.image.outputs.owner_lower }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set image coordinates
+        id: image
+        run: |
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "owner_lower=${OWNER_LOWER}" >> "${GITHUB_OUTPUT}"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: api
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.image.outputs.owner_lower }}/abonten-api:latest
+            ghcr.io/${{ steps.image.outputs.owner_lower }}/abonten-api:${{ github.sha }}
+          cache-from: type=gha,scope=abonten-api
+          cache-to: type=gha,scope=abonten-api,mode=max
+
+      - name: Build and push web image
+        env:
+          MAPBOX_TOKEN: ${{ secrets.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${MAPBOX_TOKEN}" || { echo "Missing required repository secret: NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN" >&2; exit 1; }
+          docker buildx build \
+            --platform linux/amd64 \
+            --file ./Dockerfile \
+            --target web \
+            --build-arg "NEXT_PUBLIC_API_BASE_URL=https://${APP_DOMAIN}" \
+            --build-arg "NEXT_PUBLIC_BASE_PATH=" \
+            --build-arg "NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN=${MAPBOX_TOKEN}" \
+            --cache-from type=gha,scope=abonten-web \
+            --cache-to type=gha,scope=abonten-web,mode=max \
+            --tag "ghcr.io/${{ steps.image.outputs.owner_lower }}/abonten-web:latest" \
+            --tag "ghcr.io/${{ steps.image.outputs.owner_lower }}/abonten-web:${GITHUB_SHA}" \
+            --push \
+            .
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install SSH key
+        env:
+          SSH_KEY: ${{ secrets.LINUXBOX1_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "${SSH_KEY}" || { echo "Missing required secret: LINUXBOX1_SSH_KEY" >&2; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "${SSH_KEY}" > ~/.ssh/linuxbox1
+          chmod 600 ~/.ssh/linuxbox1
+
+      - name: Upload deploy files to ccp-prod
+        env:
+          DEPLOY_HOST: ${{ vars.LINUXBOX1_HOST }}
+          DEPLOY_PORT: ${{ vars.LINUXBOX1_PORT }}
+          DEPLOY_USER: ${{ vars.LINUXBOX1_USER }}
+        run: |
+          set -euo pipefail
+          test -n "${DEPLOY_HOST}" || { echo "Missing required variable: LINUXBOX1_HOST" >&2; exit 1; }
+          DEPLOY_PORT="${DEPLOY_PORT:-59999}"
+          DEPLOY_USER="${DEPLOY_USER:-Maestro}"
+          DEPLOY_PATH="/home/${DEPLOY_USER}/apps/abonten"
+
+          ssh -i ~/.ssh/linuxbox1 -p "${DEPLOY_PORT}" -o StrictHostKeyChecking=accept-new "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "mkdir -p '${DEPLOY_PATH}/deploy' '${DEPLOY_PATH}/docker/traefik'"
+
+          tar -czf - \
+            compose.production.yml \
+            compose.ccp-prod.yml \
+            compose.ccp-prod.minio.yml \
+            docker \
+            deploy | \
+            ssh -i ~/.ssh/linuxbox1 -p "${DEPLOY_PORT}" -o StrictHostKeyChecking=accept-new "${DEPLOY_USER}@${DEPLOY_HOST}" \
+              "tar -xzf - -C '${DEPLOY_PATH}' && chmod +x '${DEPLOY_PATH}/deploy/compose-asiri.sh' '${DEPLOY_PATH}/deploy/remote-deploy.sh'"
+
+      - name: Deploy on ccp-prod
+        env:
+          DEPLOY_HOST: ${{ vars.LINUXBOX1_HOST }}
+          DEPLOY_PORT: ${{ vars.LINUXBOX1_PORT }}
+          DEPLOY_USER: ${{ vars.LINUXBOX1_USER }}
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+          OWNER_LOWER: ${{ needs.build-and-push.outputs.owner_lower }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test -n "${DEPLOY_HOST}" || { echo "Missing required variable: LINUXBOX1_HOST" >&2; exit 1; }
+          DEPLOY_PORT="${DEPLOY_PORT:-59999}"
+          DEPLOY_USER="${DEPLOY_USER:-Maestro}"
+          DEPLOY_PATH="/home/${DEPLOY_USER}/apps/abonten"
+
+          printf '%s\n' "${GHCR_TOKEN}" | ssh -i ~/.ssh/linuxbox1 -p "${DEPLOY_PORT}" -o StrictHostKeyChecking=accept-new "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "DEPLOY_PATH='${DEPLOY_PATH}' DEPLOY_USER='${DEPLOY_USER}' OWNER_LOWER='${OWNER_LOWER}' GHCR_USERNAME='${GHCR_USERNAME}' IMAGE_TAG='${IMAGE_TAG}' APP_DOMAIN='${APP_DOMAIN}' bash '${DEPLOY_PATH}/deploy/remote-deploy.sh'"
+
+      - name: Verify public production health and redirects
+        run: |
+          set -euo pipefail
+          curl --fail --show-error --silent --retry 12 --retry-delay 5 --retry-all-errors \
+            "https://${APP_DOMAIN}/health" >/dev/null
+          curl --fail --show-error --silent --retry 12 --retry-delay 5 --retry-all-errors \
+            --output /dev/null "https://${APP_DOMAIN}/"
+          for legacy_host in "www.${APP_DOMAIN}" "abonten.omgwca.com"; do
+            loc="$(curl --silent --show-error --head --max-time 15 --retry 12 --retry-delay 5 --retry-all-errors "https://${legacy_host}/" | awk 'tolower($1)=="location:" {print $2}' | tr -d '\r')"
+            echo "${legacy_host} -> ${loc}"
+            case "${loc}" in
+              "https://${APP_DOMAIN}"|"https://${APP_DOMAIN}/") ;;
+              *) echo "Unexpected redirect from ${legacy_host}: ${loc}" >&2; exit 1 ;;
+            esac
+          done

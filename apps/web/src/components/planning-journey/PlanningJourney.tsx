@@ -2259,7 +2259,9 @@ function Workspace({
         if (intent.draftId || intent.campaignId || intent.view || intent.focus) {
           try {
             sessionStorage.setItem('abonten.planner.flash-notice', JSON.stringify(notice));
-          } catch {}
+          } catch {
+            // ignore storage restrictions
+          }
           router.replace('/planner?new=1');
         }
         return;
@@ -2299,7 +2301,9 @@ function Workspace({
         if (intent.draftId || intent.campaignId || intent.view || intent.focus) {
           try {
             sessionStorage.setItem('abonten.planner.flash-notice', JSON.stringify(notice));
-          } catch {}
+          } catch {
+            // ignore storage restrictions
+          }
           router.replace('/planner?new=1');
         }
       } else {

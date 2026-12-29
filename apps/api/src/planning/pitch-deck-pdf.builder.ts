@@ -159,7 +159,6 @@ function wrapTextToWidth(
     }
     if (current) {
       lines.push(current);
-      current = '';
     }
     if (measureHelveticaWidth(word, sizePt, bold) <= maxWidthPt) {
       current = word;

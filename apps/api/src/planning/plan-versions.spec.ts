@@ -65,7 +65,7 @@ describe('Step 3: schedule formatting (#1059) and PlanVersionsService (#1029, #1
     const audits: AuditLogEntity[] = [];
     const confirmedBookings: string[] = [];
 
-    let liveRows = [
+    const liveRows = [
       {
         bookingId: BOOKING_ID,
         campaignItemId: '00000000-0000-4000-8000-000000000601',

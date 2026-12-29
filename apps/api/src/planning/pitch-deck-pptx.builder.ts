@@ -1243,7 +1243,7 @@ export function buildPitchDeckSlideModel(input: PitchDeckPptxInput): PitchDeckSl
 
   chartSlideBoxes.push(
     {
-      id: chartShapeId++,
+      id: chartShapeId,
       x: 7600000,
       y: 1060000,
       w: 4050000,

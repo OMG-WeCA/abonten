@@ -207,7 +207,7 @@ export function resolveClientCostReachSeries(
     (pt) => Number.isFinite(pt.cost) && pt.cost >= 0 && Number.isFinite(pt.reach1Plus) && pt.reach1Plus >= 0,
   );
 
-  let curve: ResolvedCostReachPoint[] = [];
+  let curve: ResolvedCostReachPoint[];
   let isFrontierDerived = false;
 
   if (rawFrontier.length >= 2) {

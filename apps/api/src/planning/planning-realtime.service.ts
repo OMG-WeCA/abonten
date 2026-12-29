@@ -1028,8 +1028,8 @@ export class PlanningRealtimeService {
         throw new BadRequestException('WebRTC SDP offer (sdp) is required to start a live voice session.');
       }
 
-      let liveSessionId = '';
-      let sdpAnswer = '';
+      let liveSessionId: string;
+      let sdpAnswer: string;
       try {
         const res = await this.runtime.fetch('https://api.openai.com/v1/live/sessions', {
           method: 'POST',

@@ -2,8 +2,13 @@ name: Verify
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call:
+    inputs:
+      smoke_docker:
+        description: Build API and web Docker images as a smoke check
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -63,8 +68,10 @@ jobs:
         env:
           POSTGRES_INTEGRATION_URL: postgresql://abonten_test:integration_test_only@localhost:5432/abonten_test
       - name: Package API image
+        if: ${{ github.event_name != 'workflow_call' || inputs.smoke_docker }}
         run: docker build --target api -t abonten-api:ci .
       - name: Package web image
+        if: ${{ github.event_name != 'workflow_call' || inputs.smoke_docker }}
         run: >-
           docker build --target web -t abonten-web:ci
           --build-arg NEXT_PUBLIC_API_BASE_URL=https://api.example.test

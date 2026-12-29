@@ -133,6 +133,7 @@ export function xmlEscape(value: string): string {
 
 /** Neutralize spreadsheet formula-injection prefixes on untrusted user strings. */
 export function safeExcelText(value: unknown): string {
+  // eslint-disable-next-line no-control-regex -- intentionally stripping disallowed OOXML control characters
   const raw = String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
   return /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
 }

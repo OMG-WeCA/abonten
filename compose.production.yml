@@ -2,7 +2,7 @@
 # storage, SMTP, and TLS ingress are provisioned separately on ccp-prod.
 services:
   api:
-    image: abonten-api:${ABONTEN_IMAGE_TAG:-local}
+    image: ${ABONTEN_API_IMAGE:-abonten-api:${ABONTEN_IMAGE_TAG:-local}}
     build:
       context: .
       target: api
@@ -55,7 +55,7 @@ services:
       start_period: 30s
 
   web:
-    image: abonten-web:${ABONTEN_IMAGE_TAG:-local}
+    image: ${ABONTEN_WEB_IMAGE:-abonten-web:${ABONTEN_IMAGE_TAG:-local}}
     build:
       context: .
       target: web

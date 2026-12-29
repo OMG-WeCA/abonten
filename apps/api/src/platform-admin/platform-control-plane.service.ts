@@ -1762,7 +1762,7 @@ export class PlatformControlPlaneService {
         );
       }
 
-      let resolvedRates: { perDay?: number; perWeek?: number; perMonth?: number } = {};
+      let resolvedRates: { perDay?: number; perWeek?: number; perMonth?: number };
       const hasExplicitRates = Boolean(
         dto.rates &&
           ((dto.rates.perDay && dto.rates.perDay > 0) ||

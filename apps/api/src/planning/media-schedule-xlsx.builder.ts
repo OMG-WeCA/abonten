@@ -867,7 +867,7 @@ export function buildMediaScheduleXlsx(input: MediaScheduleXlsxInput): Buffer {
       ]),
     );
     sheet1Rows.push(
-      renderRowXml(r++, [
+      renderRowXml(r, [
         { type: 'str', value: '', style: S_DEFAULT },
         { type: 'str', value: 'Principal Margin', style: S_TOTAL_LABEL },
         { type: 'formula', formula: `C${rowMedia}-C${rowBuyTot}`, cached: ag.agencyMarginSubtotal, style: S_TOTAL_NUM },
